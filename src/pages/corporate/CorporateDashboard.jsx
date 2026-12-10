@@ -1,0 +1,557 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  Building2,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  FileBarChart2,
+  FilePlus2,
+  FolderKanban,
+  HelpCircle,
+  LayoutDashboard,
+  Receipt,
+  Settings,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import DashboardShell from '../../components/layout/DashboardShell';
+import { Card, KpiCard } from '../../components/common/Card';
+import Badge from '../../components/common/Badge';
+import Button from '../../components/common/Button';
+import DataTable from '../../components/common/DataTable';
+import { BrandAreaChart } from '../../components/charts/DashboardCharts';
+import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
+import {
+  corporateInvoices,
+  corporateKpis,
+  corporateNotifications,
+  corporateProfile,
+  corporateProjects,
+  corporateReports,
+  corporateWorkforceChart,
+} from '../../data/mock/corporateMock';
+import { INDUSTRIES } from '../../data/mock/websiteData';
+import { formatCurrency } from '../../utils/formatters';
+import { runValidators, validateRequired } from '../../utils/validation';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+
+const NAV_GROUPS = [
+  {
+    items: [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'company', label: 'Company Profile', icon: Building2 },
+      { id: 'submit-project', label: 'Submit New Project', icon: FilePlus2 },
+      { id: 'projects', label: 'My Projects', icon: FolderKanban, badge: '6' },
+      { id: 'workforce', label: 'Workforce Overview', icon: Users },
+      { id: 'reports', label: 'Project Reports', icon: FileBarChart2 },
+      { id: 'quality', label: 'Quality Reports', icon: ShieldCheck },
+      { id: 'invoices', label: 'Invoices', icon: Receipt },
+      { id: 'support', label: 'Support', icon: HelpCircle },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+  },
+];
+
+const KPI_ICONS = {
+  total: FolderKanban,
+  active: Activity,
+  completed: CheckCircle2,
+  workers: Users,
+  reports: Clock,
+};
+
+export default function CorporateDashboard() {
+  useDocumentTitle('Corporate Dashboard (Demo)');
+  const [activeTab, setActiveTab] = useState('overview');
+  const [chartRange, setChartRange] = useState('6M');
+  const [projects, setProjects] = useState(corporateProjects);
+
+  // Submit New Project Form
+  const [newProj, setNewProj] = useState({
+    title: '',
+    industry: '',
+    description: '',
+    workType: '',
+    requiredWorkers: '',
+    location: '',
+    workMode: '',
+    startDate: '',
+    endDate: '',
+    specialRequirements: '',
+  });
+  const [projErrors, setProjErrors] = useState({});
+  const [projSubmitted, setProjSubmitted] = useState(false);
+
+  const handleSubmitProject = (e) => {
+    e.preventDefault();
+    const errs = runValidators({
+      title: validateRequired(newProj.title, 'Project Title'),
+      industry: validateRequired(newProj.industry, 'Industry'),
+      description: validateRequired(newProj.description, 'Project Description'),
+      workType: validateRequired(newProj.workType, 'Work Type'),
+      requiredWorkers: validateRequired(newProj.requiredWorkers, 'Required Workers'),
+      location: validateRequired(newProj.location, 'Location'),
+      workMode: validateRequired(newProj.workMode, 'Work Mode'),
+      startDate: validateRequired(newProj.startDate, 'Expected Start Date'),
+      endDate: validateRequired(newProj.endDate, 'Expected End Date'),
+    });
+    setProjErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    const created = {
+      id: `CRP-PRJ-0${projects.length + 1}`,
+      title: newProj.title.trim(),
+      industry: newProj.industry,
+      workType: newProj.workType.trim(),
+      workMode: newProj.workMode,
+      location: newProj.location.trim(),
+      workersAllocated: 0,
+      requiredWorkers: Number(newProj.requiredWorkers) || 20,
+      startDate: newProj.startDate,
+      endDate: newProj.endDate,
+      qaPassRate: 'Pending',
+      completion: 5,
+      status: 'Onboarding',
+    };
+    setProjects((prev) => [created, ...prev]);
+    setProjSubmitted(true);
+  };
+
+  const projectColumns = [
+    {
+      key: 'title',
+      label: 'Project Title',
+      render: (r) => (
+        <div>
+          <div className="font-semibold text-[#16324F]">{r.title}</div>
+          <div className="text-xs text-[#64748B]">{r.id} • {r.workType}</div>
+        </div>
+      ),
+    },
+    { key: 'industry', label: 'Industry', render: (r) => <Badge variant="sky">{r.industry}</Badge> },
+    { key: 'location', label: 'Location' },
+    {
+      key: 'workersAllocated',
+      label: 'Workforce',
+      render: (r) => `${r.workersAllocated} / ${r.requiredWorkers}`,
+    },
+    { key: 'qaPassRate', label: 'QA Score' },
+    {
+      key: 'completion',
+      label: 'Progress',
+      render: (r) => (
+        <div className="flex items-center gap-2 min-w-[100px]">
+          <div className="h-2 flex-1 rounded-full bg-[#EAF7FF]">
+            <div className="h-full rounded-full bg-[#159BD7]" style={{ width: `${r.completion}%` }} />
+          </div>
+          <span className="text-xs font-bold">{r.completion}%</span>
+        </div>
+      ),
+    },
+    { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
+  ];
+
+  return (
+    <DashboardShell
+      roleId="corporate"
+      roleLabel="Corporate Client Portal"
+      userProfile={{
+        name: corporateProfile.contactPerson,
+        subtitle: corporateProfile.companyName,
+        email: corporateProfile.email,
+      }}
+      navGroups={NAV_GROUPS}
+      activeTab={activeTab}
+      onSelectTab={(id) => {
+        setActiveTab(id);
+        setProjSubmitted(false);
+      }}
+      notifications={corporateNotifications}
+    >
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          {/* 1. Corporate Welcome Panel */}
+          <div className="rounded-3xl bg-[#16324F] p-6 text-white shadow-card">
+            <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+              <div>
+                <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
+                  Enterprise Account: {corporateProfile.id} • {corporateProfile.industry}
+                </span>
+                <h1 className="mt-3 font-display text-2xl font-extrabold sm:text-3xl">
+                  {corporateProfile.companyName}
+                </h1>
+                <p className="mt-1.5 text-sm text-slate-300">
+                  164 contributors currently mobilized across your 5 active real-world AI training programs with a 97.1% average QA pass rate.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                <Button variant="cta" size="sm" onClick={() => setActiveTab('submit-project')}>
+                  <FilePlus2 className="h-4 w-4" /> Submit New Project
+                </Button>
+                <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('reports')}>
+                  View QA Reports
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* 5 KPI Cards */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {corporateKpis.map((kpi) => (
+              <KpiCard
+                key={kpi.id}
+                label={kpi.label}
+                value={kpi.id === 'total' ? projects.length + 6 : kpi.value}
+                subtitle={kpi.change}
+                tone={kpi.tone}
+                icon={KPI_ICONS[kpi.id]}
+              />
+            ))}
+          </div>
+
+          {/* Workforce Allocation Chart & Recent Project Reports */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <Card className="lg:col-span-7">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#16324F]">Workforce Allocation Chart</h2>
+                  <p className="text-xs text-[#64748B]">Allocated workers vs. active daily delivery output across projects</p>
+                </div>
+                <div className="flex rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-1">
+                  {['3M', '6M'].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setChartRange(r)}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                        chartRange === r ? 'bg-[#159BD7] text-white' : 'text-[#64748B]'
+                      }`}
+                    >
+                      Last {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <BrandAreaChart
+                data={corporateWorkforceChart[chartRange]}
+                xKey="month"
+                series={[
+                  { key: 'allocated', label: 'Workers Allocated', color: '#159BD7' },
+                  { key: 'activeOutput', label: 'Active Output Headcount', color: '#FF8A35' },
+                ]}
+              />
+            </Card>
+
+            <Card className="lg:col-span-5">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Project Reports</h2>
+                <Button variant="ghost" size="sm" onClick={() => setActiveTab('reports')}>
+                  All Reports
+                </Button>
+              </div>
+              <div className="space-y-3">
+                {corporateReports.map((rep) => (
+                  <div key={rep.id} className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-sm font-bold text-[#16324F]">{rep.title}</div>
+                      <Badge autoStatus>{rep.status}</Badge>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-[#64748B]">
+                      <span>{rep.date}</span>
+                      <span>• {rep.batchCount}</span>
+                      <span className="font-semibold text-[#159BD7]">QA: {rep.qaScore}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+
+          {/* Project Status Table */}
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Project Status Table</h2>
+                <p className="text-xs text-[#64748B]">Real-time milestone completion and quality metrics across your active scopes.</p>
+              </div>
+              <Button variant="cta" size="sm" onClick={() => setActiveTab('submit-project')}>
+                Submit Project
+              </Button>
+            </div>
+            <DataTable
+              columns={projectColumns}
+              data={projects}
+              searchableKeys={['title', 'industry', 'location', 'workType']}
+              filterKey="status"
+            />
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'submit-project' && (
+        <Card className="max-w-4xl">
+          {projSubmitted ? (
+            <div className="py-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                <CheckCircle2 className="h-7 w-7" />
+              </div>
+              <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
+                Demo Project Submitted Successfully
+              </h2>
+              <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
+                <strong>{newProj.title}</strong> has been added to your local demo <strong>My Projects</strong> list in Onboarding status. No backend API request was sent.
+              </p>
+              <div className="mt-6 flex flex-wrap justify-center gap-3">
+                <Button variant="primary" onClick={() => setActiveTab('projects')}>
+                  View in My Projects
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setProjSubmitted(false);
+                    setNewProj({
+                      title: '',
+                      industry: '',
+                      description: '',
+                      workType: '',
+                      requiredWorkers: '',
+                      location: '',
+                      workMode: '',
+                      startDate: '',
+                      endDate: '',
+                      specialRequirements: '',
+                    });
+                  }}
+                >
+                  Submit Another Project
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="border-b border-[#E5EAF0] pb-4">
+                <span className="inline-flex rounded-full bg-[#EAF7FF] px-3 py-1 text-xs font-semibold text-[#159BD7]">
+                  Managed Operations Brief
+                </span>
+                <h2 className="mt-2 font-display text-2xl font-extrabold text-[#16324F]">Submit New AI Training Project</h2>
+                <p className="mt-1 text-sm text-[#64748B]">
+                  Define your project parameters for FutureZar’s operations and workforce allocation team.
+                </p>
+              </div>
+
+              <form onSubmit={handleSubmitProject} className="mt-6 space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <FormInput
+                    label="Project Title"
+                    required
+                    value={newProj.title}
+                    onChange={(e) => setNewProj({ ...newProj, title: e.target.value })}
+                    error={projErrors.title}
+                    placeholder="e.g., Commercial Kitchen Utensil Dexterity v1"
+                  />
+                  <FormSelect
+                    label="Industry"
+                    required
+                    placeholder="Select industry"
+                    options={INDUSTRIES.map((i) => i.name)}
+                    value={newProj.industry}
+                    onChange={(e) => setNewProj({ ...newProj, industry: e.target.value })}
+                    error={projErrors.industry}
+                  />
+                </div>
+
+                <FormTextarea
+                  label="Project Description"
+                  required
+                  rows={4}
+                  value={newProj.description}
+                  onChange={(e) => setNewProj({ ...newProj, description: e.target.value })}
+                  error={projErrors.description}
+                  placeholder="Describe the target human activities, camera angle / wearable setup, and expected output..."
+                />
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <FormInput
+                    label="Work Type"
+                    required
+                    value={newProj.workType}
+                    onChange={(e) => setNewProj({ ...newProj, workType: e.target.value })}
+                    error={projErrors.workType}
+                    placeholder="e.g., POV Video Capture"
+                  />
+                  <FormInput
+                    label="Required Workers"
+                    type="number"
+                    min="1"
+                    required
+                    value={newProj.requiredWorkers}
+                    onChange={(e) => setNewProj({ ...newProj, requiredWorkers: e.target.value })}
+                    error={projErrors.requiredWorkers}
+                    placeholder="e.g., 40"
+                  />
+                  <FormSelect
+                    label="Work Mode"
+                    required
+                    placeholder="Select mode"
+                    options={['Remote / Home', 'On-Site', 'Field-Based', 'Hybrid']}
+                    value={newProj.workMode}
+                    onChange={(e) => setNewProj({ ...newProj, workMode: e.target.value })}
+                    error={projErrors.workMode}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <FormInput
+                    label="Location"
+                    required
+                    value={newProj.location}
+                    onChange={(e) => setNewProj({ ...newProj, location: e.target.value })}
+                    error={projErrors.location}
+                    placeholder="e.g., Pune & Bengaluru"
+                  />
+                  <FormInput
+                    label="Expected Start Date"
+                    type="date"
+                    required
+                    value={newProj.startDate}
+                    onChange={(e) => setNewProj({ ...newProj, startDate: e.target.value })}
+                    error={projErrors.startDate}
+                  />
+                  <FormInput
+                    label="Expected End Date"
+                    type="date"
+                    required
+                    value={newProj.endDate}
+                    onChange={(e) => setNewProj({ ...newProj, endDate: e.target.value })}
+                    error={projErrors.endDate}
+                  />
+                </div>
+
+                <FormTextarea
+                  label="Special Requirements (Optional)"
+                  rows={3}
+                  value={newProj.specialRequirements}
+                  onChange={(e) => setNewProj({ ...newProj, specialRequirements: e.target.value })}
+                  placeholder="Language requirements, safety gear, NDAs, lighting constraints, or specific facility equipment..."
+                />
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <Button variant="outline" onClick={() => setActiveTab('overview')}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="cta" size="lg">
+                    <ClipboardCheck className="h-4 w-4" /> Submit Demo Project
+                  </Button>
+                </div>
+              </form>
+            </>
+          )}
+        </Card>
+      )}
+
+      {activeTab === 'company' && (
+        <Card>
+          <h2 className="font-display text-xl font-bold text-[#16324F]">Corporate Organization Profile</h2>
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <FormInput label="Company Name" defaultValue={corporateProfile.companyName} />
+            <FormInput label="Primary Contact" defaultValue={corporateProfile.contactPerson} />
+            <FormInput label="Title / Role" defaultValue={corporateProfile.role} />
+            <FormInput label="Business Email" defaultValue={corporateProfile.email} />
+            <FormInput label="Mobile" defaultValue={corporateProfile.mobile} />
+            <FormInput label="Industry" defaultValue={corporateProfile.industry} />
+            <FormInput label="Company Size" defaultValue={corporateProfile.companySize} />
+            <FormInput label="Headquarters Location" defaultValue={corporateProfile.location} />
+          </div>
+        </Card>
+      )}
+
+      {activeTab === 'projects' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-xl font-bold text-[#16324F]">My Projects</h2>
+            <Button variant="cta" size="sm" onClick={() => setActiveTab('submit-project')}>
+              <FilePlus2 className="h-4 w-4" /> Submit New Project
+            </Button>
+          </div>
+          <DataTable
+            columns={projectColumns}
+            data={projects}
+            searchableKeys={['title', 'industry', 'location', 'workType']}
+            filterKey="industry"
+            pageSize={6}
+          />
+        </div>
+      )}
+
+      {activeTab === 'workforce' && (
+        <Card>
+          <h2 className="font-display text-xl font-bold text-[#16324F]">Workforce Deployment Overview</h2>
+          <p className="mt-1 text-sm text-[#64748B]">6-month headcount mobilization across direct candidates and regional vendor teams.</p>
+          <div className="mt-6">
+            <BrandAreaChart
+              data={corporateWorkforceChart['6M']}
+              xKey="month"
+              height={320}
+              series={[
+                { key: 'allocated', label: 'Allocated Workforce', color: '#159BD7' },
+                { key: 'activeOutput', label: 'Active Output', color: '#FF8A35' },
+              ]}
+            />
+          </div>
+        </Card>
+      )}
+
+      {(activeTab === 'reports' || activeTab === 'quality') && (
+        <div className="space-y-4">
+          <h2 className="font-display text-xl font-bold text-[#16324F]">
+            {activeTab === 'quality' ? 'Quality Assurance Audit Reports' : 'Project Delivery Reports'}
+          </h2>
+          <DataTable
+            columns={[
+              { key: 'id', label: 'Report ID' },
+              { key: 'title', label: 'Report Title' },
+              { key: 'date', label: 'Published Date' },
+              { key: 'batchCount', label: 'Volume Audited' },
+              { key: 'qaScore', label: 'QA Pass Rate' },
+              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
+            ]}
+            data={corporateReports}
+            searchableKeys={['id', 'title']}
+          />
+        </div>
+      )}
+
+      {activeTab === 'invoices' && (
+        <div className="space-y-4">
+          <h2 className="font-display text-xl font-bold text-[#16324F]">Enterprise Invoices (Sample Demo Data)</h2>
+          <DataTable
+            columns={[
+              { key: 'id', label: 'Invoice #' },
+              { key: 'project', label: 'Project Scope' },
+              { key: 'issuedOn', label: 'Issued Date' },
+              { key: 'amount', label: 'Amount', render: (r) => <span className="font-bold">{formatCurrency(r.amount)}</span> },
+              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
+            ]}
+            data={corporateInvoices}
+            searchableKeys={['id', 'project']}
+            filterKey="status"
+          />
+        </div>
+      )}
+
+      {(activeTab === 'support' || activeTab === 'settings') && (
+        <Card className="max-w-2xl">
+          <h2 className="font-display text-xl font-bold text-[#16324F]">
+            {activeTab === 'support' ? 'Enterprise Account Support' : 'Corporate Portal Settings'}
+          </h2>
+          <p className="mt-2 text-sm text-[#64748B]">
+            {activeTab === 'support'
+              ? 'Your dedicated Enterprise Account Lead (Tanya Malhotra — Demo) is available via corporate@futurezar.in for SOP revisions, batch expansions, and custom NDA reviews.'
+              : 'Manage automated weekly QA digest emails and billing contact recipients in this Phase 1 frontend preview.'}
+          </p>
+        </Card>
+      )}
+    </DashboardShell>
+  );
+}

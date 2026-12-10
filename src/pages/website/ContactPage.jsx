@@ -1,0 +1,224 @@
+import React, { useState } from 'react';
+import { CheckCircle2, Clock, Mail, MapPin, Phone, Send } from 'lucide-react';
+import Button from '../../components/common/Button';
+import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
+import { runValidators, validateEmail, validateMobile, validateRequired } from '../../utils/validation';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+
+const INQUIRY_TYPES = [
+  'Corporate AI Project Requirement',
+  'Vendor Partnership Inquiry',
+  'Candidate Registration Support',
+  'Media & General Business Enquiry',
+];
+
+export default function ContactPage() {
+  useDocumentTitle('Contact Us');
+  const [form, setForm] = useState({
+    fullName: '',
+    email: '',
+    mobile: '',
+    organization: '',
+    inquiryType: '',
+    message: '',
+  });
+  const [errors, setErrors] = useState({});
+  const [submitted, setSubmitted] = useState(false);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const errs = runValidators({
+      fullName: validateRequired(form.fullName, 'Full Name'),
+      email: validateEmail(form.email),
+      mobile: validateMobile(form.mobile),
+      inquiryType: validateRequired(form.inquiryType, 'Inquiry Category'),
+      message: validateRequired(form.message, 'Message'),
+    });
+    setErrors(errs);
+    if (Object.keys(errs).length === 0) {
+      setSubmitted(true);
+    }
+  };
+
+  return (
+    <div>
+      <section className="border-b border-[#E5EAF0] bg-[#EAF7FF] py-16 sm:py-20">
+        <div className="container-fz">
+          <div className="max-w-3xl">
+            <span className="inline-flex rounded-full border border-[#159BD7]/25 bg-white px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-[#159BD7]">
+              Contact FutureZar
+            </span>
+            <h1 className="mt-4 font-display text-3xl font-extrabold tracking-tight text-[#16324F] sm:text-5xl">
+              Let’s Discuss Your AI Workforce & Data Requirements.
+            </h1>
+            <p className="mt-5 text-base leading-relaxed text-[#64748B] sm:text-lg">
+              Reach out to our enterprise solutions desk, vendor onboarding team, or candidate support coordinators.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="section-padding bg-white">
+        <div className="container-fz grid grid-cols-1 gap-10 lg:grid-cols-12">
+          {/* Contact Information */}
+          <div className="space-y-6 lg:col-span-5">
+            <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-6">
+              <h2 className="font-display text-xl font-bold text-[#16324F]">Communication Channels</h2>
+              <div className="mt-5 space-y-4 text-sm">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+                    <Mail className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Email Desks</div>
+                    <div className="text-[#64748B]">General: contact@futurezar.in</div>
+                    <div className="text-[#64748B]">Enterprise: corporate@futurezar.in</div>
+                    <div className="text-[#64748B]">Vendors: partners@futurezar.in</div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+                    <Phone className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Operations Desk</div>
+                    <div className="text-[#64748B]">+91 80 4120 9000 (Sample Contact Line)</div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+                    <Clock className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Support Hours</div>
+                    <div className="text-[#64748B]">Monday – Saturday, 9:30 AM – 6:30 PM IST</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-card">
+              <h3 className="font-display text-lg font-bold text-[#16324F]">Regional Operations Hubs</h3>
+              <div className="mt-4 space-y-3 text-sm text-[#64748B]">
+                {[
+                  { city: 'Bengaluru (HQ)', detail: 'AI Operations, Engineering & Enterprise Delivery' },
+                  { city: 'Pune', detail: 'Manufacturing, Automotive & Household QA Hub' },
+                  { city: 'Gurugram (NCR)', detail: 'Logistics, Retail & Northern Vendor Network' },
+                ].map((hub) => (
+                  <div key={hub.city} className="flex items-start gap-2.5 rounded-xl bg-[#F5F8FA] p-3.5">
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A35]" />
+                    <div>
+                      <div className="font-semibold text-[#16324F]">{hub.city}</div>
+                      <div className="text-xs text-[#64748B]">{hub.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Contact Form */}
+          <div className="lg:col-span-7">
+            <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
+              {submitted ? (
+                <div className="py-10 text-center">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                    <CheckCircle2 className="h-7 w-7" />
+                  </div>
+                  <h3 className="mt-4 font-display text-2xl font-bold text-[#16324F]">Demo Message Recorded</h3>
+                  <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
+                    Thank you, <strong>{form.fullName}</strong>. Your inquiry under <strong>{form.inquiryType}</strong> passed frontend validation. In this Phase 1 frontend preview, no live server submission is triggered.
+                  </p>
+                  <Button
+                    variant="primary"
+                    className="mt-6"
+                    onClick={() => {
+                      setSubmitted(false);
+                      setForm({ fullName: '', email: '', mobile: '', organization: '', inquiryType: '', message: '' });
+                    }}
+                  >
+                    Send Another Demo Message
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <h2 className="font-display text-2xl font-bold text-[#16324F]">Send Us a Message</h2>
+                  <p className="mt-1 text-sm text-[#64748B]">
+                    Fill in the form below and our team will route your request to the appropriate department.
+                  </p>
+
+                  <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <FormInput
+                        label="Full Name"
+                        required
+                        value={form.fullName}
+                        onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                        error={errors.fullName}
+                        placeholder="Your full name"
+                      />
+                      <FormInput
+                        label="Email Address"
+                        type="email"
+                        required
+                        value={form.email}
+                        onChange={(e) => setForm({ ...form, email: e.target.value })}
+                        error={errors.email}
+                        placeholder="you@company.com"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <FormInput
+                        label="Mobile Number"
+                        required
+                        value={form.mobile}
+                        onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+                        error={errors.mobile}
+                        placeholder="10-digit mobile number"
+                      />
+                      <FormInput
+                        label="Company / Organization (Optional)"
+                        value={form.organization}
+                        onChange={(e) => setForm({ ...form, organization: e.target.value })}
+                        placeholder="Organization name"
+                      />
+                    </div>
+
+                    <FormSelect
+                      label="Inquiry Category"
+                      required
+                      placeholder="Select category"
+                      options={INQUIRY_TYPES}
+                      value={form.inquiryType}
+                      onChange={(e) => setForm({ ...form, inquiryType: e.target.value })}
+                      error={errors.inquiryType}
+                    />
+
+                    <FormTextarea
+                      label="Message"
+                      required
+                      rows={5}
+                      value={form.message}
+                      onChange={(e) => setForm({ ...form, message: e.target.value })}
+                      error={errors.message}
+                      placeholder="Tell us about your project scope, workforce question, or partnership interest..."
+                    />
+
+                    <div className="pt-2">
+                      <Button type="submit" variant="cta" size="lg" className="w-full sm:w-auto">
+                        <Send className="h-4 w-4" /> Submit Demo Enquiry
+                      </Button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

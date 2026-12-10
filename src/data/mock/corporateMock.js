@@ -1,0 +1,147 @@
+export const corporateProfile = {
+  id: 'CRP-308',
+  companyName: 'Kinetix Robotics & AI Labs Pvt. Ltd.',
+  contactPerson: 'Ananya Chatterjee',
+  role: 'Head of Embodied Data Operations',
+  email: 'ananya.c@kinetix-demo.ai',
+  mobile: '+91 98112 40988',
+  industry: 'Robotics & Industrial AI',
+  companySize: '250–500 Employees',
+  location: 'Bengaluru, Karnataka',
+};
+
+export const corporateKpis = [
+  { id: 'total', label: 'Total Projects', value: 12, change: '+2 launched in Q4', tone: 'navy' },
+  { id: 'active', label: 'Active Projects', value: 5, change: 'Across 4 Indian cities', tone: 'sky' },
+  { id: 'completed', label: 'Completed Projects', value: 7, change: '100% milestone delivery', tone: 'emerald' },
+  { id: 'workers', label: 'Workers Allocated', value: 164, change: '38 direct, 126 via vendors', tone: 'orange' },
+  { id: 'reports', label: 'Pending Reports', value: 3, change: 'Weekly QA digests due', tone: 'amber' },
+];
+
+export const corporateProjects = [
+  {
+    id: 'CRP-PRJ-01',
+    title: 'Domestic Kitchen Manipulation Dataset v3',
+    industry: 'Household',
+    workType: 'POV Video & Action Labeling',
+    workMode: 'Remote / Home',
+    location: 'Pune, Bengaluru, NCR',
+    workersAllocated: 52,
+    requiredWorkers: 55,
+    startDate: '01 Nov 2026',
+    endDate: '31 Jan 2027',
+    qaPassRate: '97.4%',
+    completion: 68,
+    status: 'Active',
+  },
+  {
+    id: 'CRP-PRJ-02',
+    title: 'Automated Fulfillment Bin-Picking Study',
+    industry: 'Logistics',
+    workType: 'On-Site Workflow Capture',
+    workMode: 'On-Site',
+    location: 'Bengaluru & Bhiwandi',
+    workersAllocated: 40,
+    requiredWorkers: 40,
+    startDate: '15 Oct 2026',
+    endDate: '20 Dec 2026',
+    qaPassRate: '98.1%',
+    completion: 86,
+    status: 'Active',
+  },
+  {
+    id: 'CRP-PRJ-03',
+    title: 'Precision Assembly Hand-Tool Dexterity',
+    industry: 'Manufacturing',
+    workType: 'Shop-Floor Robotics Training',
+    workMode: 'On-Site',
+    location: 'Chennai & Pune',
+    workersAllocated: 34,
+    requiredWorkers: 35,
+    startDate: '10 Nov 2026',
+    endDate: '15 Feb 2027',
+    qaPassRate: '96.2%',
+    completion: 49,
+    status: 'Active',
+  },
+  {
+    id: 'CRP-PRJ-04',
+    title: 'Retail Shelf Restocking Vision Corpus',
+    industry: 'Retail',
+    workType: 'Multi-Angle Store Capture',
+    workMode: 'Field-Based',
+    location: 'Mumbai Metropolitan',
+    workersAllocated: 24,
+    requiredWorkers: 24,
+    startDate: '01 Dec 2026',
+    endDate: '28 Feb 2027',
+    qaPassRate: '95.8%',
+    completion: 31,
+    status: 'Active',
+  },
+  {
+    id: 'CRP-PRJ-05',
+    title: 'Hospitality Room Service Navigation Flow',
+    industry: 'Hospitality',
+    workType: 'Service Task Sequencing',
+    workMode: 'On-Site',
+    location: 'Hyderabad',
+    workersAllocated: 14,
+    requiredWorkers: 20,
+    startDate: '15 Dec 2026',
+    endDate: '15 Mar 2027',
+    qaPassRate: 'Pending',
+    completion: 12,
+    status: 'Onboarding',
+  },
+  {
+    id: 'CRP-PRJ-06',
+    title: 'Warehouse Pallet Wrapping Motion Benchmark',
+    industry: 'Logistics',
+    workType: 'On-Site Workflow Capture',
+    workMode: 'On-Site',
+    location: 'Gurugram',
+    workersAllocated: 30,
+    requiredWorkers: 30,
+    startDate: '01 Aug 2026',
+    endDate: '30 Oct 2026',
+    qaPassRate: '98.9%',
+    completion: 100,
+    status: 'Completed',
+  },
+];
+
+export const corporateWorkforceChart = {
+  '6M': [
+    { month: 'Jul', allocated: 72, activeOutput: 68, target: 75 },
+    { month: 'Aug', allocated: 94, activeOutput: 91, target: 95 },
+    { month: 'Sep', allocated: 112, activeOutput: 108, target: 115 },
+    { month: 'Oct', allocated: 136, activeOutput: 131, target: 140 },
+    { month: 'Nov', allocated: 152, activeOutput: 148, target: 155 },
+    { month: 'Dec', allocated: 164, activeOutput: 159, target: 170 },
+  ],
+  '3M': [
+    { month: 'Oct', allocated: 136, activeOutput: 131, target: 140 },
+    { month: 'Nov', allocated: 152, activeOutput: 148, target: 155 },
+    { month: 'Dec', allocated: 164, activeOutput: 159, target: 170 },
+  ],
+};
+
+export const corporateReports = [
+  { id: 'CR-901', title: 'Weekly Delivery Digest — Domestic Kitchen v3', date: '09 Dec 2026', batchCount: '1,420 clips', qaScore: '97.4%', status: 'Approved' },
+  { id: 'CR-897', title: 'QA Audit Summary — Fulfillment Bin-Picking', date: '07 Dec 2026', batchCount: '980 sequences', qaScore: '98.1%', status: 'Approved' },
+  { id: 'CR-892', title: 'Mid-Phase Review — Precision Assembly Dexterity', date: '05 Dec 2026', batchCount: '640 workflows', qaScore: '96.2%', status: 'Pending Review' },
+  { id: 'CR-885', title: 'Retail Shelf Capture Calibration Report', date: '02 Dec 2026', batchCount: '410 aisles', qaScore: '95.8%', status: 'Approved' },
+];
+
+export const corporateInvoices = [
+  { id: 'INV-2026-842', project: 'Automated Fulfillment Bin-Picking Study', issuedOn: '01 Dec 2026', amount: 485000, status: 'Paid' },
+  { id: 'INV-2026-859', project: 'Domestic Kitchen Manipulation Dataset v3', issuedOn: '05 Dec 2026', amount: 620000, status: 'Processing' },
+  { id: 'INV-2026-863', project: 'Precision Assembly Hand-Tool Dexterity', issuedOn: '09 Dec 2026', amount: 390000, status: 'Pending' },
+];
+
+export const corporateNotifications = [
+  { id: 1, title: 'Weekly QA Report Ready', detail: 'Domestic Kitchen v3 reached 68% completion with 97.4% QA score.', time: '1h ago', unread: true },
+  { id: 2, title: 'Workforce Allocation Update', detail: '14 of 20 requested workers onboarded for Hospitality Navigation Flow.', time: '5h ago', unread: true },
+  { id: 3, title: 'Invoice INV-2026-842 Settled', detail: 'Demo invoice payment recorded on 04 Dec 2026.', time: '3d ago', unread: false },
+];
