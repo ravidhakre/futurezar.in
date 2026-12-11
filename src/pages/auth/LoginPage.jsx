@@ -1,9 +1,23 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Building2, CheckCircle2, Eye, EyeOff, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  LogOut,
+  ShieldCheck,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import Button from '../../components/common/Button';
 import { FormCheckbox, FormInput } from '../../components/common/FormControls';
-import { runValidators, validatePassword, validateRequired } from '../../utils/validation';
+import { useAuth } from '../../context/AuthContext';
+import { useDemoCandidate } from '../../context/DemoCandidateContext';
+import { mapAuthError } from '../../lib/firebaseAuth';
+import { runValidators, validateEmail, validatePassword } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const DEMO_ROLES = [
@@ -40,22 +54,63 @@ const DEMO_ROLES = [
 export default function LoginPage() {
   useDocumentTitle('Login');
   const navigate = useNavigate();
-  const [identifier, setIdentifier] = useState('');
+  const [searchParams] = useSearchParams();
+  const redirectTarget = searchParams.get('redirect') || '/candidate/dashboard';
+
+  const {
+    user,
+    emailVerified,
+    loading,
+    isAuthenticated,
+    isFirebaseConfigured,
+    isUsingEmulators,
+    login,
+    logout,
+  } = useAuth();
+  const { isDevDemoAllowed, activateDemoMode } = useDemoCandidate();
+
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState({});
+  const [authError, setAuthError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [demoNotice, setDemoNotice] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setAuthError('');
+
     const errs = runValidators({
-      identifier: validateRequired(identifier, 'Email or Mobile Number'),
+      email: validateEmail(email),
       password: validatePassword(password),
     });
     setErrors(errs);
-    if (Object.keys(errs).length === 0) {
+    if (Object.keys(errs).length > 0) return;
+
+    if (!isFirebaseConfigured) {
       setDemoNotice(true);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await login({ email, password, rememberMe: remember });
+      navigate(redirectTarget, { replace: true });
+    } catch (err) {
+      setAuthError(mapAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setAuthError('');
+    try {
+      await logout();
+    } catch (err) {
+      setAuthError(mapAuthError(err));
     }
   };
 
@@ -66,30 +121,61 @@ export default function LoginPage() {
         <div className="lg:col-span-6">
           <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
             <span className="inline-flex rounded-full bg-[#EAF7FF] px-3 py-1 text-xs font-semibold text-[#159BD7]">
-              Portal Sign In (Demo UI)
+              {isFirebaseConfigured
+                ? isUsingEmulators
+                  ? 'Firebase Auth (Local Emulator)'
+                  : 'Firebase Authentication'
+                : 'Portal Sign In (Config Pending)'}
             </span>
             <h1 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
               Welcome Back to FutureZar
             </h1>
             <p className="mt-1.5 text-sm text-[#64748B]">
-              Sign in with your registered email address or mobile number to preview the portal interface.
+              Sign in with your registered email address and password.
             </p>
 
-            {demoNotice ? (
+            {loading ? (
+              <div className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-6 text-sm font-medium text-[#64748B]">
+                <span className="h-5 w-5 animate-spin rounded-full border-2 border-[#EAF7FF] border-t-[#159BD7]" />
+                <span>Restoring authentication session...</span>
+              </div>
+            ) : isAuthenticated && user ? (
               <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
-                  <div>
-                    <h2 className="font-display text-base font-bold text-emerald-900">Frontend Validation Passed (Demo Mode)</h2>
-                    <p className="mt-1 text-xs leading-relaxed text-emerald-800">
-                      This Phase 1 build does not connect to an authentication server. Choose any role dashboard below or on the right to continue reviewing the interface.
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-display text-base font-bold text-emerald-900">Signed In</h2>
+                    <p className="mt-1 text-xs text-emerald-800 break-words">
+                      Authenticated as <strong>{user.email}</strong> ({emailVerified ? 'Email verified' : 'Email verification pending'}).
                     </p>
                     <div className="mt-4 flex flex-wrap gap-2">
                       <Button size="sm" variant="primary" onClick={() => navigate('/candidate/dashboard')}>
-                        Open Candidate Demo
+                        Go to Candidate Portal
                       </Button>
-                      <Button size="sm" variant="navy" onClick={() => navigate('/management/dashboard')}>
-                        Open Admin Demo
+                      <Button size="sm" variant="outline" onClick={handleLogout}>
+                        <LogOut className="h-3.5 w-3.5" /> Logout
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : demoNotice ? (
+              <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                  <div>
+                    <h2 className="font-display text-base font-bold text-amber-950">
+                      Firebase Web App Configuration Pending
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-amber-900">
+                      Frontend validation succeeded, but no real authentication took place because `.env.local` Firebase Web App credentials are not configured yet (and local Firebase Emulators are disabled).
+                    </p>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Button size="sm" variant="primary" onClick={() => navigate('/candidate/dashboard')}>
+                        Preview Candidate UI
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setDemoNotice(false)}>
+                        Back to Login
                       </Button>
                     </div>
                   </div>
@@ -97,13 +183,22 @@ export default function LoginPage() {
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+                {authError && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-medium text-rose-700">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{authError}</span>
+                  </div>
+                )}
+
                 <FormInput
-                  label="Email or Mobile Number"
+                  label="Email Address"
+                  type="email"
                   required
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  error={errors.identifier}
-                  placeholder="name@example.in or 98XXXXXXXX"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  error={errors.email}
+                  placeholder="name@example.in"
                 />
 
                 <div>
@@ -114,6 +209,7 @@ export default function LoginPage() {
                     <input
                       id="login-password"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Minimum 8 characters"
@@ -140,7 +236,7 @@ export default function LoginPage() {
                     id="remember-me"
                     checked={remember}
                     onChange={(e) => setRemember(e.target.checked)}
-                    label="Remember me on this device"
+                    label="Keep me signed in on this device"
                   />
                   <Link
                     to="/forgot-password"
@@ -150,8 +246,8 @@ export default function LoginPage() {
                   </Link>
                 </div>
 
-                <Button type="submit" variant="cta" size="lg" className="w-full">
-                  Login (Demo Preview) <ArrowRight className="h-4 w-4" />
+                <Button type="submit" variant="cta" size="lg" className="w-full" disabled={submitting}>
+                  {submitting ? 'Signing in...' : 'Sign In'} <ArrowRight className="h-4 w-4" />
                 </Button>
               </form>
             )}
@@ -171,12 +267,37 @@ export default function LoginPage() {
             <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
               Reviewer Quick Access
             </span>
-            <h2 className="mt-3 font-display text-2xl font-bold">Sample Role Dashboard Previews</h2>
+            <h2 className="mt-3 font-display text-2xl font-bold">Role Dashboard Previews</h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Preview any of the four role-specific portals directly with realistic mock data. No live sign-in or credentials required in Phase 1.
+              Preview the Phase 1 portal interfaces. When Firebase Auth or Emulators are enabled, the Candidate Dashboard requires an authenticated Firebase session.
             </p>
 
             <div className="mt-6 space-y-3">
+              {import.meta.env.DEV && isDevDemoAllowed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    activateDemoMode('Work Active');
+                    navigate('/candidate/dashboard');
+                  }}
+                  className="group flex w-full items-center justify-between gap-4 rounded-2xl border border-[#FF8A35]/50 bg-[#FF8A35]/15 p-4 text-left transition-all hover:border-[#FF8A35] hover:bg-[#FF8A35]/25"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF8A35] text-white">
+                      <UserCheck className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-display text-sm font-bold text-white">
+                        Launch DEV Demo Candidate Portal
+                      </div>
+                      <div className="text-xs text-orange-100 truncate">
+                        Dev-only synthetic candidate (17 pages + 11 lifecycle states • disabled in prod)
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-[#FF8A35] transition-transform group-hover:translate-x-0.5" />
+                </button>
+              )}
               {DEMO_ROLES.map((role) => {
                 const Icon = role.icon;
                 return (

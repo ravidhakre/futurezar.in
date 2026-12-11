@@ -15,9 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import Logo from '../common/Logo';
+import { useAuth } from '../../context/AuthContext';
 
 const ROLE_SWITCHER_OPTIONS = [
   { id: 'candidate', label: 'Candidate Portal', path: '/candidate/dashboard' },
+  { id: 'hr', label: 'HR Portal', path: '/hr/dashboard' },
   { id: 'vendor', label: 'Vendor Portal', path: '/vendor/dashboard' },
   { id: 'corporate', label: 'Corporate Portal', path: '/corporate/dashboard' },
   { id: 'management', label: 'Management / Admin', path: '/management/dashboard' },
@@ -34,7 +36,29 @@ export default function DashboardShell({
   children,
 }) {
   const navigate = useNavigate();
+  const { user, isAuthenticated, logout } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const effectiveProfile =
+    isAuthenticated && user && roleId === 'candidate'
+      ? {
+          name: user.displayName || userProfile?.name,
+          subtitle: user.email,
+          email: user.email,
+        }
+      : userProfile;
+
+  const handleSignOut = async () => {
+    setProfileOpen(false);
+    if (isAuthenticated) {
+      try {
+        await logout();
+      } catch {
+        // Fallback to login route even if sign-out fails locally
+      }
+    }
+    navigate('/login');
+  };
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -321,15 +345,15 @@ export default function DashboardShell({
                 className="flex items-center gap-2.5 rounded-xl border border-[#E5EAF0] bg-white px-2.5 py-1.5 text-left hover:border-[#159BD7]"
               >
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#16324F] font-display text-xs font-bold text-white">
-                  {(userProfile?.name || 'FZ')
+                  {(effectiveProfile?.name || 'FZ')
                     .split(' ')
                     .map((s) => s[0])
                     .slice(0, 2)
                     .join('')}
                 </div>
                 <div className="hidden md:block leading-tight">
-                  <div className="text-xs font-bold text-[#16324F] max-w-[140px] truncate">{userProfile?.name}</div>
-                  <div className="text-[10px] text-[#64748B] max-w-[140px] truncate">{userProfile?.subtitle}</div>
+                  <div className="text-xs font-bold text-[#16324F] max-w-[140px] truncate">{effectiveProfile?.name}</div>
+                  <div className="text-[10px] text-[#64748B] max-w-[140px] truncate">{effectiveProfile?.subtitle}</div>
                 </div>
                 <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" />
               </button>
@@ -337,8 +361,8 @@ export default function DashboardShell({
               {profileOpen && (
                 <div className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-[#E5EAF0] bg-white p-2 shadow-card-hover">
                   <div className="border-b border-[#E5EAF0] px-3 py-2.5">
-                    <div className="text-sm font-bold text-[#16324F]">{userProfile?.name}</div>
-                    <div className="text-xs text-[#64748B] truncate">{userProfile?.email}</div>
+                    <div className="text-sm font-bold text-[#16324F]">{effectiveProfile?.name}</div>
+                    <div className="text-xs text-[#64748B] truncate">{effectiveProfile?.email}</div>
                   </div>
                   <div className="mt-1 space-y-0.5">
                     <button
@@ -357,12 +381,13 @@ export default function DashboardShell({
                     >
                       <User className="h-4 w-4 text-[#64748B]" /> Visit Public Website
                     </Link>
-                    <Link
-                      to="/login"
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
                     >
-                      <LogOut className="h-4 w-4" /> Exit Demo Portal
-                    </Link>
+                      <LogOut className="h-4 w-4" /> {isAuthenticated ? 'Sign Out' : 'Exit Demo Portal'}
+                    </button>
                   </div>
                 </div>
               )}

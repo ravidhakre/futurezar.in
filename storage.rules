@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// FutureZar — Phase 2B-1 Hardened Deny-by-Default Firebase Storage Security Rules (LOCAL DRAFT)
+// DO NOT DEPLOY TO PRODUCTION without explicit owner approval.
+//
+// Security Audit Controls:
+// 1. ZERO direct client reads (even Admin reads MUST flow through audited `getAdminKycDocumentPreview`).
+// 2. ZERO public access & ZERO permanent public download URLs.
+// 3. Server-authorized upload paths ONLY: cross-service `firestore.get(...)` verifies that
+//    `prepareKycDocumentUpload` issued a matching `PENDING_UPLOAD` slot in `kyc_document_metadata`
+//    for the exact caller UID, submissionId, documentId, storageObjectPath, MIME type, and fileSize.
+// 4. ZERO overwrite (`resource == null`, `allow update: if false`) and ZERO client deletion (`allow delete: if false`).
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function tokenRole() {
+      return isSignedIn() && ('role' in request.auth.token)
+        ? request.auth.token.role
+        : null;
+    }
+
+    function isAllowedKycMime() {
+      return request.resource.contentType in [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf'
+      ];
+    }
+
+    function isWithinKycSizeLimit() {
+      return request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    function hasServerAuthorizedSlot(candidateUid, submissionId, fileName) {
+      let hasDocId = request.resource.metadata != null
+        && ('documentId' in request.resource.metadata)
+        && request.resource.metadata.documentId.matches('^[A-Za-z0-9_-]{6,128}$');
+      let docId = hasDocId ? request.resource.metadata.documentId : '__none__';
+      let expectedPath = 'kyc_private/' + candidateUid + '/' + submissionId + '/' + fileName;
+      let slot = firestore.get(/databases/(default)/documents/kyc_document_metadata/$(docId));
+      return hasDocId
+        && slot != null
+        && slot.data.candidateUid == request.auth.uid
+        && slot.data.submissionId == submissionId
+        && slot.data.storageObjectPath == expectedPath
+        && slot.data.uploadStatus == 'PENDING_UPLOAD'
+        && slot.data.uploadSlotExpiresAt != null
+        && request.time < slot.data.uploadSlotExpiresAt
+        && slot.data.declaredMimeType == request.resource.contentType
+        && slot.data.fileSize == request.resource.size;
+    }
+
+    // -------------------------------------------------------------------------
+    // Private Candidate KYC Documents
+    // Path issued strictly by server: kyc_private/{candidateUid}/{submissionId}/{documentId}.{ext}
+    // -------------------------------------------------------------------------
+    match /kyc_private/{candidateUid}/{submissionId}/{fileName} {
+      // ALL direct client reads are denied. Authorized Admins MUST preview exclusively via
+      // the audited `getAdminKycDocumentPreview` Cloud Function (short-lived + audit_logs).
+      allow read: if false;
+
+      // Candidate may create ONLY at an exact server-issued PENDING_UPLOAD slot under their own UID
+      allow create: if isSignedIn()
+        && request.auth.uid == candidateUid
+        && (tokenRole() == 'candidate' || tokenRole() == null)
+        && resource == null
+        && submissionId.matches('^[A-Za-z0-9_-]{6,128}$')
+        && fileName.matches('^[A-Za-z0-9_-]{6,128}\\.(jpg|png|webp|pdf)$')
+        && isAllowedKycMime()
+        && isWithinKycSizeLimit()
+        && hasServerAuthorizedSlot(candidateUid, submissionId, fileName);
+
+      // Strictly prevent arbitrary overwrite and client-side deletion
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // DEFAULT DENY — All other bucket paths remain locked
+    // -------------------------------------------------------------------------
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

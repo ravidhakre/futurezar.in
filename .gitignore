@@ -4,11 +4,14 @@ node_modules/
 # Production build
 dist/
 dist-ssr/
+functions/lib/
 
-# Environment variables
+# Environment variables & local secrets
 .env
 .env.local
 .env.*.local
+.secret.local
+functions/.secret.local
 
 # Logs
 npm-debug.log*

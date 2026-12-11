@@ -11,6 +11,7 @@ import {
   Clock,
   CreditCard,
   FileBarChart2,
+  FileSignature,
   FolderKanban,
   Globe,
   HelpCircle,
@@ -51,6 +52,14 @@ import {
 } from '../../data/mock/managementMock';
 import { formatCurrency } from '../../utils/formatters';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import AdminAgreementManagement from './AdminAgreementManagement';
+import AdminTrainingProjectsPanel from './AdminTrainingProjectsPanel';
+import AdminWorkOperationsPanel from './AdminWorkOperationsPanel';
+import AdminFinancePanel from './AdminFinancePanel';
+import {
+  AdminNotificationsBroadcastPanel,
+  AdminSystemConfigPanel,
+} from './AdminGovernancePanel';
 
 const NAV_GROUPS = [
   {
@@ -91,6 +100,7 @@ const NAV_GROUPS = [
   {
     title: 'MANAGEMENT',
     items: [
+      { id: 'agreements', label: 'Agreements', icon: FileSignature },
       { id: 'reports', label: 'Reports', icon: FileBarChart2 },
       { id: 'notifications', label: 'Notifications', icon: Bell },
       { id: 'tickets', label: 'Support Tickets', icon: HelpCircle, badge: '2' },
@@ -555,24 +565,7 @@ export default function ManagementDashboard() {
       )}
 
       {(activeTab === 'projects' || activeTab === 'tasks' || activeTab === 'allocation' || activeTab === 'attendance') && (
-        <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">
-            {activeTab === 'projects'
-              ? 'Active AI Training Projects'
-              : activeTab === 'tasks'
-                ? 'Central Task Management'
-                : activeTab === 'allocation'
-                  ? 'Workforce Allocation Matrix'
-                  : 'Pan-India Shift Attendance Overview'}
-          </h1>
-          <DataTable
-            columns={projectCols}
-            data={adminActiveProjects}
-            searchableKeys={['name', 'client', 'industry']}
-            filterKey="industry"
-            pageSize={6}
-          />
-        </div>
+        <AdminTrainingProjectsPanel onNotify={notify} />
       )}
 
       {(activeTab === 'submissions' || activeTab === 'quality') && (
@@ -594,21 +587,7 @@ export default function ManagementDashboard() {
       )}
 
       {(activeTab === 'payments' || activeTab === 'settlements' || activeTab === 'invoices') && (
-        <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">
-            {activeTab === 'settlements'
-              ? 'Vendor Settlement Queue'
-              : activeTab === 'invoices'
-                ? 'Corporate Invoices & Billing'
-                : 'Recent Payment Requests'}
-          </h1>
-          <DataTable
-            columns={paymentCols}
-            data={paymentRows}
-            searchableKeys={['recipient', 'project', 'id']}
-            filterKey="status"
-          />
-        </div>
+        <AdminFinancePanel onNotify={notify} />
       )}
 
       {activeTab === 'tickets' && (
@@ -668,29 +647,20 @@ export default function ManagementDashboard() {
         </Card>
       )}
 
-      {['reports', 'notifications', 'cms', 'settings'].includes(activeTab) && (
-        <Card className="max-w-3xl">
-          <h1 className="font-display text-xl font-bold text-[#16324F]">
-            {activeTab === 'reports'
-              ? 'Executive Reports Center'
-              : activeTab === 'notifications'
-                ? 'Platform Broadcast Notifications'
-                : activeTab === 'cms'
-                  ? 'Website Content Management Preview'
-                  : 'Enterprise Platform Settings'}
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-[#64748B]">
-            This module is structured for Phase 2 backend API integration. In Phase 1, it demonstrates the dedicated operational navigation path for FutureZar internal administrators.
-          </p>
-          <div className="mt-5 flex flex-wrap gap-3">
-            <Button variant="primary" size="sm" onClick={() => notify('Demo report snapshot generated locally.')}>
-              Run Demo Action
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setActiveTab('overview')}>
-              Return to Command Overview
-            </Button>
-          </div>
-        </Card>
+      {activeTab === 'agreements' && (
+        <AdminAgreementManagement onNotify={notify} />
+      )}
+
+      {activeTab === 'reports' && (
+        <AdminWorkOperationsPanel onNotify={notify} />
+      )}
+
+      {activeTab === 'notifications' && (
+        <AdminNotificationsBroadcastPanel onNotify={notify} />
+      )}
+
+      {(activeTab === 'settings' || activeTab === 'cms') && (
+        <AdminSystemConfigPanel onNotify={notify} />
       )}
     </DashboardShell>
   );

@@ -12,13 +12,15 @@ const COMPANY_LINKS = [
 
 const OPPORTUNITY_LINKS = [
   { label: 'Candidate Registration', to: '/register?role=candidate' },
+  { label: 'Training & Projects Guide', to: '/training-and-projects' },
   { label: 'Vendor Registration', to: '/become-a-vendor' },
   { label: 'Corporate Enquiry', to: '/corporate' },
   { label: 'Careers', to: '/careers' },
 ];
 
 const RESOURCE_LINKS = [
-  { label: 'FAQs', to: '/#faqs' },
+  { label: 'FAQs', to: '/faqs' },
+  { label: 'Data Protection & Security', to: '/data-protection' },
   { label: 'Contact', to: '/contact' },
   { label: 'Privacy Policy', to: '/privacy-policy' },
   { label: 'Terms & Conditions', to: '/terms-and-conditions' },
@@ -129,6 +131,7 @@ export default function Footer() {
           <div className="flex flex-wrap gap-2">
             {[
               { label: 'Candidate Portal', to: '/candidate/dashboard' },
+              { label: 'HR Portal', to: '/hr/dashboard' },
               { label: 'Vendor Portal', to: '/vendor/dashboard' },
               { label: 'Corporate Portal', to: '/corporate/dashboard' },
               { label: 'Management Portal', to: '/management/dashboard' },

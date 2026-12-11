@@ -1,5 +1,5 @@
 import React from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import WebsiteLayout from '../layouts/WebsiteLayout';
 import AuthLayout from '../layouts/AuthLayout';
 
@@ -14,16 +14,24 @@ import CorporatePage from '../pages/website/CorporatePage';
 import BecomeVendorPage from '../pages/website/BecomeVendorPage';
 import PrivacyPolicyPage from '../pages/website/PrivacyPolicyPage';
 import TermsPage from '../pages/website/TermsPage';
+import FaqPage from '../pages/website/FaqPage';
+import TrainingProjectsInfoPage from '../pages/website/TrainingProjectsInfoPage';
+import DataProtectionPage from '../pages/website/DataProtectionPage';
 import NotFoundPage from '../pages/website/NotFoundPage';
 
 import LoginPage from '../pages/auth/LoginPage';
 import RegisterPage from '../pages/auth/RegisterPage';
 import ForgotPasswordPage from '../pages/auth/ForgotPasswordPage';
 
-import CandidateDashboard from '../pages/candidate/CandidateDashboard';
+import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/CandidatePortal';
 import VendorDashboard from '../pages/vendor/VendorDashboard';
 import CorporateDashboard from '../pages/corporate/CorporateDashboard';
+import HrDashboard from '../pages/hr/HrDashboard';
 import ManagementDashboard from '../pages/management/ManagementDashboard';
+import ProtectedCandidateRoute from '../components/auth/ProtectedCandidateRoute';
+import ProtectedRoleRoute from '../components/auth/ProtectedRoleRoute';
+
+const CANDIDATE_PATHS = Object.keys(CANDIDATE_ROUTE_MAP);
 
 export default function AppRoutes() {
   return (
@@ -39,22 +47,70 @@ export default function AppRoutes() {
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/corporate" element={<CorporatePage />} />
         <Route path="/become-a-vendor" element={<BecomeVendorPage />} />
+        <Route path="/training-and-projects" element={<TrainingProjectsInfoPage />} />
+        <Route path="/faqs" element={<FaqPage />} />
+        <Route path="/data-protection" element={<DataProtectionPage />} />
         <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
         <Route path="/terms-and-conditions" element={<TermsPage />} />
       </Route>
 
-      {/* Authentication UI (Phase 1 Frontend Demo) */}
+      {/* Authentication UI */}
       <Route element={<AuthLayout />}>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       </Route>
 
-      {/* Four Role-Specific Dashboard Previews */}
-      <Route path="/candidate/dashboard" element={<CandidateDashboard />} />
-      <Route path="/vendor/dashboard" element={<VendorDashboard />} />
-      <Route path="/corporate/dashboard" element={<CorporateDashboard />} />
-      <Route path="/management/dashboard" element={<ManagementDashboard />} />
+      {/* Candidate Portal — All 17 Protected Routes */}
+      <Route path="/candidate" element={<Navigate to="/candidate/dashboard" replace />} />
+      {CANDIDATE_PATHS.map((candidatePath) => (
+        <Route
+          key={candidatePath}
+          path={candidatePath}
+          element={
+            <ProtectedCandidateRoute>
+              <CandidatePortal />
+            </ProtectedCandidateRoute>
+          }
+        />
+      ))}
+
+      {/* Role-Protected Portals */}
+      <Route
+        path="/vendor/dashboard"
+        element={
+          <ProtectedRoleRoute allowedRoles={['vendor', 'admin', 'super_admin']} portalLabel="Vendor Portal">
+            <VendorDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/corporate/dashboard"
+        element={
+          <ProtectedRoleRoute allowedRoles={['corporate', 'admin', 'super_admin']} portalLabel="Corporate Portal">
+            <CorporateDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/hr/dashboard"
+        element={
+          <ProtectedRoleRoute allowedRoles={['hr', 'admin', 'super_admin']} portalLabel="HR Portal">
+            <HrDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/management/dashboard"
+        element={
+          <ProtectedRoleRoute
+            allowedRoles={['management', 'admin', 'super_admin']}
+            portalLabel="Management & Admin Portal"
+          >
+            <ManagementDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
 
       {/* Fallback 404 */}
       <Route element={<WebsiteLayout />}>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
@@ -35,6 +35,11 @@ import { INDUSTRIES } from '../../data/mock/websiteData';
 import { formatCurrency } from '../../utils/formatters';
 import { runValidators, validateRequired } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { useAuth } from '../../context/AuthContext';
+import {
+  callGetCorporatePortalData,
+  callSubmitCorporateProjectBrief,
+} from '../../services/partnerPortalService';
 
 const NAV_GROUPS = [
   {
@@ -62,10 +67,46 @@ const KPI_ICONS = {
 };
 
 export default function CorporateDashboard() {
-  useDocumentTitle('Corporate Dashboard (Demo)');
+  useDocumentTitle('Corporate Client Portal');
+  const { user, role } = useAuth();
+  const isCorporateLive = Boolean(user && ['corporate', 'admin', 'super_admin'].includes(role || ''));
   const [activeTab, setActiveTab] = useState('overview');
   const [chartRange, setChartRange] = useState('6M');
   const [projects, setProjects] = useState(corporateProjects);
+
+  useEffect(() => {
+    if (!isCorporateLive) return;
+    let active = true;
+    callGetCorporatePortalData()
+      .then((res) => {
+        if (!active || !res?.ok) return;
+        if (Array.isArray(res.projects) && res.projects.length > 0) {
+          setProjects(
+            res.projects.map((p) => ({
+              id: p.projectId || p.id,
+              title: p.title || 'Project',
+              industry: p.industry || 'AI Training',
+              workType: 'Structured Capture',
+              workMode: p.workMode || 'Hybrid',
+              location: p.location || 'Pan-India',
+              workersAllocated:
+                res.operationalSummaries?.find((s) => s.projectId === (p.projectId || p.id))
+                  ?.assignedWorkers || 0,
+              requiredWorkers: p.requiredWorkers || 20,
+              startDate: p.startDate || '—',
+              endDate: p.endDate || '—',
+              qaPassRate: 'Monitored',
+              completion: 50,
+              status: p.status || 'ACTIVE',
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isCorporateLive]);
 
   // Submit New Project Form
   const [newProj, setNewProj] = useState({
@@ -83,7 +124,7 @@ export default function CorporateDashboard() {
   const [projErrors, setProjErrors] = useState({});
   const [projSubmitted, setProjSubmitted] = useState(false);
 
-  const handleSubmitProject = (e) => {
+  const handleSubmitProject = async (e) => {
     e.preventDefault();
     const errs = runValidators({
       title: validateRequired(newProj.title, 'Project Title'),
@@ -99,8 +140,26 @@ export default function CorporateDashboard() {
     setProjErrors(errs);
     if (Object.keys(errs).length > 0) return;
 
+    let createdId = `CRP-PRJ-0${projects.length + 1}`;
+    if (user && role === 'corporate') {
+      try {
+        const res = await callSubmitCorporateProjectBrief({
+          title: newProj.title.trim(),
+          industry: newProj.industry,
+          description: newProj.description.trim(),
+          workMode: newProj.workMode,
+          location: newProj.location.trim(),
+          requiredWorkers: Number(newProj.requiredWorkers) || 20,
+        });
+        createdId = res.requestId || createdId;
+      } catch (err) {
+        setProjErrors({ title: err?.message || 'Unable to submit corporate project brief.' });
+        return;
+      }
+    }
+
     const created = {
-      id: `CRP-PRJ-0${projects.length + 1}`,
+      id: createdId,
       title: newProj.title.trim(),
       industry: newProj.industry,
       workType: newProj.workType.trim(),
@@ -112,7 +171,7 @@ export default function CorporateDashboard() {
       endDate: newProj.endDate,
       qaPassRate: 'Pending',
       completion: 5,
-      status: 'Onboarding',
+      status: 'SUBMITTED_FOR_REVIEW',
     };
     setProjects((prev) => [created, ...prev]);
     setProjSubmitted(true);

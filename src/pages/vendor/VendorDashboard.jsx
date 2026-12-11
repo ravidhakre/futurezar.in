@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -39,6 +39,8 @@ import {
 import { formatCurrency } from '../../utils/formatters';
 import { runValidators, validateRequired } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { useAuth } from '../../context/AuthContext';
+import { callGetVendorPortalData } from '../../services/partnerPortalService';
 
 const NAV_GROUPS = [
   {
@@ -71,14 +73,59 @@ const KPI_ICONS = {
 };
 
 export default function VendorDashboard() {
-  useDocumentTitle('Vendor Dashboard (Demo)');
+  useDocumentTitle('Vendor Partner Portal');
+  const { user, role } = useAuth();
+  const isVendorLive = Boolean(user && ['vendor', 'admin', 'super_admin'].includes(role || ''));
   const [activeTab, setActiveTab] = useState('overview');
   const [chartRange, setChartRange] = useState('6M');
   const [members, setMembers] = useState(vendorTeamMembers);
+  const [liveProjects, setLiveProjects] = useState(vendorProjects);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newMember, setNewMember] = useState({ name: '', role: '', city: '', project: 'Smart Warehouse Sorting' });
   const [memberErrors, setMemberErrors] = useState({});
   const [toast, setToast] = useState('');
+
+  useEffect(() => {
+    if (!isVendorLive) return;
+    let active = true;
+    callGetVendorPortalData()
+      .then((res) => {
+        if (!active || !res?.ok) return;
+        if (Array.isArray(res.projects) && res.projects.length > 0) {
+          setLiveProjects(
+            res.projects.map((p) => ({
+              id: p.projectId || p.id,
+              name: p.title || 'Assigned Project',
+              client: 'FutureZar Enterprise',
+              industry: p.industry || 'AI Training',
+              location: p.location || 'Pan-India',
+              allocated: res.teamAssignments?.filter((a) => a.projectId === (p.projectId || p.id)).length || 0,
+              required: p.requiredWorkers || 20,
+              progress: 50,
+              status: p.status || 'ACTIVE',
+            }))
+          );
+        }
+        if (Array.isArray(res.teamAssignments) && res.teamAssignments.length > 0) {
+          setMembers(
+            res.teamAssignments.map((a) => ({
+              id: a.candidateId || a.assignmentId,
+              name: a.candidateName || 'Assigned Contributor',
+              role: 'AI Data Contributor',
+              city: 'Assigned Scope',
+              project: a.projectTitle || a.projectId,
+              attendance: 'Verified',
+              qaScore: 'Active',
+              status: a.status || 'ACTIVE',
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isVendorLive]);
 
   const handleNavChange = (id) => {
     if (id === 'add-member') {
@@ -212,7 +259,7 @@ export default function VendorDashboard() {
           </div>
 
           {/* 6 Vendor KPI Cards */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {vendorKpis.map((kpi) => (
               <KpiCard
                 key={kpi.id}
@@ -290,7 +337,7 @@ export default function VendorDashboard() {
             </div>
             <DataTable
               columns={allocationColumns}
-              data={vendorProjects}
+              data={liveProjects}
               searchableKeys={['name', 'client', 'industry', 'location']}
               filterKey="status"
             />

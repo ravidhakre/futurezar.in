@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { ChevronDown, LayoutDashboard, Menu, X } from 'lucide-react';
+import { ChevronDown, LayoutDashboard, LogOut, Menu, X } from 'lucide-react';
 import Logo from '../common/Logo';
 import Button from '../common/Button';
 import JoinModal from '../website/JoinModal';
+import { useAuth } from '../../context/AuthContext';
 
 const SOLUTIONS_DROPDOWN = [
   { label: 'All AI Training Solutions', desc: 'Household, industrial, retail & custom data workflows', to: '/solutions' },
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
 ];
 
 export default function Header() {
+  const { isAuthenticated, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileSolutionsOpen, setMobileSolutionsOpen] = useState(false);
@@ -123,12 +125,25 @@ export default function Header() {
 
           {/* Right Actions */}
           <div className="hidden lg:flex items-center gap-2.5">
-            <Button to="/login" variant="ghost" size="sm" className="text-sm px-4 py-2">
-              Login
-            </Button>
-            <Button variant="cta" size="sm" onClick={() => setJoinOpen(true)} className="text-sm px-4 py-2.5">
-              Join FutureZar
-            </Button>
+            {isAuthenticated ? (
+              <>
+                <Button to="/candidate/dashboard" variant="soft" size="sm" className="text-sm px-4 py-2">
+                  <LayoutDashboard className="h-4 w-4" /> My Portal
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => logout()} className="text-sm px-3.5 py-2">
+                  <LogOut className="h-4 w-4" /> Logout
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button to="/login" variant="ghost" size="sm" className="text-sm px-4 py-2">
+                  Login
+                </Button>
+                <Button variant="cta" size="sm" onClick={() => setJoinOpen(true)} className="text-sm px-4 py-2.5">
+                  Join FutureZar
+                </Button>
+              </>
+            )}
           </div>
 
           {/* Mobile Hamburger Button */}
@@ -200,15 +215,28 @@ export default function Header() {
               </div>
 
               <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#E5EAF0] pt-4 sm:grid-cols-2">
-                <Button to="/login" variant="outline" className="w-full">
-                  Login
-                </Button>
-                <Button variant="cta" className="w-full" onClick={() => { setMobileOpen(false); setJoinOpen(true); }}>
-                  Join FutureZar
-                </Button>
-                <Button to="/candidate/dashboard" variant="soft" className="w-full sm:col-span-2">
-                  <LayoutDashboard className="h-4 w-4" /> Explore Demo Portals
-                </Button>
+                {isAuthenticated ? (
+                  <>
+                    <Button to="/candidate/dashboard" variant="primary" className="w-full">
+                      <LayoutDashboard className="h-4 w-4" /> My Portal
+                    </Button>
+                    <Button variant="outline" className="w-full" onClick={() => { setMobileOpen(false); logout(); }}>
+                      <LogOut className="h-4 w-4" /> Logout
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button to="/login" variant="outline" className="w-full">
+                      Login
+                    </Button>
+                    <Button variant="cta" className="w-full" onClick={() => { setMobileOpen(false); setJoinOpen(true); }}>
+                      Join FutureZar
+                    </Button>
+                    <Button to="/candidate/dashboard" variant="soft" className="w-full sm:col-span-2">
+                      <LayoutDashboard className="h-4 w-4" /> Explore Demo Portals
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           </div>

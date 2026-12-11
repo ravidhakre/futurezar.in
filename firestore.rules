@@ -1,0 +1,647 @@
+rules_version = '2';
+
+// FutureZar — Phase 2A Deny-by-Default Firestore Security Rules (LOCAL DRAFT)
+// Authority: Firebase Authentication Custom Claims ONLY (request.auth.token.role).
+// DO NOT DEPLOY TO PRODUCTION until the Role & Permission Matrix and schemas are approved.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Authentication & Custom-Claim Role Helpers (Server-Issued Claims Only)
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function tokenRole() {
+      return isSignedIn() && ('role' in request.auth.token)
+        ? request.auth.token.role
+        : null;
+    }
+
+    function hasRole(r) {
+      return tokenRole() == r;
+    }
+
+    function hasAnyRole(roles) {
+      return tokenRole() != null && tokenRole() in roles;
+    }
+
+    function isCandidate() {
+      return hasRole('candidate');
+    }
+
+    function isVendor() {
+      return hasRole('vendor');
+    }
+
+    function isCorporate() {
+      return hasRole('corporate');
+    }
+
+    function isHr() {
+      return hasRole('hr');
+    }
+
+    function isManagement() {
+      return hasRole('management');
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isSuperAdmin() {
+      return hasRole('super_admin');
+    }
+
+    function isAdminOrAbove() {
+      return hasAnyRole(['admin', 'super_admin']);
+    }
+
+    function isInternalStaff() {
+      return hasAnyRole(['hr', 'management', 'admin', 'super_admin']);
+    }
+
+    // -------------------------------------------------------------------------
+    // Protected & Immutable Field Guards
+    // -------------------------------------------------------------------------
+    function protectedKeys() {
+      return [
+        'role',
+        'roles',
+        'customClaims',
+        'permissions',
+        'isSuperAdmin',
+        'candidateId',
+        'lifecycleState',
+        'verificationStatus',
+        'kycStatus',
+        'kycSubmittedAt',
+        'kycReviewedAt',
+        'kycReviewVersion',
+        'kycResubmissionRequired',
+        'kycApprovedAt',
+        'bankStatus',
+        'bankSubmittedAt',
+        'bankReviewedAt',
+        'bankReviewVersion',
+        'bankResubmissionRequired',
+        'latestAcceptedAgreementVersionId',
+        'approvalStatus',
+        'agreementStatus',
+        'trainingStatus',
+        'accountStatus',
+        'approvedWorkHours',
+        'pendingWorkHours',
+        'paymentRate',
+        'assignedProjectId',
+        'adminReviewNotes',
+        'walletBalance',
+        'totalEarnings',
+        'pendingPayout',
+        'payoutEligible',
+        'bankDetails',
+        'approvedBy',
+        'approvedAt'
+      ];
+    }
+
+    function hasNoProtectedKeys(data) {
+      return !data.keys().hasAny(protectedKeys());
+    }
+
+    function protectedKeysUnchanged() {
+      return resource != null
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedKeys());
+    }
+
+    function hasOnlyKeys(allowed) {
+      return request.resource.data.keys().hasOnly(allowed);
+    }
+
+    function changedKeysOnly(allowed) {
+      return resource != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed);
+    }
+
+    function changedKeysExclude(forbidden) {
+      return resource != null
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(forbidden);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. users/{userId} — Core Account Metadata (NOT a Role Authority)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isInternalStaff();
+
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == uid()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.emailVerified == request.auth.token.get('email_verified', false)
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'uid',
+          'displayName',
+          'email',
+          'mobile',
+          'emailVerified',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          isOwner(userId)
+          && protectedKeysUnchanged()
+          && changedKeysOnly(['displayName', 'mobile', 'updatedAt'])
+        ) || (
+          isAdmin()
+          && resource.data.get('isSuperAdmin', false) != true
+          && changedKeysExclude(['role', 'roles', 'customClaims', 'isSuperAdmin'])
+        ) || (
+          isSuperAdmin()
+          && changedKeysExclude(['role', 'roles', 'customClaims'])
+        )
+      );
+
+      // Account deletion must flow through audited server-side Admin SDK.
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. candidates/{candidateId} — Standard Candidate Profile (Doc ID == UID)
+    // -------------------------------------------------------------------------
+    match /candidates/{candidateId} {
+      allow read: if isOwner(candidateId) || isInternalStaff();
+
+      allow create: if isOwner(candidateId)
+        && (isCandidate() || tokenRole() == null)
+        && request.resource.data.uid == uid()
+        && request.resource.data.email == request.auth.token.email
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'uid',
+          'fullName',
+          'email',
+          'mobile',
+          'state',
+          'city',
+          'pinCode',
+          'education',
+          'workPreference',
+          'preferredIndustry',
+          'recordingDevice',
+          'termsAccepted',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          // Candidate can only update their own editable profile fields when not Suspended/Rejected
+          isOwner(candidateId)
+          && (isCandidate() || tokenRole() == null)
+          && !(resource.data.get('lifecycleState', 'Registration Pending') in ['Suspended', 'Rejected'])
+          && protectedKeysUnchanged()
+          && changedKeysOnly([
+            'fullName',
+            'mobile',
+            'state',
+            'city',
+            'pinCode',
+            'education',
+            'workPreference',
+            'preferredIndustry',
+            'recordingDevice',
+            'updatedAt'
+          ])
+        ) || (
+          // HR can update screening/onboarding notes only (cannot approve payouts or alter role/KYC)
+          isHr()
+          && protectedKeysUnchanged()
+          && changedKeysOnly(['screeningNotes', 'onboardingStage', 'updatedAt'])
+        ) || (
+          // Management can update operational allocation notes only (cannot alter role/KYC/financials)
+          isManagement()
+          && protectedKeysUnchanged()
+          && changedKeysOnly(['opsNotes', 'allocationStatus', 'updatedAt'])
+        ) || (
+          // Admin / Super Admin can update review notes/metadata, never client-side role/lifecycle/candidateId/financial/KYC ledger fields
+          isAdminOrAbove()
+          && changedKeysExclude([
+            'role',
+            'roles',
+            'customClaims',
+            'permissions',
+            'isSuperAdmin',
+            'candidateId',
+            'lifecycleState',
+            'kycStatus',
+            'kycSubmittedAt',
+            'kycReviewedAt',
+            'kycReviewVersion',
+            'kycResubmissionRequired',
+            'kycApprovedAt',
+            'bankStatus',
+            'bankSubmittedAt',
+            'bankReviewedAt',
+            'bankReviewVersion',
+            'bankResubmissionRequired',
+            'latestAcceptedAgreementVersionId',
+            'approvedWorkHours',
+            'pendingWorkHours',
+            'paymentRate',
+            'walletBalance',
+            'totalEarnings',
+            'pendingPayout',
+            'payoutEligible',
+            'bankDetails'
+          ])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. candidate_private/{candidateId} — Sensitive PII / Future KYC / Payout Data
+    //    Strictly isolated; writes are server-only (Admin SDK / Cloud Functions).
+    // -------------------------------------------------------------------------
+    match /candidate_private/{candidateId} {
+      allow read: if isOwner(candidateId) || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3b. candidate_status_history/{historyId} — Immutable Lifecycle Transition Log
+    //     Read by candidate owner or internal staff; writes are strictly Server/Admin SDK only.
+    // -------------------------------------------------------------------------
+    match /candidate_status_history/{historyId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid()) || isInternalStaff();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3c. system_counters/{counterId} — Internal Server-Only ID Sequences
+    // -------------------------------------------------------------------------
+    match /system_counters/{counterId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. vendors/{vendorId} — Vendor Partner Records (Isolated per Vendor)
+    // -------------------------------------------------------------------------
+    match /vendors/{vendorId} {
+      allow read: if (isVendor() && resource.data.ownerUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+
+      allow create: if isVendor()
+        && vendorId == uid()
+        && request.resource.data.ownerUid == uid()
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'ownerUid',
+          'businessName',
+          'ownerName',
+          'email',
+          'mobile',
+          'businessType',
+          'gstNumber',
+          'state',
+          'city',
+          'teamSize',
+          'industryExperience',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          isVendor()
+          && resource.data.ownerUid == uid()
+          && protectedKeysUnchanged()
+          && changedKeysOnly([
+            'businessName',
+            'ownerName',
+            'mobile',
+            'state',
+            'city',
+            'teamSize',
+            'industryExperience',
+            'updatedAt'
+          ])
+        ) || (
+          isManagement()
+          && protectedKeysUnchanged()
+          && changedKeysOnly(['opsNotes', 'assignedRegion', 'updatedAt'])
+        ) || (
+          isAdminOrAbove()
+          && changedKeysExclude(['role', 'roles', 'customClaims'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. corporate_clients/{clientId} — Corporate Client Records (Isolated per Client)
+    // -------------------------------------------------------------------------
+    match /corporate_clients/{clientId} {
+      allow read: if (isCorporate() && resource.data.ownerUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+
+      allow create: if isCorporate()
+        && clientId == uid()
+        && request.resource.data.ownerUid == uid()
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'ownerUid',
+          'companyName',
+          'contactPerson',
+          'businessEmail',
+          'mobile',
+          'industry',
+          'companySize',
+          'location',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          isCorporate()
+          && resource.data.ownerUid == uid()
+          && protectedKeysUnchanged()
+          && changedKeysOnly([
+            'companyName',
+            'contactPerson',
+            'mobile',
+            'industry',
+            'companySize',
+            'location',
+            'updatedAt'
+          ])
+        ) || (
+          isManagement()
+          && protectedKeysUnchanged()
+          && changedKeysOnly(['accountNotes', 'accountManager', 'updatedAt'])
+        ) || (
+          isAdminOrAbove()
+          && changedKeysExclude(['role', 'roles', 'customClaims'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. system_config/{configId} — Platform Governance (Super Admin Write Only)
+    // -------------------------------------------------------------------------
+    match /system_config/{configId} {
+      allow read: if isAdminOrAbove();
+      allow write: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. audit_logs/{logId} — Immutable Governance Trail (Super Admin Read, Server Write)
+    // -------------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Reporting, Daily Payment Ledger & Reconciliation (Server-Write-Only)
+    //    All financial & reporting writes MUST flow through trusted Cloud Functions.
+    // -------------------------------------------------------------------------
+    match /work_report_batches/{batchId} {
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /work_reports/{reportId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /work_report_revisions/{revisionId} {
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /daily_payment_ledger/{entryId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /period_reconciliations/{reconciliationId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /candidate_reporting_summaries/{summaryId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /additional_payables/{payableId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /hour_adjustments/{adjustmentId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /company_reporting_configs/{companyKey} {
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /snapshot_comparisons/{comparisonId} {
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Phase 2B-1 Secure KYC Collections (Server-Write-Only)
+    //    No direct client writes; Admin/Candidate flows must use Cloud Functions.
+    // -------------------------------------------------------------------------
+    match /kyc_submissions/{submissionId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /kyc_document_metadata/{documentId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /kyc_review_history/{historyId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Phase 2B-2 Module A — Secure Bank / UPI Collections (Server-Write-Only)
+    //     HR, Management, Vendor, Corporate denied; candidate_bank_private strictly server-only.
+    // -------------------------------------------------------------------------
+    match /candidate_bank_private/{candidateUid} {
+      allow read, write: if false;
+    }
+
+    match /candidate_bank_submissions/{submissionId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /candidate_bank_review_history/{historyId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Phase 2B-2 Module B — Dynamic Agreement Management & OTP (Server-Write-Only)
+    //     All CRUD, versioning, OTP challenges, and acceptances flow through Cloud Functions.
+    // -------------------------------------------------------------------------
+    match /agreement_templates/{agreementId} {
+      allow read: if (isSignedIn() && resource.data.status == 'PUBLISHED')
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /agreement_versions/{versionId} {
+      allow read: if (isSignedIn() && resource.data.status == 'PUBLISHED')
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /candidate_agreement_acceptances/{acceptanceId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /agreement_acceptance_challenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    match /agreement_admin_history/{historyId} {
+      allow read: if isAdminOrAbove();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Phase 2C — Training & Project Assignments (Server-Write-Only)
+    //     `projects` & `payment_rates` remain strictly server-only (Cloud Functions enforce tenant scrubbing).
+    // -------------------------------------------------------------------------
+    match /training_programs/{programId} {
+      allow read: if (isSignedIn() && resource.data.isActive == true) || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /candidate_training/{enrollmentId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /training_attendance/{attendanceId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /training_history/{historyId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /project_assignments/{assignmentId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || (isVendor() && resource.data.vendorUid == uid())
+        || (isCorporate() && resource.data.corporateClientUid == uid())
+        || hasAnyRole(['management', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. Phase 2E — Wallet, Transactions, Withdrawals & Company Receivables (Server-Write-Only)
+    //     HR, Management, Vendor, Corporate denied financial ledgers; zero direct balance mutations.
+    // -------------------------------------------------------------------------
+    match /wallet_accounts/{candidateUid} {
+      allow read: if isOwner(candidateUid) || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /wallet_transactions/{txId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid()) || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /withdrawal_requests/{withdrawalId} {
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid()) || isAdminOrAbove();
+      allow write: if false;
+    }
+
+    match /company_receivables/{receivableId} {
+      allow read: if isAdminOrAbove();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. Notifications & Support Tickets (Strict Ownership & Server-Controlled Writes)
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.recipientUid == uid();
+      allow update: if isSignedIn()
+        && resource.data.recipientUid == uid()
+        && changedKeysOnly(['read', 'readAt']);
+      allow create, delete: if false;
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read: if (isSignedIn() && resource.data.requesterUid == uid())
+        || hasAnyRole(['hr', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    match /support_ticket_messages/{messageId} {
+      allow read: if (isSignedIn() && resource.data.requesterUid == uid())
+        || hasAnyRole(['hr', 'admin', 'super_admin']);
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // DEFAULT DENY — All server-only or unapproved collections remain locked
+    // (projects, payment_rates, corporate_project_requests, payments, invoices, etc.)
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

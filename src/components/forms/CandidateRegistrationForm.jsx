@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
   Briefcase,
   Check,
@@ -15,6 +16,8 @@ import {
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
 import SearchableSelect from '../common/SearchableSelect';
+import { useAuth } from '../../context/AuthContext';
+import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
 import {
   ANDROID_BRANDS,
@@ -82,10 +85,16 @@ const INITIAL_CANDIDATE = {
 };
 
 export default function CandidateRegistrationForm() {
+  const { isFirebaseConfigured, isUsingEmulators, registerCandidate, resendVerification } = useAuth();
   const [form, setForm] = useState(INITIAL_CANDIDATE);
   const [errors, setErrors] = useState({});
+  const [authError, setAuthError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [resendingEmail, setResendingEmail] = useState(false);
+  const [resendFeedback, setResendFeedback] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submittedPayload, setSubmittedPayload] = useState(null);
+  const [authOutcome, setAuthOutcome] = useState(null);
   const [showPayloadJson, setShowPayloadJson] = useState(false);
 
   const { recordingDevice } = form;
@@ -209,8 +218,9 @@ export default function CandidateRegistrationForm() {
     clearError('customModel');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setAuthError('');
 
     const validationRules = {
       fullName: validateRequired(form.fullName, 'Full Name'),
@@ -268,8 +278,43 @@ export default function CandidateRegistrationForm() {
       },
     };
 
-    setSubmittedPayload(payload);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!isFirebaseConfigured) {
+      setAuthOutcome({
+        mode: 'unconfigured',
+        authCreated: false,
+        verificationSent: false,
+        profilePersisted: false,
+        note: 'Firebase Web App configuration (.env.local) is not populated yet. Frontend validation succeeded; no account or Firestore record was written.',
+      });
+      setSubmittedPayload(payload);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await registerCandidate({
+        email: payload.email,
+        password: form.password,
+        fullName: payload.fullName,
+        profilePayload: payload,
+      });
+      setAuthOutcome({
+        mode: isUsingEmulators ? 'emulator' : 'firebase',
+        authCreated: true,
+        uid: result.user.uid,
+        verificationSent: result.verificationSent,
+        profilePersisted: result.profilePersisted,
+        note: result.profilePersistenceNote,
+      });
+      setSubmittedPayload(payload);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setAuthError(mapAuthError(err));
+      document.getElementById('candidate-section-personal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const scrollToSection = (sectionId) => {
@@ -300,14 +345,32 @@ export default function CandidateRegistrationForm() {
             <CheckCircle2 className="h-8 w-8" />
           </div>
           <span className="mt-5 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1 text-xs font-semibold text-emerald-700">
-            Phase 1 Frontend Demo Submission
+            {authOutcome?.authCreated
+              ? authOutcome.mode === 'emulator'
+                ? 'Firebase Auth Emulator — Account Created'
+                : 'Firebase Auth — Account Created'
+              : 'Phase 1 Frontend Validation Preview'}
           </span>
           <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
-            Candidate Profile Created (Demo)
+            {authOutcome?.authCreated ? 'Candidate Account Created' : 'Candidate Profile Validated (Preview)'}
           </h2>
           <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
-            Thank you, <strong className="text-[#16324F]">{submittedPayload.fullName}</strong>. All fields—including your recording smartphone selection—passed validation. Because this is a Phase 1 frontend demo, no data was sent to a live server.
+            {authOutcome?.authCreated ? (
+              <>
+                Welcome, <strong className="text-[#16324F]">{submittedPayload.fullName}</strong>. Your Firebase Authentication account is active
+                {authOutcome.verificationSent ? ' and an email verification link has been sent.' : '.'}
+              </>
+            ) : (
+              <>
+                Thank you, <strong className="text-[#16324F]">{submittedPayload.fullName}</strong>. All fields—including your recording smartphone selection—passed validation.
+              </>
+            )}
           </p>
+          {authOutcome?.note && (
+            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs text-amber-950">
+              <strong>Persistence Status:</strong> {authOutcome.note}
+            </div>
+          )}
 
           {/* Summary Card */}
           <div className="mt-6 grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 text-left sm:grid-cols-2 sm:p-5">
@@ -350,17 +413,44 @@ export default function CandidateRegistrationForm() {
 
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
             <Button to="/candidate/dashboard" variant="cta" size="lg" className="w-full sm:w-auto">
-              Preview Candidate Dashboard <ArrowRight className="h-4 w-4" />
+              {authOutcome?.authCreated ? 'Continue to Candidate Portal' : 'Preview Candidate Dashboard'}{' '}
+              <ArrowRight className="h-4 w-4" />
             </Button>
-            <Button
-              variant="outline"
-              size="lg"
-              className="w-full sm:w-auto"
-              onClick={() => setSubmittedPayload(null)}
-            >
-              Edit Profile Details
-            </Button>
+            {authOutcome?.authCreated ? (
+              <Button
+                variant="outline"
+                size="lg"
+                disabled={resendingEmail}
+                className="w-full sm:w-auto"
+                onClick={async () => {
+                  setResendingEmail(true);
+                  setResendFeedback('');
+                  try {
+                    await resendVerification();
+                    setResendFeedback('Verification email re-sent. Check your inbox.');
+                  } catch (err) {
+                    setResendFeedback(mapAuthError(err));
+                  } finally {
+                    setResendingEmail(false);
+                  }
+                }}
+              >
+                {resendingEmail ? 'Resending...' : 'Resend Verification Email'}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="lg"
+                className="w-full sm:w-auto"
+                onClick={() => setSubmittedPayload(null)}
+              >
+                Edit Profile Details
+              </Button>
+            )}
           </div>
+          {resendFeedback && (
+            <p className="mt-3 text-xs font-semibold text-[#159BD7]">{resendFeedback}</p>
+          )}
         </div>
       </div>
     );
@@ -452,6 +542,13 @@ export default function CandidateRegistrationForm() {
               </p>
             </div>
           </div>
+
+          {authError && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{authError}</span>
+            </div>
+          )}
 
           <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
             <FormInput
@@ -828,10 +925,11 @@ export default function CandidateRegistrationForm() {
               type="submit"
               variant="cta"
               size="lg"
+              disabled={submitting}
               className="w-full py-3.5 text-base shadow-md hover:-translate-y-0.5 hover:shadow-lg sm:w-auto sm:px-8"
             >
               <Briefcase className="h-4 w-4" />
-              Create Candidate Profile
+              {submitting ? 'Creating Account...' : 'Create Candidate Profile'}
               <ArrowRight className="h-4 w-4" />
             </Button>
           </div>
