@@ -23,8 +23,8 @@ export default function AuthLayout() {
         </div>
       </header>
 
-      <main className="flex-1 py-10 sm:py-14">
-        <div className="container-fz">
+      <main className="flex-1 py-6 sm:py-10 lg:py-12">
+        <div className="mx-auto w-full max-w-7xl px-3 sm:px-6 lg:px-8">
           <Outlet />
         </div>
       </main>

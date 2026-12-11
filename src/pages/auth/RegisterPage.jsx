@@ -2,14 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Building2, CheckCircle2, Lock, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import Button from '../../components/common/Button';
-import { FormCheckbox, FormInput, FormSelect } from '../../components/common/FormControls';
+import { FormInput, FormSelect } from '../../components/common/FormControls';
+import CandidateRegistrationForm from '../../components/forms/CandidateRegistrationForm';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
 import {
   runValidators,
   validateEmail,
   validateMobile,
   validatePassword,
-  validatePin,
   validateRequired,
 } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
@@ -60,21 +60,6 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState({});
   const [submittedRole, setSubmittedRole] = useState(null);
 
-  // Candidate Form State
-  const [candidate, setCandidate] = useState({
-    fullName: '',
-    email: '',
-    mobile: '',
-    password: '',
-    state: '',
-    city: '',
-    pinCode: '',
-    education: '',
-    workPreference: '',
-    preferredIndustry: '',
-    terms: false,
-  });
-
   // Vendor Form State
   const [vendor, setVendor] = useState({
     businessName: '',
@@ -118,25 +103,6 @@ export default function RegisterPage() {
     setSubmittedRole(null);
   };
 
-  const submitCandidate = (e) => {
-    e.preventDefault();
-    const errs = runValidators({
-      fullName: validateRequired(candidate.fullName, 'Full Name'),
-      email: validateEmail(candidate.email),
-      mobile: validateMobile(candidate.mobile),
-      password: validatePassword(candidate.password),
-      state: validateRequired(candidate.state, 'State'),
-      city: validateRequired(candidate.city, 'City'),
-      pinCode: validatePin(candidate.pinCode),
-      education: validateRequired(candidate.education, 'Education'),
-      workPreference: validateRequired(candidate.workPreference, 'Work Preference'),
-      preferredIndustry: validateRequired(candidate.preferredIndustry, 'Preferred Industry'),
-      terms: candidate.terms ? '' : 'Please accept the Terms & Conditions to continue.',
-    });
-    setErrors(errs);
-    if (Object.keys(errs).length === 0) setSubmittedRole('candidate');
-  };
-
   const submitVendor = (e) => {
     e.preventDefault();
     const errs = runValidators({
@@ -174,7 +140,7 @@ export default function RegisterPage() {
   const activeMeta = ROLE_CARDS.find((r) => r.id === role);
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="mx-auto max-w-[1100px]">
       <div className="text-center">
         <span className="inline-flex rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-[#159BD7]">
           FutureZar Account Onboarding (Frontend Demo)
@@ -233,6 +199,11 @@ export default function RegisterPage() {
       </div>
 
       {/* Form Panel */}
+      {role === 'candidate' ? (
+        <div className="mt-6 sm:mt-8">
+          <CandidateRegistrationForm />
+        </div>
+      ) : (
       <div className="mt-8 rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
         {submittedRole ? (
           <div className="py-10 text-center">
@@ -277,143 +248,6 @@ export default function RegisterPage() {
               </Button>
             </div>
           </div>
-        ) : role === 'candidate' ? (
-          <form onSubmit={submitCandidate} className="space-y-5">
-            <div className="border-b border-[#E5EAF0] pb-4">
-              <h2 className="font-display text-xl font-bold text-[#16324F]">Candidate Registration Form</h2>
-              <p className="mt-1 text-xs text-[#64748B]">
-                Register to discover flexible home-based and field AI training projects. Participation is project-based and subject to eligibility and quality review.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <FormInput
-                label="Full Name"
-                required
-                value={candidate.fullName}
-                onChange={(e) => setCandidate({ ...candidate, fullName: e.target.value })}
-                error={errors.fullName}
-                placeholder="e.g., Aarav Kulkarni"
-              />
-              <FormInput
-                label="Email Address"
-                type="email"
-                required
-                value={candidate.email}
-                onChange={(e) => setCandidate({ ...candidate, email: e.target.value })}
-                error={errors.email}
-                placeholder="aarav@example.in"
-              />
-              <FormInput
-                label="Mobile Number"
-                required
-                value={candidate.mobile}
-                onChange={(e) => setCandidate({ ...candidate, mobile: e.target.value })}
-                error={errors.mobile}
-                placeholder="10-digit mobile number"
-              />
-              <FormInput
-                label="Password"
-                type="password"
-                required
-                value={candidate.password}
-                onChange={(e) => setCandidate({ ...candidate, password: e.target.value })}
-                error={errors.password}
-                placeholder="Minimum 8 characters"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <FormSelect
-                label="State"
-                required
-                placeholder="Select state"
-                options={INDIAN_STATES}
-                value={candidate.state}
-                onChange={(e) => setCandidate({ ...candidate, state: e.target.value })}
-                error={errors.state}
-              />
-              <FormInput
-                label="City"
-                required
-                value={candidate.city}
-                onChange={(e) => setCandidate({ ...candidate, city: e.target.value })}
-                error={errors.city}
-                placeholder="e.g., Pune"
-              />
-              <FormInput
-                label="PIN Code"
-                required
-                maxLength={6}
-                value={candidate.pinCode}
-                onChange={(e) => setCandidate({ ...candidate, pinCode: e.target.value })}
-                error={errors.pinCode}
-                placeholder="6-digit PIN"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <FormSelect
-                label="Education"
-                required
-                placeholder="Select qualification"
-                options={['12th Pass / Higher Secondary', 'ITI / Diploma', 'Graduate (B.A / B.Sc / B.Com / B.Tech)', 'Postgraduate & Above']}
-                value={candidate.education}
-                onChange={(e) => setCandidate({ ...candidate, education: e.target.value })}
-                error={errors.education}
-              />
-              <FormSelect
-                label="Work Preference"
-                required
-                placeholder="Select mode"
-                options={['Work From Home / Remote', 'On-Site Field Projects', 'Hybrid (Both Home & Field)']}
-                value={candidate.workPreference}
-                onChange={(e) => setCandidate({ ...candidate, workPreference: e.target.value })}
-                error={errors.workPreference}
-              />
-              <FormSelect
-                label="Preferred Industry"
-                required
-                placeholder="Select industry"
-                options={INDUSTRIES.map((i) => i.fullTitle)}
-                value={candidate.preferredIndustry}
-                onChange={(e) => setCandidate({ ...candidate, preferredIndustry: e.target.value })}
-                error={errors.preferredIndustry}
-              />
-            </div>
-
-            <FormCheckbox
-              id="candidate-terms"
-              checked={candidate.terms}
-              onChange={(e) => setCandidate({ ...candidate, terms: e.target.checked })}
-              error={errors.terms}
-              label={
-                <>
-                  I agree to the{' '}
-                  <Link to="/terms-and-conditions" className="font-semibold text-[#159BD7] hover:underline">
-                    Terms & Conditions
-                  </Link>{' '}
-                  and{' '}
-                  <Link to="/privacy-policy" className="font-semibold text-[#159BD7] hover:underline">
-                    Privacy Policy
-                  </Link>
-                  , and understand opportunities are project-based.
-                </>
-              }
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <span className="text-xs text-[#64748B]">
-                Already registered?{' '}
-                <Link to="/login" className="font-semibold text-[#159BD7] hover:underline">
-                  Login here
-                </Link>
-              </span>
-              <Button type="submit" variant="cta" size="lg">
-                Submit Demo Registration <ArrowRight className="h-4 w-4" />
-              </Button>
-            </div>
-          </form>
         ) : role === 'vendor' ? (
           <form onSubmit={submitVendor} className="space-y-5">
             <div className="border-b border-[#E5EAF0] pb-4">
@@ -615,6 +449,7 @@ export default function RegisterPage() {
           </form>
         )}
       </div>
+      )}
     </div>
   );
 }
