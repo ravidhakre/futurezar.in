@@ -8,6 +8,8 @@ import {
   Eye,
   EyeOff,
   LogOut,
+  MailCheck,
+  RefreshCw,
   ShieldCheck,
   UserCheck,
   Users,
@@ -51,14 +53,32 @@ const DEMO_ROLES = [
   },
 ];
 
+function resolveDefaultPortalForRole(roleClaim) {
+  switch (roleClaim) {
+    case 'super_admin':
+    case 'admin':
+    case 'management':
+      return '/management/dashboard';
+    case 'hr':
+      return '/hr/dashboard';
+    case 'vendor':
+      return '/vendor/dashboard';
+    case 'corporate':
+      return '/corporate/dashboard';
+    default:
+      return '/candidate/dashboard';
+  }
+}
+
 export default function LoginPage() {
   useDocumentTitle('Login');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirectTarget = searchParams.get('redirect') || '/candidate/dashboard';
+  const explicitRedirect = searchParams.get('redirect');
 
   const {
     user,
+    role,
     emailVerified,
     loading,
     isAuthenticated,
@@ -66,6 +86,8 @@ export default function LoginPage() {
     isUsingEmulators,
     login,
     logout,
+    resendVerification,
+    refreshSession,
   } = useAuth();
   const { isDevDemoAllowed, activateDemoMode } = useDemoCandidate();
 
@@ -76,11 +98,14 @@ export default function LoginPage() {
   const [errors, setErrors] = useState({});
   const [authError, setAuthError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [demoNotice, setDemoNotice] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [checkingVerification, setCheckingVerification] = useState(false);
+  const [verificationFeedback, setVerificationFeedback] = useState(null);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setVerificationFeedback(null);
 
     const errs = runValidators({
       email: validateEmail(email),
@@ -90,14 +115,23 @@ export default function LoginPage() {
     if (Object.keys(errs).length > 0) return;
 
     if (!isFirebaseConfigured) {
-      setDemoNotice(true);
+      setAuthError('Sign-in service is temporarily unavailable. Please try again shortly.');
       return;
     }
 
     setSubmitting(true);
     try {
-      await login({ email, password, rememberMe: remember });
-      navigate(redirectTarget, { replace: true });
+      const result = await login({ email, password, rememberMe: remember });
+      if (!result.emailVerified) {
+        // Keep unverified user on /login with clear verification instructions and resend option
+        setVerificationFeedback({
+          type: 'info',
+          text: 'Please verify your email address before accessing your FutureZar portal.',
+        });
+        return;
+      }
+      const destination = explicitRedirect || resolveDefaultPortalForRole(result.role);
+      navigate(destination, { replace: true });
     } catch (err) {
       setAuthError(mapAuthError(err));
     } finally {
@@ -105,8 +139,60 @@ export default function LoginPage() {
     }
   };
 
+  const handleResendVerification = async () => {
+    setResending(true);
+    setVerificationFeedback(null);
+    try {
+      const res = await resendVerification();
+      if (res?.alreadyVerified) {
+        const refreshed = await refreshSession();
+        if (refreshed?.emailVerified) {
+          const destination = explicitRedirect || resolveDefaultPortalForRole(refreshed.role);
+          navigate(destination, { replace: true });
+          return;
+        }
+      }
+      setVerificationFeedback({
+        type: 'success',
+        text: 'A new verification link has been sent. Please check your inbox and spam folder.',
+      });
+    } catch (err) {
+      setVerificationFeedback({
+        type: 'error',
+        text: mapAuthError(err),
+      });
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    setCheckingVerification(true);
+    setVerificationFeedback(null);
+    try {
+      const refreshed = await refreshSession();
+      if (refreshed?.emailVerified) {
+        const destination = explicitRedirect || resolveDefaultPortalForRole(refreshed.role);
+        navigate(destination, { replace: true });
+      } else {
+        setVerificationFeedback({
+          type: 'error',
+          text: 'Your email address is still pending verification. Please open the link sent to your inbox and try again.',
+        });
+      }
+    } catch (err) {
+      setVerificationFeedback({
+        type: 'error',
+        text: mapAuthError(err),
+      });
+    } finally {
+      setCheckingVerification(false);
+    }
+  };
+
   const handleLogout = async () => {
     setAuthError('');
+    setVerificationFeedback(null);
     try {
       await logout();
     } catch (err) {
@@ -121,11 +207,7 @@ export default function LoginPage() {
         <div className="lg:col-span-6">
           <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
             <span className="inline-flex rounded-full bg-[#EAF7FF] px-3 py-1 text-xs font-semibold text-[#159BD7]">
-              {isFirebaseConfigured
-                ? isUsingEmulators
-                  ? 'Firebase Auth (Local Emulator)'
-                  : 'Firebase Authentication'
-                : 'Portal Sign In (Config Pending)'}
+              {isUsingEmulators ? 'Local Dev Sign In' : 'FutureZar Portal Sign In'}
             </span>
             <h1 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
               Welcome Back to FutureZar
@@ -137,45 +219,86 @@ export default function LoginPage() {
             {loading ? (
               <div className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-6 text-sm font-medium text-[#64748B]">
                 <span className="h-5 w-5 animate-spin rounded-full border-2 border-[#EAF7FF] border-t-[#159BD7]" />
-                <span>Restoring authentication session...</span>
+                <span>Checking your session...</span>
               </div>
-            ) : isAuthenticated && user ? (
+            ) : isAuthenticated && user && !emailVerified ? (
+              <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50/70 p-5">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-[#FF8A35] shadow-sm">
+                    <MailCheck className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex rounded-full bg-orange-100 px-2.5 py-0.5 text-[11px] font-semibold text-[#E67420]">
+                      Email Verification Pending
+                    </span>
+                    <h2 className="mt-1.5 font-display text-base font-bold text-[#16324F]">
+                      Verify Your Email Address to Continue
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#64748B] break-words">
+                      Your account (<strong className="text-[#16324F]">{user.email}</strong>) has not been verified yet. Please check your inbox and spam folder for the verification link before accessing your portal.
+                    </p>
+
+                    {verificationFeedback && (
+                      <div
+                        role="status"
+                        className={`mt-3 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                          verificationFeedback.type === 'error'
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : verificationFeedback.type === 'success'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-[#159BD7]/25 bg-[#EAF7FF] text-[#16324F]'
+                        }`}
+                      >
+                        {verificationFeedback.text}
+                      </div>
+                    )}
+
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="cta"
+                        disabled={resending}
+                        onClick={handleResendVerification}
+                      >
+                        {resending ? 'Sending...' : 'Resend Verification Email'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={checkingVerification}
+                        onClick={handleCheckVerified}
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${checkingVerification ? 'animate-spin' : ''}`} />
+                        {checkingVerification ? 'Checking...' : "I've Verified — Continue"}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleLogout}>
+                        <LogOut className="h-3.5 w-3.5" /> Sign Out
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : isAuthenticated && user && emailVerified ? (
               <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                   <div className="min-w-0 flex-1">
                     <h2 className="font-display text-base font-bold text-emerald-900">Signed In</h2>
                     <p className="mt-1 text-xs text-emerald-800 break-words">
-                      Authenticated as <strong>{user.email}</strong> ({emailVerified ? 'Email verified' : 'Email verification pending'}).
+                      Signed in as <strong>{user.email}</strong> (Email verified).
                     </p>
                     <div className="mt-4 flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" onClick={() => navigate('/candidate/dashboard')}>
-                        Go to Candidate Portal
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() =>
+                          navigate(explicitRedirect || resolveDefaultPortalForRole(role))
+                        }
+                      >
+                        Continue to Portal
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleLogout}>
-                        <LogOut className="h-3.5 w-3.5" /> Logout
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : demoNotice ? (
-              <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5">
-                <div className="flex items-start gap-3">
-                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-                  <div>
-                    <h2 className="font-display text-base font-bold text-amber-950">
-                      Firebase Web App Configuration Pending
-                    </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-amber-900">
-                      Frontend validation succeeded, but no real authentication took place because `.env.local` Firebase Web App credentials are not configured yet (and local Firebase Emulators are disabled).
-                    </p>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" onClick={() => navigate('/candidate/dashboard')}>
-                        Preview Candidate UI
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => setDemoNotice(false)}>
-                        Back to Login
+                        <LogOut className="h-3.5 w-3.5" /> Sign Out
                       </Button>
                     </div>
                   </div>
@@ -272,8 +395,8 @@ export default function LoginPage() {
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
               {import.meta.env.DEV
-                ? 'Local development shortcuts. Candidate and role portals enforce Firebase Authentication and server-assigned Custom Claims.'
-                : 'Sign in with your verified FutureZar account to access your assigned portal. All dashboards enforce Firebase Authentication and server-verified role claims.'}
+                ? 'Local development shortcuts. All portals enforce verified account sign-in and role-based access control.'
+                : 'Sign in with your verified FutureZar account to access your assigned portal. Every workspace is protected by verified role-based access controls.'}
             </p>
 
             <div className="mt-6 space-y-3">

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, CheckCircle2, Lock, Send, Settings, ShieldAlert } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
@@ -6,7 +6,7 @@ import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { callSendPlatformAnnouncement } from '../../services/notificationsSupportService';
-import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
+import { callReadSystemConfig, callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import { useAuth } from '../../context/AuthContext';
 
 export function AdminNotificationsBroadcastPanel({ onNotify }) {
@@ -17,21 +17,25 @@ export function AdminNotificationsBroadcastPanel({ onNotify }) {
   const [recipientUids, setRecipientUids] = useState('');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [sentLog, setSentLog] = useState([
-    {
-      id: 'ANN-01',
-      category: 'Training',
-      title: 'Weekly SOP Calibration Reminder',
-      scope: 'Project PRJ-FZ-401',
-      sentAt: 'Today',
-    },
-  ]);
+  const [sentLog, setSentLog] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'ANN-01',
+            category: 'Training',
+            title: 'Weekly SOP Calibration Reminder',
+            scope: 'Project PRJ-FZ-401',
+            sentAt: 'Today',
+          },
+        ]
+      : []
+  );
 
   const handleSend = async (e) => {
     e.preventDefault();
     if (!title.trim() || !body.trim()) return;
     try {
-      if (isAdminLive) {
+      if (isAdminLive || !import.meta.env.DEV) {
         await callSendPlatformAnnouncement({
           category,
           projectId: projectId.trim() || null,
@@ -55,9 +59,9 @@ export function AdminNotificationsBroadcastPanel({ onNotify }) {
       ]);
       setTitle('');
       setBody('');
-      onNotify?.('In-app announcement queued cleanly (external SMS/WhatsApp remains disabled).');
+      onNotify?.('In-app announcement sent via backend service.');
     } catch (err) {
-      onNotify?.(err?.message || 'Unable to send announcement.');
+      onNotify?.(err?.message || 'Unable to send announcement (requires Cloud Functions v2 on Blaze).');
     }
   };
 
@@ -140,30 +144,48 @@ export function AdminSystemConfigPanel({ onNotify }) {
   const [defaultMinHours, setDefaultMinHours] = useState('50');
   const [reason, setReason] = useState('');
 
+  useEffect(() => {
+    if (!user || !['admin', 'super_admin'].includes(role || '')) return;
+    let active = true;
+    callReadSystemConfig('platform_policy')
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        if (cfg.minWithdrawalInr !== undefined) setMinWithdrawalInr(String(cfg.minWithdrawalInr));
+        if (cfg.defaultTrainingDays !== undefined) setDefaultTrainingDays(String(cfg.defaultTrainingDays));
+        if (cfg.defaultMinHours !== undefined) setDefaultMinHours(String(cfg.defaultMinHours));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, role]);
+
   const handleSave = async (e) => {
     e.preventDefault();
     if (reason.trim().length < 5) {
       onNotify?.('Mandatory audit reason (min 5 chars) is required to update system_config.');
       return;
     }
+    if (!isSuperAdmin) {
+      onNotify?.('Permission denied: Only an authenticated Super Admin Custom Claim can write system_config.');
+      return;
+    }
     try {
-      if (isSuperAdmin) {
-        await callUpdateSystemConfig({
-          configId: 'platform_policy',
-          reason: reason.trim(),
-          settings: {
-            minWithdrawalInr: Number(minWithdrawalInr) || 500,
-            defaultTrainingDays: Number(defaultTrainingDays) || 7,
-            defaultMinHours: Number(defaultMinHours) || 50,
-            appCheckEnforcedInProd: true,
-          },
-        });
-      }
+      const res = await callUpdateSystemConfig({
+        configId: 'platform_policy',
+        reason: reason.trim(),
+        settings: {
+          minWithdrawalInr: Number(minWithdrawalInr) || 500,
+          defaultTrainingDays: Number(defaultTrainingDays) || 7,
+          defaultMinHours: Number(defaultMinHours) || 50,
+          appCheckEnforcedInProd: true,
+        },
+      });
       setReason('');
       onNotify?.(
-        isSuperAdmin
-          ? 'System configuration updated and logged to immutable audit_logs.'
-          : 'Read-only preview: Only Super Admin Custom Claim can write system_config.'
+        res?.mode === 'firestore_spark'
+          ? 'System configuration persisted securely to Cloud Firestore (Super Admin verified).'
+          : 'System configuration updated and logged to immutable audit_logs.'
       );
     } catch (err) {
       onNotify?.(err?.message || 'Unable to save system config.');

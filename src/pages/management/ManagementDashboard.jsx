@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -52,6 +52,8 @@ import {
 } from '../../data/mock/managementMock';
 import { formatCurrency } from '../../utils/formatters';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { useAuth } from '../../context/AuthContext';
+import { callGetGovernanceDashboardData } from '../../services/hrAndAdminService';
 import AdminAgreementManagement from './AdminAgreementManagement';
 import AdminTrainingProjectsPanel from './AdminTrainingProjectsPanel';
 import AdminWorkOperationsPanel from './AdminWorkOperationsPanel';
@@ -133,29 +135,179 @@ const OVERVIEW_TABLE_TABS = [
 ];
 
 export default function ManagementDashboard() {
-  useDocumentTitle('Management / Admin Dashboard (Demo)');
+  useDocumentTitle('Management & Admin Dashboard');
+  const { user, role } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [range, setRange] = useState('6M');
-  const [overviewTableTab, setOverviewTableTab] = useState('kyc');
-  const [kycRows, setKycRows] = useState(pendingKycReviews);
-  const [paymentRows, setPaymentRows] = useState(recentPaymentRequests);
+  const [overviewTableTab, setOverviewTableTab] = useState('candidates');
+  const [candidateRows, setCandidateRows] = useState(
+    import.meta.env.DEV ? recentCandidateRegistrations : []
+  );
+  const [vendorRows, setVendorRows] = useState(import.meta.env.DEV ? recentVendorRegistrations : []);
+  const [corporateRows, setCorporateRows] = useState(import.meta.env.DEV ? corporateClientsTable : []);
+  const [projectRows, setProjectRows] = useState(import.meta.env.DEV ? adminActiveProjects : []);
+  const [kycRows, setKycRows] = useState(import.meta.env.DEV ? pendingKycReviews : []);
+  const [paymentRows, setPaymentRows] = useState(
+    import.meta.env.DEV ? recentPaymentRequests : []
+  );
+  const [ticketRows, setTicketRows] = useState(import.meta.env.DEV ? supportTickets : []);
+  const [auditRows, setAuditRows] = useState(import.meta.env.DEV ? activityLogs : []);
   const [actionToast, setActionToast] = useState('');
 
+  useEffect(() => {
+    if (!user || !['management', 'admin', 'super_admin'].includes(role || '')) return;
+    let active = true;
+    callGetGovernanceDashboardData()
+      .then((res) => {
+        if (!active || !res?.ok) return;
+        if (Array.isArray(res.candidates)) {
+          setCandidateRows(
+            res.candidates.map((c) => ({
+              id: c.candidateId || c.uid,
+              name: c.fullName || 'Candidate',
+              city: [c.city, c.state].filter(Boolean).join(', ') || '—',
+              industry: c.preferredIndustry || 'General',
+              mode: c.workPreference || '—',
+              registeredOn: c.createdAt?.toDate
+                ? c.createdAt.toDate().toLocaleDateString()
+                : typeof c.createdAt === 'string'
+                  ? c.createdAt
+                  : 'Recorded',
+              status: c.lifecycleState || 'Registration Pending',
+            }))
+          );
+        }
+        if (Array.isArray(res.vendors)) {
+          setVendorRows(
+            res.vendors.map((v) => ({
+              id: v.id,
+              company: v.businessName || 'Vendor',
+              owner: v.ownerName || '—',
+              city: [v.city, v.state].filter(Boolean).join(', ') || '—',
+              teamSize: v.teamSize || 0,
+              specialty: v.industryExperience || 'General',
+              status: v.status || 'Active',
+            }))
+          );
+        }
+        if (Array.isArray(res.corporateClients)) {
+          setCorporateRows(
+            res.corporateClients.map((c) => ({
+              id: c.id,
+              company: c.companyName || 'Corporate Client',
+              contact: c.contactPerson || '—',
+              industry: c.industry || 'Enterprise AI',
+              activeProjects: c.activeProjects || 0,
+              totalSpend: c.totalSpend || '—',
+              status: c.status || 'Active',
+            }))
+          );
+        }
+        if (Array.isArray(res.projects)) {
+          setProjectRows(
+            res.projects.map((p) => ({
+              id: p.projectId || p.id,
+              name: p.title || 'Project',
+              client: p.corporateClientId || 'FutureZar',
+              industry: p.industry || 'AI Training',
+              workers: `${p.assignedWorkers || 0} / ${p.requiredWorkers || 0}`,
+              completion: p.completion || '—',
+              value: p.budget ? formatCurrency(p.budget) : '—',
+              status: p.status || 'ACTIVE',
+            }))
+          );
+        }
+        if (Array.isArray(res.kycSubmissions)) {
+          setKycRows(
+            res.kycSubmissions.map((k) => ({
+              id: k.id || k.submissionId,
+              entity: k.candidateId || k.candidateUid,
+              type: 'Candidate',
+              document: Array.isArray(k.documentTypes) ? k.documentTypes.join(', ') : 'KYC Packet',
+              city: '—',
+              status: k.submissionStatus || 'UNDER_REVIEW',
+            }))
+          );
+        }
+        if (Array.isArray(res.withdrawalRequests)) {
+          setPaymentRows(
+            res.withdrawalRequests.map((w) => ({
+              id: w.id || w.withdrawalId,
+              recipient: w.candidateId || w.candidateUid,
+              role: 'Candidate',
+              project: 'Wallet Withdrawal',
+              amount: Number(w.amountInr || 0),
+              status: w.status || 'REQUESTED',
+            }))
+          );
+        }
+        if (Array.isArray(res.supportTickets)) {
+          setTicketRows(
+            res.supportTickets.map((t) => ({
+              id: t.ticketNumber || t.id,
+              requester: t.requesterEmail || t.requesterUid || 'User',
+              role: t.requesterRole || 'Candidate',
+              subject: t.subject || '—',
+              priority: t.priority || 'Normal',
+              updated: t.createdAt || 'Recent',
+              status: t.status || 'OPEN',
+            }))
+          );
+        }
+        if (Array.isArray(res.auditLogs)) {
+          setAuditRows(
+            res.auditLogs.map((l) => ({
+              id: l.id,
+              actor: `${l.actorRole || 'system'} (${l.actorUid || '—'})`,
+              action: `${l.action || 'AUDIT_EVENT'} -> ${l.targetCollection || ''}/${l.targetId || ''}`,
+              time: l.createdAt || 'Recent',
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, role]);
+
   const charts = managementCharts[range];
+  const liveKpis = import.meta.env.DEV
+    ? managementKpis
+    : [
+        { id: 'candidates', label: 'Registered Candidates', value: String(candidateRows.length), delta: 'Live', sub: 'Cloud Firestore', tone: 'sky' },
+        { id: 'vendors', label: 'Vendor Partners', value: String(vendorRows.length), delta: 'Live', sub: 'Cloud Firestore', tone: 'navy' },
+        { id: 'clients', label: 'Corporate Clients', value: String(corporateRows.length), delta: 'Live', sub: 'Cloud Firestore', tone: 'sky' },
+        { id: 'activeProjects', label: 'Active Projects', value: String(projectRows.length), delta: 'Live', sub: 'Cloud Firestore', tone: 'orange' },
+        { id: 'pendingApprovals', label: 'Pending KYC Reviews', value: String(kycRows.length), delta: 'Live', sub: 'Requires Admin review', tone: 'orange' },
+        { id: 'projectValue', label: 'Withdrawal Requests', value: String(paymentRows.length), delta: 'Live', sub: 'Finance ledger', tone: 'navy' },
+      ];
 
   const notify = (msg) => {
     setActionToast(msg);
-    setTimeout(() => setActionToast(''), 3500);
+    setTimeout(() => setActionToast(''), 4500);
   };
 
   const handleKycStatus = (id, nextStatus) => {
+    if (!import.meta.env.DEV) {
+      notify(
+        `KYC ${nextStatus} for ${id} requires deployed Cloud Functions v2 (reviewKycSubmission) and verified malware scan verdicts.`
+      );
+      return;
+    }
     setKycRows((prev) => prev.map((r) => (r.id === id ? { ...r, status: nextStatus } : r)));
-    notify(`Demo KYC item ${id} marked as ${nextStatus}.`);
+    notify(`DEV KYC item ${id} marked as ${nextStatus}.`);
   };
 
   const handlePaymentStatus = (id, nextStatus) => {
+    if (!import.meta.env.DEV) {
+      notify(
+        `Withdrawal ${nextStatus} for ${id} requires deployed Cloud Functions v2 (reviewCandidateWithdrawal) on Blaze plan.`
+      );
+      return;
+    }
     setPaymentRows((prev) => prev.map((r) => (r.id === id ? { ...r, status: nextStatus } : r)));
-    notify(`Demo payment request ${id} updated to ${nextStatus}.`);
+    notify(`DEV payment request ${id} updated to ${nextStatus}.`);
   };
 
   const candidateCols = [
@@ -321,14 +473,14 @@ export default function ManagementDashboard() {
       roleId="management"
       roleLabel="Management Command Center"
       userProfile={{
-        name: managementProfile.name,
-        subtitle: managementProfile.role,
-        email: managementProfile.email,
+        name: user?.displayName || (import.meta.env.DEV ? managementProfile.name : 'FutureZar Admin'),
+        subtitle: role ? `Role: ${role.toUpperCase()}` : managementProfile.role,
+        email: user?.email || (import.meta.env.DEV ? managementProfile.email : ''),
       }}
       navGroups={NAV_GROUPS}
       activeTab={activeTab}
       onSelectTab={setActiveTab}
-      notifications={managementNotifications}
+      notifications={import.meta.env.DEV ? managementNotifications : []}
     >
       {actionToast && (
         <div className="mb-5 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
@@ -376,9 +528,9 @@ export default function ManagementDashboard() {
             </div>
           </div>
 
-          {/* 8 Overview KPI Cards */}
+          {/* Overview KPI Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {managementKpis.map((kpi) => (
+            {liveKpis.map((kpi) => (
               <KpiCard
                 key={kpi.id}
                 label={kpi.label}
@@ -391,8 +543,8 @@ export default function ManagementDashboard() {
             ))}
           </div>
 
-          {/* 4 Analytics Charts */}
-          {renderOverviewCharts()}
+          {/* Analytics Charts (DEV mock telemetry hidden in production until live metrics exist) */}
+          {import.meta.env.DEV && renderOverviewCharts()}
 
           {/* Interactive 6-Table Operational Command Hub */}
           <div className="space-y-4">
@@ -425,7 +577,7 @@ export default function ManagementDashboard() {
             {overviewTableTab === 'candidates' && (
               <DataTable
                 columns={candidateCols}
-                data={recentCandidateRegistrations}
+                data={candidateRows}
                 searchableKeys={['name', 'city', 'industry']}
                 filterKey="status"
               />
@@ -433,7 +585,7 @@ export default function ManagementDashboard() {
             {overviewTableTab === 'vendors' && (
               <DataTable
                 columns={vendorCols}
-                data={recentVendorRegistrations}
+                data={vendorRows}
                 searchableKeys={['company', 'owner', 'city', 'specialty']}
                 filterKey="status"
               />
@@ -441,7 +593,7 @@ export default function ManagementDashboard() {
             {overviewTableTab === 'projects' && (
               <DataTable
                 columns={projectCols}
-                data={adminActiveProjects}
+                data={projectRows}
                 searchableKeys={['name', 'client', 'industry']}
                 filterKey="industry"
               />
@@ -458,7 +610,7 @@ export default function ManagementDashboard() {
             {overviewTableTab === 'submissions' && (
               <DataTable
                 columns={submissionCols}
-                data={recentWorkSubmissions}
+                data={import.meta.env.DEV ? recentWorkSubmissions : []}
                 searchableKeys={['contributor', 'project', 'id']}
                 filterKey="status"
               />
@@ -479,7 +631,7 @@ export default function ManagementDashboard() {
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Platform Analytics (Demo)</h1>
+              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Platform Analytics</h1>
               <p className="text-sm text-[#64748B]">Cross-industry workforce growth, QA benchmarks, and SLA tracking.</p>
             </div>
             <div className="flex rounded-xl border border-[#E5EAF0] bg-white p-1">
@@ -503,10 +655,10 @@ export default function ManagementDashboard() {
 
       {activeTab === 'candidates' && (
         <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Registry (Sample)</h1>
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Registry</h1>
           <DataTable
             columns={candidateCols}
-            data={recentCandidateRegistrations}
+            data={candidateRows}
             searchableKeys={['name', 'city', 'industry', 'mode']}
             filterKey="status"
             pageSize={6}
@@ -519,7 +671,7 @@ export default function ManagementDashboard() {
           <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Vendor Partner Directory</h1>
           <DataTable
             columns={vendorCols}
-            data={recentVendorRegistrations}
+            data={vendorRows}
             searchableKeys={['company', 'owner', 'city', 'specialty']}
             filterKey="status"
             pageSize={6}
@@ -537,10 +689,10 @@ export default function ManagementDashboard() {
               { key: 'contact', label: 'Primary Contact' },
               { key: 'industry', label: 'Industry', render: (r) => <Badge variant="sky">{r.industry}</Badge> },
               { key: 'activeProjects', label: 'Active Projects' },
-              { key: 'totalSpend', label: 'Est. Demo Spend', render: (r) => <span className="font-bold">{r.totalSpend}</span> },
+              { key: 'totalSpend', label: 'Project Value', render: (r) => <span className="font-bold">{r.totalSpend}</span> },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={corporateClientsTable}
+            data={corporateRows}
             searchableKeys={['company', 'contact', 'industry']}
             filterKey="status"
           />
@@ -558,7 +710,7 @@ export default function ManagementDashboard() {
               { key: 'region', label: 'Operational Region' },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={internalTeamList}
+            data={import.meta.env.DEV ? internalTeamList : []}
             searchableKeys={['name', 'role', 'region']}
           />
         </div>
@@ -575,12 +727,12 @@ export default function ManagementDashboard() {
           </h1>
           <DataTable
             columns={submissionCols}
-            data={recentWorkSubmissions}
+            data={import.meta.env.DEV ? recentWorkSubmissions : []}
             searchableKeys={['contributor', 'project', 'id']}
             filterKey="status"
           />
           <div>
-            <h2 className="mb-3 font-display text-lg font-bold text-[#16324F]">Pending KYC Reviews (Interactive Demo)</h2>
+            <h2 className="mb-3 font-display text-lg font-bold text-[#16324F]">Pending KYC Reviews</h2>
             <DataTable columns={kycCols} data={kycRows} searchableKeys={['entity', 'city']} filterKey="type" />
           </div>
         </div>
@@ -603,7 +755,7 @@ export default function ManagementDashboard() {
               { key: 'updated', label: 'Updated' },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={supportTickets}
+            data={ticketRows}
             searchableKeys={['requester', 'subject', 'role']}
             filterKey="status"
           />
@@ -612,25 +764,31 @@ export default function ManagementDashboard() {
 
       {activeTab === 'logs' && (
         <Card>
-          <h1 className="font-display text-xl font-bold text-[#16324F]">System Activity Logs (Sample)</h1>
+          <h1 className="font-display text-xl font-bold text-[#16324F]">System Activity Logs</h1>
           <div className="mt-5 space-y-3">
-            {activityLogs.map((log) => (
-              <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-4 sm:flex-row sm:items-center">
-                <div>
-                  <div className="text-sm font-bold text-[#16324F]">{log.actor}</div>
-                  <div className="text-xs text-[#64748B]">{log.action}</div>
+            {auditRows.length === 0 ? (
+              <p className="text-sm text-[#64748B]">
+                No audit log entries found (or requires Super Admin Custom Claim to read `audit_logs`).
+              </p>
+            ) : (
+              auditRows.map((log) => (
+                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-4 sm:flex-row sm:items-center">
+                  <div>
+                    <div className="text-sm font-bold text-[#16324F]">{log.actor}</div>
+                    <div className="text-xs text-[#64748B]">{log.action}</div>
+                  </div>
+                  <span className="text-xs font-medium text-[#64748B] shrink-0">{log.time}</span>
                 </div>
-                <span className="text-xs font-medium text-[#64748B] shrink-0">{log.time}</span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </Card>
       )}
 
       {activeTab === 'roles' && (
         <Card>
-          <h1 className="font-display text-xl font-bold text-[#16324F]">Roles & Permissions Matrix (Preview)</h1>
-          <p className="mt-1 text-sm text-[#64748B]">Planned role-based access structure for Phase 2 backend enforcement.</p>
+          <h1 className="font-display text-xl font-bold text-[#16324F]">Roles & Permissions Matrix</h1>
+          <p className="mt-1 text-sm text-[#64748B]">Role-based access control enforced via Firebase Authentication Custom Claims and deny-by-default Firestore Security Rules.</p>
           <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
             {[
               { role: 'Super Admin / Operations VP', scope: 'Full visibility across projects, approvals, finance, and role configuration.' },

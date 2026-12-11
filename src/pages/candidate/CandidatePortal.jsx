@@ -348,11 +348,16 @@ export default function CandidatePortal() {
 
   const activeProfile = useMemo(() => {
     if (isAuthenticated && user && !(isDevDemoAllowed && isDemoActive)) {
+      const joinedRaw = emulatorProfile?.createdAt;
+      const joinedDate = joinedRaw?.toDate
+        ? joinedRaw.toDate().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+        : typeof joinedRaw === 'string'
+          ? joinedRaw
+          : 'Active';
       return {
-        ...demoProfile,
         candidateId: emulatorProfile?.candidateId || emulatorProfile?.candidateCode || user.uid.slice(0, 12),
         fullName: emulatorProfile?.fullName || user.displayName || user.email?.split('@')[0] || 'Candidate',
-        email: user.email || demoProfile.email,
+        email: user.email || '',
         mobile: emulatorProfile?.mobile || '',
         state: emulatorProfile?.state || '',
         city: emulatorProfile?.city || '',
@@ -361,6 +366,7 @@ export default function CandidatePortal() {
         workPreference: emulatorProfile?.workPreference || '',
         preferredIndustry: emulatorProfile?.preferredIndustry || '',
         recordingDevice: emulatorProfile?.recordingDevice || null,
+        joinedDate,
       };
     }
     return demoProfile;

@@ -22,6 +22,7 @@ import NotFoundPage from '../pages/website/NotFoundPage';
 import LoginPage from '../pages/auth/LoginPage';
 import RegisterPage from '../pages/auth/RegisterPage';
 import ForgotPasswordPage from '../pages/auth/ForgotPasswordPage';
+import VerifyEmailPage from '../pages/auth/VerifyEmailPage';
 
 import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/CandidatePortal';
 import VendorDashboard from '../pages/vendor/VendorDashboard';
@@ -60,6 +61,7 @@ export default function AppRoutes() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
       </Route>
 
       {/* Candidate Portal — All 17 Protected Routes */}

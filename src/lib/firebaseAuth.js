@@ -1,4 +1,5 @@
 import {
+  applyActionCode,
   browserLocalPersistence,
   browserSessionPersistence,
   createUserWithEmailAndPassword,
@@ -25,13 +26,44 @@ function assertAuthReady() {
   }
 }
 
+function buildVerifyEmailActionSettings() {
+  if (typeof window === 'undefined' || !window.location?.origin) return undefined;
+  return {
+    url: `${window.location.origin}/verify-email`,
+    handleCodeInApp: true,
+  };
+}
+
+async function sendVerificationEmailSafe(user) {
+  const settings = buildVerifyEmailActionSettings();
+  if (settings) {
+    try {
+      await sendEmailVerification(user, settings);
+      return true;
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (
+        code === 'auth/unauthorized-continue-uri' ||
+        code === 'auth/invalid-continue-uri' ||
+        code === 'auth/missing-continue-uri'
+      ) {
+        await sendEmailVerification(user);
+        return true;
+      }
+      throw err;
+    }
+  }
+  await sendEmailVerification(user);
+  return true;
+}
+
 export function mapAuthError(error) {
   const code = error?.code || '';
   switch (code) {
     case 'futurezar/firebase-not-configured':
-      return error.message;
+      return 'Account services are temporarily unavailable. Please try again shortly.';
     case 'auth/email-already-in-use':
-      return 'An account with this email address already exists. Please log in instead.';
+      return 'An account with this email address already exists. Please sign in instead.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/weak-password':
@@ -41,13 +73,15 @@ export function mapAuthError(error) {
     case 'auth/user-not-found':
       return 'Invalid email or password. Please verify your credentials and try again.';
     case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a few minutes before trying again.';
+      return 'Too many requests in a short period. Please wait a few minutes before trying again.';
+    case 'auth/expired-action-code':
+      return 'This verification link has expired. Please request a new verification email.';
+    case 'auth/invalid-action-code':
+      return 'This verification link is invalid or has already been used.';
     case 'auth/network-request-failed':
-      return isUsingEmulators
-        ? 'Could not reach the local Firebase Auth Emulator (127.0.0.1:9099). Ensure emulators are running.'
-        : 'Network error communicating with Firebase Authentication.';
+      return 'Unable to connect right now. Please check your internet connection and try again.';
     default:
-      return error?.message || 'Authentication request could not be completed.';
+      return error?.message || 'Your request could not be completed. Please try again.';
   }
 }
 
@@ -86,7 +120,7 @@ export async function registerCandidateAccount({ email, password, fullName, prof
 
   let verificationSent = false;
   try {
-    await sendEmailVerification(user);
+    await sendVerificationEmailSafe(user);
     verificationSent = true;
   } catch {
     verificationSent = false;
@@ -125,13 +159,14 @@ export async function registerCandidateAccount({ email, password, fullName, prof
       }
     }
 
-    // 2. Emulator-only fallback when running Firestore Emulator without Functions Emulator
-    if (!profilePersisted && isUsingEmulators && db) {
+    // 2. Rules-enforced Firestore fallback when Cloud Functions are unavailable (e.g., Spark plan or Functions Emulator offline)
+    if (!profilePersisted && db) {
       try {
+        const normalizedEmail = (user.email || email || '').trim().toLowerCase();
         await setDoc(doc(db, 'users', user.uid), {
           uid: user.uid,
-          displayName: fullName.trim(),
-          email: email.trim(),
+          displayName: (fullName || profilePayload.fullName || '').trim(),
+          email: normalizedEmail,
           mobile: profilePayload.mobile,
           emailVerified: Boolean(user.emailVerified),
           createdAt: serverTimestamp(),
@@ -140,8 +175,8 @@ export async function registerCandidateAccount({ email, password, fullName, prof
 
         await setDoc(doc(db, 'candidates', user.uid), {
           uid: user.uid,
-          fullName: profilePayload.fullName,
-          email: profilePayload.email,
+          fullName: (profilePayload.fullName || fullName || '').trim(),
+          email: normalizedEmail,
           mobile: profilePayload.mobile,
           state: profilePayload.state,
           city: profilePayload.city,
@@ -156,10 +191,12 @@ export async function registerCandidateAccount({ email, password, fullName, prof
         });
 
         profilePersisted = true;
-        profilePersistenceNote = 'Candidate profile saved to local Firestore Emulator under security rules.';
+        profilePersistenceNote = isUsingEmulators
+          ? 'Candidate profile saved to local Firestore Emulator under security rules.'
+          : 'Candidate profile saved securely to Cloud Firestore under deny-by-default security rules.';
       } catch (err) {
         profilePersisted = false;
-        profilePersistenceNote = `Firestore Emulator rejected profile write (${err?.code || 'permission-denied'}).`;
+        profilePersistenceNote = `Firestore rejected profile write (${err?.code || 'permission-denied'}).`;
       }
     }
   }
@@ -181,7 +218,8 @@ export async function loginWithEmail({ email, password, rememberMe = true }) {
   assertAuthReady();
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-  const role = await getUserRoleClaim(credential.user);
+  await reload(credential.user);
+  const role = await getUserRoleClaim(credential.user, true);
   return {
     user: credential.user,
     role,
@@ -202,9 +240,30 @@ export async function sendPasswordReset(email) {
 export async function resendVerificationEmail() {
   assertAuthReady();
   if (!auth.currentUser) {
-    throw new Error('No authenticated user session found.');
+    throw new Error('Please sign in with your registered email address to request a new verification link.');
   }
-  await sendEmailVerification(auth.currentUser);
+  await reload(auth.currentUser);
+  if (auth.currentUser.emailVerified) {
+    return { alreadyVerified: true };
+  }
+  await sendVerificationEmailSafe(auth.currentUser);
+  return { alreadyVerified: false };
+}
+
+export async function verifyEmailActionCode(oobCode) {
+  assertAuthReady();
+  const code = String(oobCode || '').trim();
+  if (!code) {
+    const err = new Error('Verification code is missing.');
+    err.code = 'auth/invalid-action-code';
+    throw err;
+  }
+  await applyActionCode(auth, code);
+  if (auth.currentUser) {
+    await reload(auth.currentUser);
+    await auth.currentUser.getIdToken(true);
+  }
+  return { verified: true };
 }
 
 export async function refreshAuthSession() {

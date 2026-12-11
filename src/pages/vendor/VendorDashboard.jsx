@@ -80,6 +80,7 @@ export default function VendorDashboard() {
   const [chartRange, setChartRange] = useState('6M');
   const [members, setMembers] = useState(import.meta.env.DEV ? vendorTeamMembers : []);
   const [liveProjects, setLiveProjects] = useState(import.meta.env.DEV ? vendorProjects : []);
+  const [liveProfile, setLiveProfile] = useState(import.meta.env.DEV ? vendorProfile : null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newMember, setNewMember] = useState({ name: '', role: '', city: '', project: 'Smart Warehouse Sorting' });
   const [memberErrors, setMemberErrors] = useState({});
@@ -91,6 +92,20 @@ export default function VendorDashboard() {
     callGetVendorPortalData()
       .then((res) => {
         if (!active || !res?.ok) return;
+        if (res.profile) {
+          setLiveProfile({
+            id: res.profile.id || user?.uid?.slice(0, 10) || 'VND',
+            companyName: res.profile.businessName || 'Vendor Partner',
+            ownerName: res.profile.ownerName || user?.displayName || 'Partner',
+            email: res.profile.email || user?.email || '',
+            city: res.profile.city || '—',
+            state: res.profile.state || '—',
+            businessType: res.profile.businessType || 'Workforce Agency',
+            gst: res.profile.gstNumber || '—',
+            teamSize: res.profile.teamSize || '—',
+            industry: res.profile.industryExperience || 'AI Operations',
+          });
+        }
         if (Array.isArray(res.projects) && res.projects.length > 0) {
           setLiveProjects(
             res.projects.map((p) => ({
@@ -135,6 +150,30 @@ export default function VendorDashboard() {
     setActiveTab(id);
   };
 
+  const activeProfile = liveProfile || {
+    id: user?.uid?.slice(0, 10) || 'PENDING',
+    companyName: user?.displayName || 'Vendor Partner Account',
+    ownerName: user?.displayName || 'Vendor Partner',
+    email: user?.email || '',
+    city: '—',
+    state: '—',
+    businessType: 'Workforce Partner',
+    gst: '—',
+    teamSize: String(members.length),
+    industry: 'AI Operations',
+  };
+  const activeKpis = import.meta.env.DEV
+    ? vendorKpis
+    : [
+        { id: 'team', label: 'Assigned Team Members', value: String(members.length), change: 'Cloud Firestore', tone: 'sky' },
+        { id: 'assigned', label: 'Assigned Projects', value: String(liveProjects.length), change: 'Cloud Firestore', tone: 'navy' },
+        { id: 'earnings', label: 'Settled Statements', value: '₹0', change: 'Requires Blaze Finance Backend', tone: 'orange' },
+      ];
+  const activeDailyReports = import.meta.env.DEV ? vendorDailyReports : [];
+  const activeStatements = import.meta.env.DEV ? vendorStatements : [];
+  const activeChartData = import.meta.env.DEV ? vendorPerformanceChart[chartRange] : [];
+  const activeNotifications = import.meta.env.DEV ? vendorNotifications : [];
+
   const handleAddMember = (e) => {
     e.preventDefault();
     const errs = runValidators({
@@ -144,6 +183,13 @@ export default function VendorDashboard() {
     });
     setMemberErrors(errs);
     if (Object.keys(errs).length > 0) return;
+
+    if (!import.meta.env.DEV) {
+      setAddModalOpen(false);
+      setToast('Worker roster onboarding requires Cloud Functions v2 (Blaze plan) and Admin assignment.');
+      setTimeout(() => setToast(''), 5000);
+      return;
+    }
 
     const added = {
       id: `WRK-${308 + members.length}`,
@@ -158,7 +204,7 @@ export default function VendorDashboard() {
     setMembers((prev) => [added, ...prev]);
     setNewMember({ name: '', role: '', city: '', project: 'Smart Warehouse Sorting' });
     setAddModalOpen(false);
-    setToast(`Added ${added.name} (${added.id}) to local demo team roster.`);
+    setToast(`Added ${added.name} (${added.id}) to local DEV team roster.`);
     setTimeout(() => setToast(''), 4000);
   };
 
@@ -215,17 +261,17 @@ export default function VendorDashboard() {
       roleId="vendor"
       roleLabel="Vendor Partner Portal"
       userProfile={{
-        name: vendorProfile.ownerName,
-        subtitle: vendorProfile.companyName,
-        email: vendorProfile.email,
+        name: activeProfile.ownerName,
+        subtitle: activeProfile.companyName,
+        email: activeProfile.email,
       }}
       navGroups={NAV_GROUPS}
       activeTab={activeTab}
       onSelectTab={handleNavChange}
-      notifications={vendorNotifications}
+      notifications={activeNotifications}
     >
       {toast && (
-        <div className="mb-5 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
+        <div className="mb-5 flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
           <span>{toast}</span>
           <button type="button" onClick={() => setToast('')} className="text-xs font-bold underline">
             Dismiss
@@ -240,11 +286,11 @@ export default function VendorDashboard() {
             <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div>
                 <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-                  Partner ID: {vendorProfile.id} • {vendorProfile.city}, {vendorProfile.state}
+                  Partner ID: {activeProfile.id} • {activeProfile.city}, {activeProfile.state}
                 </span>
-                <h1 className="mt-3 font-display text-2xl font-extrabold sm:text-3xl">{vendorProfile.companyName}</h1>
+                <h1 className="mt-3 font-display text-2xl font-extrabold sm:text-3xl">{activeProfile.companyName}</h1>
                 <p className="mt-1.5 text-sm text-slate-300">
-                  Managing {members.length} active sample roster records across 6 assigned AI training projects with 97.2% SLA accuracy.
+                  Managing {members.length} assigned team records across {liveProjects.length} active projects.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2.5">
@@ -258,13 +304,13 @@ export default function VendorDashboard() {
             </div>
           </div>
 
-          {/* 6 Vendor KPI Cards */}
+          {/* Vendor KPI Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {vendorKpis.map((kpi) => (
+            {activeKpis.map((kpi) => (
               <KpiCard
                 key={kpi.id}
                 label={kpi.label}
-                value={kpi.id === 'team' ? 41 + members.length : kpi.value}
+                value={kpi.value}
                 subtitle={kpi.change}
                 tone={kpi.tone}
                 icon={KPI_ICONS[kpi.id]}
@@ -295,31 +341,41 @@ export default function VendorDashboard() {
                   ))}
                 </div>
               </div>
-              <BrandBarChart
-                data={vendorPerformanceChart[chartRange]}
-                xKey="month"
-                series={[
-                  { key: 'tasks', label: 'Completed Tasks', color: '#159BD7' },
-                  { key: 'qaRate', label: 'QA Pass Rate (%)', color: '#FF8A35' },
-                ]}
-              />
+              {activeChartData.length === 0 ? (
+                <p className="py-10 text-center text-sm text-[#64748B]">
+                  Performance telemetry populates automatically once project work reports are finalized.
+                </p>
+              ) : (
+                <BrandBarChart
+                  data={activeChartData}
+                  xKey="month"
+                  series={[
+                    { key: 'tasks', label: 'Completed Tasks', color: '#159BD7' },
+                    { key: 'qaRate', label: 'QA Pass Rate (%)', color: '#FF8A35' },
+                  ]}
+                />
+              )}
             </Card>
 
             <Card className="lg:col-span-4">
               <h2 className="font-display text-lg font-bold text-[#16324F]">Project Status Overview</h2>
               <p className="text-xs text-[#64748B]">Live completion progress across assigned programs</p>
               <div className="mt-4 space-y-3.5">
-                {vendorProjects.map((p) => (
-                  <div key={p.id}>
-                    <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="truncate text-[#16324F] pr-2">{p.name}</span>
-                      <span className="text-[#159BD7]">{p.progress}%</span>
+                {liveProjects.length === 0 ? (
+                  <p className="text-sm text-[#64748B]">No active projects assigned yet.</p>
+                ) : (
+                  liveProjects.map((p) => (
+                    <div key={p.id}>
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span className="truncate text-[#16324F] pr-2">{p.name}</span>
+                        <span className="text-[#159BD7]">{p.progress}%</span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full rounded-full bg-[#EAF7FF]">
+                        <div className="h-full rounded-full bg-[#159BD7]" style={{ width: `${p.progress}%` }} />
+                      </div>
                     </div>
-                    <div className="mt-1.5 h-2 w-full rounded-full bg-[#EAF7FF]">
-                      <div className="h-full rounded-full bg-[#159BD7]" style={{ width: `${p.progress}%` }} />
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </Card>
           </div>
@@ -353,20 +409,24 @@ export default function VendorDashboard() {
                 </Button>
               </div>
               <div className="space-y-3">
-                {vendorDailyReports.map((rep) => (
-                  <div
-                    key={rep.id}
-                    className="flex flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="text-sm font-bold text-[#16324F]">{rep.project}</div>
-                      <div className="text-xs text-[#64748B]">
-                        {rep.date} • Present: {rep.workersPresent} • {rep.tasksLogged} tasks logged
+                {activeDailyReports.length === 0 ? (
+                  <p className="text-sm text-[#64748B]">No daily attendance reports recorded yet.</p>
+                ) : (
+                  activeDailyReports.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className="flex flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-[#16324F]">{rep.project}</div>
+                        <div className="text-xs text-[#64748B]">
+                          {rep.date} • Present: {rep.workersPresent} • {rep.tasksLogged} tasks logged
+                        </div>
                       </div>
+                      <Badge autoStatus>{rep.status}</Badge>
                     </div>
-                    <Badge autoStatus>{rep.status}</Badge>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </Card>
 
@@ -378,7 +438,10 @@ export default function VendorDashboard() {
                 </Button>
               </div>
               <div className="space-y-3">
-                {vendorStatements.map((st) => (
+                {activeStatements.length === 0 && (
+                  <p className="text-sm text-[#64748B]">No settlement statements generated yet.</p>
+                )}
+                {activeStatements.map((st) => (
                   <div key={st.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#E5EAF0] p-3.5">
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-[#16324F] truncate">{st.project}</div>
@@ -400,15 +463,14 @@ export default function VendorDashboard() {
         <Card>
           <h2 className="font-display text-xl font-bold text-[#16324F]">Vendor Company Profile</h2>
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <FormInput label="Company Name" defaultValue={vendorProfile.companyName} />
-            <FormInput label="Owner / Director" defaultValue={vendorProfile.ownerName} />
-            <FormInput label="Email" defaultValue={vendorProfile.email} />
-            <FormInput label="Mobile" defaultValue={vendorProfile.mobile} />
-            <FormInput label="Business Type" defaultValue={vendorProfile.businessType} />
-            <FormInput label="GST Number" defaultValue={vendorProfile.gstNumber} />
-            <FormInput label="City" defaultValue={vendorProfile.city} />
-            <FormInput label="State" defaultValue={vendorProfile.state} />
-            <FormInput label="Industry Experience" defaultValue={vendorProfile.experience} />
+            <FormInput label="Company Name" value={activeProfile.companyName} readOnly />
+            <FormInput label="Owner / Director" value={activeProfile.ownerName} readOnly />
+            <FormInput label="Email" value={activeProfile.email} readOnly />
+            <FormInput label="Business Type" value={activeProfile.businessType} readOnly />
+            <FormInput label="GST Number" value={activeProfile.gst || '—'} readOnly />
+            <FormInput label="City" value={activeProfile.city} readOnly />
+            <FormInput label="State" value={activeProfile.state} readOnly />
+            <FormInput label="Industry Experience" value={activeProfile.industry || '—'} readOnly />
           </div>
         </Card>
       )}
@@ -441,7 +503,7 @@ export default function VendorDashboard() {
           <h2 className="font-display text-xl font-bold text-[#16324F]">Vendor Project Allocations</h2>
           <DataTable
             columns={allocationColumns}
-            data={vendorProjects}
+            data={liveProjects}
             searchableKeys={['name', 'client', 'industry', 'location']}
             filterKey="industry"
           />
@@ -461,7 +523,7 @@ export default function VendorDashboard() {
               { key: 'qaIssues', label: 'QA Flags' },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={vendorDailyReports}
+            data={activeDailyReports}
             searchableKeys={['id', 'project']}
           />
         </div>
@@ -470,29 +532,35 @@ export default function VendorDashboard() {
       {(activeTab === 'performance' || activeTab === 'earnings') && (
         <Card>
           <h2 className="font-display text-xl font-bold text-[#16324F]">
-            {activeTab === 'earnings' ? 'Monthly Vendor Revenue (Demo)' : 'Workforce Performance Analytics'}
+            {activeTab === 'earnings' ? 'Monthly Vendor Revenue' : 'Workforce Performance Analytics'}
           </h2>
           <div className="mt-6">
-            <BrandBarChart
-              data={vendorPerformanceChart['6M']}
-              xKey="month"
-              height={320}
-              series={
-                activeTab === 'earnings'
-                  ? [{ key: 'revenue', label: 'Monthly Billing (₹)', color: '#FF8A35' }]
-                  : [
-                      { key: 'tasks', label: 'Tasks Completed', color: '#159BD7' },
-                      { key: 'qaRate', label: 'QA Pass Rate (%)', color: '#16324F' },
-                    ]
-              }
-            />
+            {activeChartData.length === 0 ? (
+              <p className="py-10 text-center text-sm text-[#64748B]">
+                Analytics populate automatically once finalized project batches are recorded.
+              </p>
+            ) : (
+              <BrandBarChart
+                data={activeChartData}
+                xKey="month"
+                height={320}
+                series={
+                  activeTab === 'earnings'
+                    ? [{ key: 'revenue', label: 'Monthly Billing (₹)', color: '#FF8A35' }]
+                    : [
+                        { key: 'tasks', label: 'Tasks Completed', color: '#159BD7' },
+                        { key: 'qaRate', label: 'QA Pass Rate (%)', color: '#16324F' },
+                      ]
+                }
+              />
+            )}
           </div>
         </Card>
       )}
 
       {activeTab === 'statements' && (
         <div className="space-y-4">
-          <h2 className="font-display text-xl font-bold text-[#16324F]">Project-Level Payment Statements (Demo)</h2>
+          <h2 className="font-display text-xl font-bold text-[#16324F]">Project-Level Payment Statements</h2>
           <DataTable
             columns={[
               { key: 'id', label: 'Statement ID' },
@@ -502,7 +570,7 @@ export default function VendorDashboard() {
               { key: 'amount', label: 'Amount', render: (r) => <span className="font-bold">{formatCurrency(r.amount)}</span> },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={vendorStatements}
+            data={activeStatements}
             searchableKeys={['id', 'project', 'period']}
             filterKey="status"
           />

@@ -698,7 +698,7 @@ export async function updateOwnCandidateProfile(uid, rawUpdates, { isDemoMode = 
       ok: true,
       persistedToBackend: true,
       data: safeFields,
-      message: 'Candidate profile saved to local Firestore Emulator.',
+      message: 'Candidate profile saved securely to Cloud Firestore.',
     };
   } catch (err) {
     const norm = normalizeBackendError(err);

@@ -126,7 +126,7 @@ export default function HrDashboard() {
     setSelected(row);
     setNotes(row.screeningNotes || '');
     setContactVerified(Boolean(row.contactVerified));
-    setNextState(row.lifecycleState === 'Registration Pending' ? 'HR Verification' : 'KYC Pending');
+    setNextState('');
   };
 
   const handleSaveReview = async (e) => {
@@ -134,8 +134,9 @@ export default function HrDashboard() {
     if (!selected || notes.trim().length < 5) return;
     setBusy(true);
     try {
-      if (isHrLive) {
-        await callSaveHrCandidateReview({
+      let saveRes = null;
+      if (isHrLive || !import.meta.env.DEV) {
+        saveRes = await callSaveHrCandidateReview({
           candidateUid: selected.uid,
           screeningNotes: notes.trim(),
           contactVerified,
@@ -143,11 +144,17 @@ export default function HrDashboard() {
         });
       }
       const prevStatus = selected.lifecycleState;
-      const appliedStatus = nextState || prevStatus;
+      const appliedStatus = saveRes?.savedNotesOnly ? prevStatus : nextState || prevStatus;
       setCandidates((prev) =>
         prev.map((c) =>
           c.uid === selected.uid
-            ? { ...c, screeningNotes: notes.trim(), contactVerified, lifecycleState: appliedStatus }
+            ? {
+                ...c,
+                screeningNotes: notes.trim(),
+                contactVerified,
+                onboardingStage: contactVerified ? 'Contact Verified' : 'Screening In Progress',
+                lifecycleState: appliedStatus,
+              }
             : c
         )
       );
@@ -164,7 +171,11 @@ export default function HrDashboard() {
           ...prev,
         ]);
       }
-      setToast(`HR screening updated for ${selected.fullName} (${appliedStatus}).`);
+      setToast(
+        saveRes?.savedNotesOnly
+          ? `HR screening notes saved to Cloud Firestore for ${selected.fullName}.`
+          : `HR screening updated for ${selected.fullName} (${appliedStatus}).`
+      );
       setSelected(null);
     } catch (err) {
       setToast(err?.message || 'Unable to save HR review.');

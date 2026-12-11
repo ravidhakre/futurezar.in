@@ -73,6 +73,7 @@ export default function CorporateDashboard() {
   const [activeTab, setActiveTab] = useState('overview');
   const [chartRange, setChartRange] = useState('6M');
   const [projects, setProjects] = useState(import.meta.env.DEV ? corporateProjects : []);
+  const [liveCorpProfile, setLiveCorpProfile] = useState(import.meta.env.DEV ? corporateProfile : null);
 
   useEffect(() => {
     if (!isCorporateLive) return;
@@ -80,6 +81,17 @@ export default function CorporateDashboard() {
     callGetCorporatePortalData()
       .then((res) => {
         if (!active || !res?.ok) return;
+        if (res.profile) {
+          setLiveCorpProfile({
+            id: res.profile.id || user?.uid?.slice(0, 10) || 'CRP',
+            companyName: res.profile.companyName || 'Corporate Client',
+            contactPerson: res.profile.contactPerson || user?.displayName || 'Client',
+            email: res.profile.businessEmail || user?.email || '',
+            industry: res.profile.industry || 'Enterprise AI',
+            location: res.profile.location || '—',
+            companySize: res.profile.companySize || '—',
+          });
+        }
         if (Array.isArray(res.projects) && res.projects.length > 0) {
           setProjects(
             res.projects.map((p) => ({
@@ -141,7 +153,7 @@ export default function CorporateDashboard() {
     if (Object.keys(errs).length > 0) return;
 
     let createdId = `CRP-PRJ-0${projects.length + 1}`;
-    if (user && role === 'corporate') {
+    if (!import.meta.env.DEV || (user && role === 'corporate')) {
       try {
         const res = await callSubmitCorporateProjectBrief({
           title: newProj.title.trim(),
@@ -153,7 +165,11 @@ export default function CorporateDashboard() {
         });
         createdId = res.requestId || createdId;
       } catch (err) {
-        setProjErrors({ title: err?.message || 'Unable to submit corporate project brief.' });
+        setProjErrors({
+          title:
+            err?.message ||
+            'Corporate project brief submission requires deployed Cloud Functions v2 (Blaze plan).',
+        });
         return;
       }
     }
@@ -211,14 +227,34 @@ export default function CorporateDashboard() {
     { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
   ];
 
+  const activeCorpProfile = liveCorpProfile || {
+    id: user?.uid?.slice(0, 10) || 'PENDING',
+    companyName: user?.displayName || 'Corporate Client Account',
+    contactPerson: user?.displayName || 'Enterprise Contact',
+    email: user?.email || '',
+    industry: 'Enterprise AI',
+    location: '—',
+    companySize: '—',
+  };
+  const activeCorpKpis = import.meta.env.DEV
+    ? corporateKpis
+    : [
+        { id: 'total', label: 'Assigned Projects', value: String(projects.length), change: 'Cloud Firestore', tone: 'sky' },
+        { id: 'active', label: 'Active Programs', value: String(projects.filter((p) => p.status === 'ACTIVE').length), change: 'Cloud Firestore', tone: 'navy' },
+        { id: 'workers', label: 'Allocated Workers', value: String(projects.reduce((s, p) => s + Number(p.workersAllocated || 0), 0)), change: 'Cloud Firestore', tone: 'orange' },
+      ];
+  const activeCorpReports = import.meta.env.DEV ? corporateReports : [];
+  const activeCorpChart = import.meta.env.DEV ? corporateWorkforceChart[chartRange] : [];
+  const activeCorpNotifications = import.meta.env.DEV ? corporateNotifications : [];
+
   return (
     <DashboardShell
       roleId="corporate"
       roleLabel="Corporate Client Portal"
       userProfile={{
-        name: corporateProfile.contactPerson,
-        subtitle: corporateProfile.companyName,
-        email: corporateProfile.email,
+        name: activeCorpProfile.contactPerson,
+        subtitle: activeCorpProfile.companyName,
+        email: activeCorpProfile.email,
       }}
       navGroups={NAV_GROUPS}
       activeTab={activeTab}
@@ -226,7 +262,7 @@ export default function CorporateDashboard() {
         setActiveTab(id);
         setProjSubmitted(false);
       }}
-      notifications={corporateNotifications}
+      notifications={activeCorpNotifications}
     >
       {activeTab === 'overview' && (
         <div className="space-y-6">
@@ -235,13 +271,13 @@ export default function CorporateDashboard() {
             <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div>
                 <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-                  Enterprise Account: {corporateProfile.id} • {corporateProfile.industry}
+                  Enterprise Account: {activeCorpProfile.id} • {activeCorpProfile.industry}
                 </span>
                 <h1 className="mt-3 font-display text-2xl font-extrabold sm:text-3xl">
-                  {corporateProfile.companyName}
+                  {activeCorpProfile.companyName}
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-300">
-                  164 contributors currently mobilized across your 5 active real-world AI training programs with a 97.1% average QA pass rate.
+                  Tracking {projects.length} active enterprise AI data programs under tenant-isolated access controls.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2.5">
@@ -255,13 +291,13 @@ export default function CorporateDashboard() {
             </div>
           </div>
 
-          {/* 5 KPI Cards */}
+          {/* KPI Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            {corporateKpis.map((kpi) => (
+            {activeCorpKpis.map((kpi) => (
               <KpiCard
                 key={kpi.id}
                 label={kpi.label}
-                value={kpi.id === 'total' ? projects.length + 6 : kpi.value}
+                value={kpi.value}
                 subtitle={kpi.change}
                 tone={kpi.tone}
                 icon={KPI_ICONS[kpi.id]}
@@ -292,14 +328,20 @@ export default function CorporateDashboard() {
                   ))}
                 </div>
               </div>
-              <BrandAreaChart
-                data={corporateWorkforceChart[chartRange]}
-                xKey="month"
-                series={[
-                  { key: 'allocated', label: 'Workers Allocated', color: '#159BD7' },
-                  { key: 'activeOutput', label: 'Active Output Headcount', color: '#FF8A35' },
-                ]}
-              />
+              {activeCorpChart.length === 0 ? (
+                <p className="py-10 text-center text-sm text-[#64748B]">
+                  Workforce allocation telemetry appears once active project batches are logged.
+                </p>
+              ) : (
+                <BrandAreaChart
+                  data={activeCorpChart}
+                  xKey="month"
+                  series={[
+                    { key: 'allocated', label: 'Workers Allocated', color: '#159BD7' },
+                    { key: 'activeOutput', label: 'Active Output Headcount', color: '#FF8A35' },
+                  ]}
+                />
+              )}
             </Card>
 
             <Card className="lg:col-span-5">
@@ -310,19 +352,23 @@ export default function CorporateDashboard() {
                 </Button>
               </div>
               <div className="space-y-3">
-                {corporateReports.map((rep) => (
-                  <div key={rep.id} className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="text-sm font-bold text-[#16324F]">{rep.title}</div>
-                      <Badge autoStatus>{rep.status}</Badge>
+                {activeCorpReports.length === 0 ? (
+                  <p className="text-sm text-[#64748B]">No finalized QA reports published yet.</p>
+                ) : (
+                  activeCorpReports.map((rep) => (
+                    <div key={rep.id} className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA]/70 p-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="text-sm font-bold text-[#16324F]">{rep.title}</div>
+                        <Badge autoStatus>{rep.status}</Badge>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-[#64748B]">
+                        <span>{rep.date}</span>
+                        <span>• {rep.batchCount}</span>
+                        <span className="font-semibold text-[#159BD7]">QA: {rep.qaScore}</span>
+                      </div>
                     </div>
-                    <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-[#64748B]">
-                      <span>{rep.date}</span>
-                      <span>• {rep.batchCount}</span>
-                      <span className="font-semibold text-[#159BD7]">QA: {rep.qaScore}</span>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </Card>
           </div>
@@ -356,10 +402,10 @@ export default function CorporateDashboard() {
                 <CheckCircle2 className="h-7 w-7" />
               </div>
               <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-                Demo Project Submitted Successfully
+                Project Brief Submitted
               </h2>
               <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
-                <strong>{newProj.title}</strong> has been added to your local demo <strong>My Projects</strong> list in Onboarding status. No backend API request was sent.
+                <strong>{newProj.title}</strong> has been queued for FutureZar Operations review.
               </p>
               <div className="mt-6 flex flex-wrap justify-center gap-3">
                 <Button variant="primary" onClick={() => setActiveTab('projects')}>
@@ -500,7 +546,7 @@ export default function CorporateDashboard() {
                     Cancel
                   </Button>
                   <Button type="submit" variant="cta" size="lg">
-                    <ClipboardCheck className="h-4 w-4" /> Submit Demo Project
+                    <ClipboardCheck className="h-4 w-4" /> Submit Project Brief
                   </Button>
                 </div>
               </form>
@@ -513,14 +559,12 @@ export default function CorporateDashboard() {
         <Card>
           <h2 className="font-display text-xl font-bold text-[#16324F]">Corporate Organization Profile</h2>
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <FormInput label="Company Name" defaultValue={corporateProfile.companyName} />
-            <FormInput label="Primary Contact" defaultValue={corporateProfile.contactPerson} />
-            <FormInput label="Title / Role" defaultValue={corporateProfile.role} />
-            <FormInput label="Business Email" defaultValue={corporateProfile.email} />
-            <FormInput label="Mobile" defaultValue={corporateProfile.mobile} />
-            <FormInput label="Industry" defaultValue={corporateProfile.industry} />
-            <FormInput label="Company Size" defaultValue={corporateProfile.companySize} />
-            <FormInput label="Headquarters Location" defaultValue={corporateProfile.location} />
+            <FormInput label="Company Name" value={activeCorpProfile.companyName} readOnly />
+            <FormInput label="Primary Contact" value={activeCorpProfile.contactPerson} readOnly />
+            <FormInput label="Business Email" value={activeCorpProfile.email} readOnly />
+            <FormInput label="Industry" value={activeCorpProfile.industry} readOnly />
+            <FormInput label="Company Size" value={activeCorpProfile.companySize || '—'} readOnly />
+            <FormInput label="Headquarters Location" value={activeCorpProfile.location || '—'} readOnly />
           </div>
         </Card>
       )}
@@ -548,15 +592,21 @@ export default function CorporateDashboard() {
           <h2 className="font-display text-xl font-bold text-[#16324F]">Workforce Deployment Overview</h2>
           <p className="mt-1 text-sm text-[#64748B]">6-month headcount mobilization across direct candidates and regional vendor teams.</p>
           <div className="mt-6">
-            <BrandAreaChart
-              data={corporateWorkforceChart['6M']}
-              xKey="month"
-              height={320}
-              series={[
-                { key: 'allocated', label: 'Allocated Workforce', color: '#159BD7' },
-                { key: 'activeOutput', label: 'Active Output', color: '#FF8A35' },
-              ]}
-            />
+            {activeCorpChart.length === 0 ? (
+              <p className="py-10 text-center text-sm text-[#64748B]">
+                Workforce deployment charts populate once project allocations and attendance batches are active.
+              </p>
+            ) : (
+              <BrandAreaChart
+                data={activeCorpChart}
+                xKey="month"
+                height={320}
+                series={[
+                  { key: 'allocated', label: 'Allocated Workforce', color: '#159BD7' },
+                  { key: 'activeOutput', label: 'Active Output', color: '#FF8A35' },
+                ]}
+              />
+            )}
           </div>
         </Card>
       )}
@@ -575,7 +625,7 @@ export default function CorporateDashboard() {
               { key: 'qaScore', label: 'QA Pass Rate' },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={corporateReports}
+            data={activeCorpReports}
             searchableKeys={['id', 'title']}
           />
         </div>
@@ -583,7 +633,7 @@ export default function CorporateDashboard() {
 
       {activeTab === 'invoices' && (
         <div className="space-y-4">
-          <h2 className="font-display text-xl font-bold text-[#16324F]">Enterprise Invoices (Sample Demo Data)</h2>
+          <h2 className="font-display text-xl font-bold text-[#16324F]">Enterprise Invoices</h2>
           <DataTable
             columns={[
               { key: 'id', label: 'Invoice #' },
@@ -592,7 +642,7 @@ export default function CorporateDashboard() {
               { key: 'amount', label: 'Amount', render: (r) => <span className="font-bold">{formatCurrency(r.amount)}</span> },
               { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
             ]}
-            data={corporateInvoices}
+            data={import.meta.env.DEV ? corporateInvoices : []}
             searchableKeys={['id', 'project']}
             filterKey="status"
           />

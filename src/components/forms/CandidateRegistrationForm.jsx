@@ -2,13 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Briefcase,
   Check,
   CheckCircle2,
-  ChevronDown,
   Eye,
   EyeOff,
+  MailCheck,
   ShieldCheck,
   Smartphone,
   UserCheck,
@@ -91,11 +92,10 @@ export default function CandidateRegistrationForm() {
   const [authError, setAuthError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resendingEmail, setResendingEmail] = useState(false);
-  const [resendFeedback, setResendFeedback] = useState('');
+  const [resendFeedback, setResendFeedback] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [submittedPayload, setSubmittedPayload] = useState(null);
   const [authOutcome, setAuthOutcome] = useState(null);
-  const [showPayloadJson, setShowPayloadJson] = useState(false);
 
   const { recordingDevice } = form;
   const isAndroid = recordingDevice.deviceType === 'Android';
@@ -279,15 +279,8 @@ export default function CandidateRegistrationForm() {
     };
 
     if (!isFirebaseConfigured) {
-      setAuthOutcome({
-        mode: 'unconfigured',
-        authCreated: false,
-        verificationSent: false,
-        profilePersisted: false,
-        note: 'Firebase Web App configuration (.env.local) is not populated yet. Frontend validation succeeded; no account or Firestore record was written.',
-      });
-      setSubmittedPayload(payload);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setAuthError('Account registration is temporarily unavailable. Please try again shortly.');
+      document.getElementById('candidate-section-personal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
 
@@ -300,12 +293,8 @@ export default function CandidateRegistrationForm() {
         profilePayload: payload,
       });
       setAuthOutcome({
-        mode: isUsingEmulators ? 'emulator' : 'firebase',
         authCreated: true,
-        uid: result.user.uid,
-        verificationSent: result.verificationSent,
-        profilePersisted: result.profilePersisted,
-        note: result.profilePersistenceNote,
+        verificationSent: Boolean(result.verificationSent),
       });
       setSubmittedPayload(payload);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -332,125 +321,82 @@ export default function CandidateRegistrationForm() {
     return '';
   }, [recordingDevice, needsCustomModel, isOtherModel, isOtherAndroidBrand, isIphone]);
 
-  if (submittedPayload) {
-    const dev = submittedPayload.recordingDevice;
-    const displayDevice = dev.customModel
-      ? `${dev.brand} (${dev.customModel})`
-      : `${dev.brand} • ${dev.model}`;
-
+  if (submittedPayload && authOutcome?.authCreated) {
     return (
-      <div className="mx-auto max-w-[1100px] rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-10 shadow-card">
-        <div className="mx-auto max-w-2xl text-center">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 ring-8 ring-emerald-50/60">
-            <CheckCircle2 className="h-8 w-8" />
+      <div className="mx-auto max-w-2xl rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-10">
+        <div className="text-center">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7] ring-8 ring-[#EAF7FF]/60">
+            <MailCheck className="h-8 w-8" />
           </div>
-          <span className="mt-5 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1 text-xs font-semibold text-emerald-700">
-            {authOutcome?.authCreated
-              ? authOutcome.mode === 'emulator'
-                ? 'Firebase Auth Emulator — Account Created'
-                : 'Firebase Auth — Account Created'
-              : 'Firebase Configuration Pending'}
+
+          <span className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3.5 py-1 text-xs font-semibold text-[#E67420]">
+            Email Verification Pending
           </span>
+
           <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
-            {authOutcome?.authCreated ? 'Candidate Account Created' : 'Candidate Profile Validated (Config Pending)'}
+            Verify Your Email Address
           </h2>
-          <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
-            {authOutcome?.authCreated ? (
-              <>
-                Welcome, <strong className="text-[#16324F]">{submittedPayload.fullName}</strong>. Your Firebase Authentication account is active
-                {authOutcome.verificationSent ? ' and an email verification link has been sent.' : '.'}
-              </>
-            ) : (
-              <>
-                Thank you, <strong className="text-[#16324F]">{submittedPayload.fullName}</strong>. All fields—including your recording smartphone selection—passed validation.
-              </>
-            )}
+
+          <p className="mt-3 text-sm leading-relaxed text-[#64748B]">
+            Your FutureZar account has been created successfully. We&apos;ve sent a verification link to your registered email address. Please verify your email to activate your account and continue.
           </p>
-          {authOutcome?.note && (
-            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-left text-xs text-amber-950">
-              <strong>Persistence Status:</strong> {authOutcome.note}
+
+          <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] px-5 py-4 text-xs leading-relaxed text-[#64748B]">
+            Please check your inbox and spam folder. Once you verify your email address, you can sign in to your FutureZar account.
+          </div>
+
+          {resendFeedback && (
+            <div
+              role="status"
+              className={`mt-4 rounded-xl border px-4 py-3 text-xs font-semibold ${
+                resendFeedback.type === 'error'
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              {resendFeedback.text}
             </div>
           )}
-
-          {/* Summary Card */}
-          <div className="mt-6 grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 text-left sm:grid-cols-2 sm:p-5">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Location</div>
-              <div className="mt-0.5 text-sm font-bold text-[#16324F]">
-                {submittedPayload.city}, {submittedPayload.state} ({submittedPayload.pinCode})
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Recording Device</div>
-              <div className="mt-0.5 text-sm font-bold text-[#159BD7]">{displayDevice}</div>
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Work Preference</div>
-              <div className="mt-0.5 text-sm font-semibold text-[#16324F]">{submittedPayload.workPreference}</div>
-            </div>
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Preferred Industry</div>
-              <div className="mt-0.5 text-sm font-semibold text-[#16324F]">{submittedPayload.preferredIndustry}</div>
-            </div>
-          </div>
-
-          {/* Optional Reviewer Payload Inspector */}
-          <div className="mt-4 text-left">
-            <button
-              type="button"
-              onClick={() => setShowPayloadJson((s) => !s)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#159BD7] hover:underline"
-            >
-              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showPayloadJson ? 'rotate-180' : ''}`} />
-              {showPayloadJson ? 'Hide' : 'Inspect'} API-Ready Recording Device Payload
-            </button>
-            {showPayloadJson && (
-              <pre className="mt-2 overflow-x-auto rounded-xl border border-[#E5EAF0] bg-[#16324F] p-4 text-xs text-[#EAF7FF]">
-                {JSON.stringify({ recordingDevice: submittedPayload.recordingDevice }, null, 2)}
-              </pre>
-            )}
-          </div>
 
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
-            <Button to="/candidate/dashboard" variant="cta" size="lg" className="w-full sm:w-auto">
-              {authOutcome?.authCreated ? 'Continue to Candidate Portal' : 'Preview Candidate Dashboard'}{' '}
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-            {authOutcome?.authCreated ? (
-              <Button
-                variant="outline"
-                size="lg"
-                disabled={resendingEmail}
-                className="w-full sm:w-auto"
-                onClick={async () => {
-                  setResendingEmail(true);
-                  setResendFeedback('');
-                  try {
-                    await resendVerification();
-                    setResendFeedback('Verification email re-sent. Check your inbox.');
-                  } catch (err) {
-                    setResendFeedback(mapAuthError(err));
-                  } finally {
-                    setResendingEmail(false);
+            <Button
+              variant="cta"
+              size="lg"
+              disabled={resendingEmail}
+              className="w-full sm:w-auto"
+              onClick={async () => {
+                setResendingEmail(true);
+                setResendFeedback(null);
+                try {
+                  const res = await resendVerification();
+                  if (res?.alreadyVerified) {
+                    setResendFeedback({
+                      type: 'success',
+                      text: 'Your email address is already verified. You can now sign in to your FutureZar account.',
+                    });
+                  } else {
+                    setResendFeedback({
+                      type: 'success',
+                      text: 'A new verification link has been sent. Please check your inbox and spam folder.',
+                    });
                   }
-                }}
-              >
-                {resendingEmail ? 'Resending...' : 'Resend Verification Email'}
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="lg"
-                className="w-full sm:w-auto"
-                onClick={() => setSubmittedPayload(null)}
-              >
-                Edit Profile Details
-              </Button>
-            )}
+                } catch (err) {
+                  setResendFeedback({
+                    type: 'error',
+                    text: mapAuthError(err),
+                  });
+                } finally {
+                  setResendingEmail(false);
+                }
+              }}
+            >
+              {resendingEmail ? 'Sending Verification Email...' : 'Resend Verification Email'}
+            </Button>
+
+            <Button to="/" variant="outline" size="lg" className="w-full sm:w-auto">
+              <ArrowLeft className="h-4 w-4" /> Back to Website
+            </Button>
           </div>
-          {resendFeedback && (
-            <p className="mt-3 text-xs font-semibold text-[#159BD7]">{resendFeedback}</p>
-          )}
         </div>
       </div>
     );
