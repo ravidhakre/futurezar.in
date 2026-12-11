@@ -30,54 +30,66 @@ export default function AdminFinancePanel({ onNotify }) {
   const { user, role } = useAuth();
   const isAdminLive = Boolean(user && ['admin', 'super_admin'].includes(role || ''));
 
-  const [withdrawals, setWithdrawals] = useState([
-    {
-      id: 'WD-DEMO-901',
-      candidateId: 'FZ-CAN-000014',
-      candidateName: 'Aarav Sharma',
-      amountInr: 4500,
-      maskedDestination: 'HDFC Bank (XXXXXXXX7842)',
-      status: 'REQUESTED',
-      requestedAt: '2026-12-10',
-      paymentReference: '—',
-    },
-    {
-      id: 'WD-DEMO-902',
-      candidateId: 'FZ-CAN-000027',
-      candidateName: 'Meera Nair',
-      amountInr: 6200,
-      maskedDestination: 'SBI (XXXXXXXX4419)',
-      status: 'APPROVED',
-      requestedAt: '2026-12-09',
-      paymentReference: '—',
-    },
-  ]);
+  const [withdrawals, setWithdrawals] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'WD-DEMO-901',
+            candidateId: 'FZ-CAN-000014',
+            candidateName: 'Aarav Sharma',
+            amountInr: 4500,
+            maskedDestination: 'HDFC Bank (XXXXXXXX7842)',
+            status: 'REQUESTED',
+            requestedAt: '2026-12-10',
+            paymentReference: '—',
+          },
+          {
+            id: 'WD-DEMO-902',
+            candidateId: 'FZ-CAN-000027',
+            candidateName: 'Meera Nair',
+            amountInr: 6200,
+            maskedDestination: 'SBI (XXXXXXXX4419)',
+            status: 'APPROVED',
+            requestedAt: '2026-12-09',
+            paymentReference: '—',
+          },
+        ]
+      : []
+  );
 
-  const [bankQueue, setBankQueue] = useState([
-    {
-      id: 'BANK-SUB-301',
-      candidateId: 'FZ-CAN-000014',
-      accountHolderName: 'Aarav Sharma',
-      bankName: 'HDFC Bank',
-      maskedAccountNumber: 'XXXXXXXX7842',
-      ifscCode: 'HDFC0001042',
-      maskedUpiId: 'aa***@okhdfcbank',
-      submissionStatus: 'UNDER_REVIEW',
-      manualReviewStatus: 'UNDER_REVIEW',
-      externalBankVerificationStatus: 'NOT_INITIATED',
-    },
-  ]);
+  const [bankQueue, setBankQueue] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'BANK-SUB-301',
+            candidateId: 'FZ-CAN-000014',
+            accountHolderName: 'Aarav Sharma',
+            bankName: 'HDFC Bank',
+            maskedAccountNumber: 'XXXXXXXX7842',
+            ifscCode: 'HDFC0001042',
+            maskedUpiId: 'aa***@okhdfcbank',
+            submissionStatus: 'UNDER_REVIEW',
+            manualReviewStatus: 'UNDER_REVIEW',
+            externalBankVerificationStatus: 'NOT_INITIATED',
+          },
+        ]
+      : []
+  );
 
-  const [receivables, setReceivables] = useState([
-    {
-      id: 'RCV-KVR-202612',
-      sourceCompany: 'KVR Robotics',
-      period: '2026-12-01 to 2026-12-07',
-      receivableInr: 285000,
-      candidatePayableInr: 196500,
-      status: 'INVOICED_PENDING',
-    },
-  ]);
+  const [receivables, setReceivables] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'RCV-KVR-202612',
+            sourceCompany: 'KVR Robotics',
+            period: '2026-12-01 to 2026-12-07',
+            receivableInr: 285000,
+            candidatePayableInr: 196500,
+            status: 'INVOICED_PENDING',
+          },
+        ]
+      : []
+  );
 
   useEffect(() => {
     if (!isAdminLive) return;

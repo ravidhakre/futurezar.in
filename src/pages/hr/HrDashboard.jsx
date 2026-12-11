@@ -63,17 +63,21 @@ export default function HrDashboard() {
   const isHrLive = Boolean(user && ['hr', 'admin', 'super_admin'].includes(role || ''));
 
   const [activeTab, setActiveTab] = useState('overview');
-  const [candidates, setCandidates] = useState(INITIAL_CANDIDATES);
-  const [history, setHistory] = useState([
-    {
-      id: 'HR-H-01',
-      candidateId: 'FZ-CAN-000102',
-      previousStatus: 'Registration Pending',
-      newStatus: 'HR Verification',
-      reason: 'Initial registration profile verified on screening call.',
-      timestamp: 'Today',
-    },
-  ]);
+  const [candidates, setCandidates] = useState(import.meta.env.DEV ? INITIAL_CANDIDATES : []);
+  const [history, setHistory] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'HR-H-01',
+            candidateId: 'FZ-CAN-000102',
+            previousStatus: 'Registration Pending',
+            newStatus: 'HR Verification',
+            reason: 'Initial registration profile verified on screening call.',
+            timestamp: 'Today',
+          },
+        ]
+      : []
+  );
   const [selected, setSelected] = useState(null);
   const [notes, setNotes] = useState('');
   const [contactVerified, setContactVerified] = useState(false);

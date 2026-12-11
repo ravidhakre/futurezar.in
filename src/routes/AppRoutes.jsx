@@ -52,6 +52,7 @@ export default function AppRoutes() {
         <Route path="/data-protection" element={<DataProtectionPage />} />
         <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
         <Route path="/terms-and-conditions" element={<TermsPage />} />
+        <Route path="/terms" element={<Navigate to="/terms-and-conditions" replace />} />
       </Route>
 
       {/* Authentication UI */}

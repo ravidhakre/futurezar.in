@@ -48,10 +48,10 @@ export async function callGetCandidateKycState(candidateUid = undefined) {
 }
 
 export async function fetchOwnKycState(uid) {
-  if (!uid || !isUsingEmulators || !functions) {
+  if (!uid || !functions) {
     return {
       ok: false,
-      errorCode: 'permission-denied',
+      errorCode: 'unavailable',
       summary: null,
       submissions: [],
       documents: [],

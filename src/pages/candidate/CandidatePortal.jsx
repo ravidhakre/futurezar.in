@@ -245,15 +245,24 @@ export default function CandidatePortal() {
   const activeMetrics = useMemo(() => {
     if (isDemoMode) return DEMO_CANDIDATE_DATA.metrics;
     const w = backendWalletState?.wallet;
+    const tr = backendTrainingProjects?.trainings?.[0];
+    const prj = backendTrainingProjects?.projects?.[0];
     return {
-      ...DEMO_CANDIDATE_DATA.metrics,
-      lifetimeApprovedEarnings: w ? w.totalEarningsInr : 0,
+      assignedProject: prj?.title || 'Not Assigned Yet',
+      trainingHoursCompleted: Number(tr?.completedHours || 0),
+      trainingTargetHours: Number(tr?.targetHours || 50),
+      approvedWorkHours: Number(emulatorProfile?.approvedWorkHours || 0),
+      pendingWorkHours: Number(emulatorProfile?.pendingWorkHours || 0),
       availableWalletBalance: w ? w.availableBalanceInr : 0,
       pendingEarnings: w ? w.pendingAmountInr : 0,
+      lifetimeApprovedEarnings: w ? w.totalEarningsInr : 0,
       onHoldBalance: w ? w.onHoldBalanceInr : 0,
       paidAmount: w ? w.paidAmountInr : 0,
+      hourlyRateLabel: emulatorProfile?.paymentRate
+        ? `₹${emulatorProfile.paymentRate}/hr (Read-Only)`
+        : 'Assigned on project allocation',
     };
-  }, [isDemoMode, backendWalletState]);
+  }, [isDemoMode, backendWalletState, backendTrainingProjects, emulatorProfile]);
 
   const activeWalletLedger = useMemo(() => {
     if (isDemoMode) return DEMO_CANDIDATE_DATA.walletLedger;
@@ -357,23 +366,32 @@ export default function CandidatePortal() {
     return demoProfile;
   }, [isAuthenticated, user, emulatorProfile, demoProfile, isDevDemoAllowed, isDemoActive]);
 
-  const activeKyc = useMemo(
-    () => ({
-      ...DEMO_CANDIDATE_DATA.kyc,
-      maskedIdNumber: emulatorPrivate?.maskedIdNumber || DEMO_CANDIDATE_DATA.kyc.maskedIdNumber,
-    }),
-    [emulatorPrivate]
-  );
+  const activeKyc = useMemo(() => {
+    if (isDemoMode) return DEMO_CANDIDATE_DATA.kyc;
+    return {
+      documentType: 'Masked Government ID',
+      maskedIdNumber:
+        backendKycState?.summary?.maskedIdentifier ||
+        emulatorPrivate?.maskedIdNumber ||
+        'Not submitted',
+      submittedAt: backendKycState?.summary?.kycSubmittedAt || '—',
+      verifiedBy: backendKycState?.summary?.kycReviewedAt ? 'Compliance Team' : 'Pending',
+    };
+  }, [isDemoMode, emulatorPrivate, backendKycState]);
 
-  const activeBankUpi = useMemo(
-    () => ({
-      ...DEMO_CANDIDATE_DATA.bankUpi,
-      bankName: emulatorPrivate?.bankName || DEMO_CANDIDATE_DATA.bankUpi.bankName,
-      maskedAccountNumber: emulatorPrivate?.maskedAccountNumber || DEMO_CANDIDATE_DATA.bankUpi.maskedAccountNumber,
-      maskedUpiId: emulatorPrivate?.maskedUpiId || DEMO_CANDIDATE_DATA.bankUpi.maskedUpiId,
-    }),
-    [emulatorPrivate]
-  );
+  const activeBankUpi = useMemo(() => {
+    if (isDemoMode) return DEMO_CANDIDATE_DATA.bankUpi;
+    return {
+      accountHolderName: backendBankState?.summary?.accountHolderName || activeProfile.fullName,
+      bankName: backendBankState?.summary?.bankName || emulatorPrivate?.bankName || 'Not submitted',
+      maskedAccountNumber:
+        backendBankState?.summary?.maskedAccountNumber ||
+        emulatorPrivate?.maskedAccountNumber ||
+        'Not submitted',
+      ifscCode: backendBankState?.summary?.ifscCode || emulatorPrivate?.ifscCode || '—',
+      maskedUpiId: backendBankState?.summary?.maskedUpiId || emulatorPrivate?.maskedUpiId || '—',
+    };
+  }, [isDemoMode, emulatorPrivate, backendBankState, activeProfile.fullName]);
 
   const activeWithdrawalRequests = useMemo(() => {
     if (isDemoMode) return withdrawalRequests;
@@ -573,14 +591,14 @@ export default function CandidatePortal() {
       {activeTab === 'overview' && (
         <CandidateOverviewSection
           profile={activeProfile}
-          metrics={DEMO_CANDIDATE_DATA.metrics}
+          metrics={activeMetrics}
           permissions={permissions}
-          notifications={notifications}
+          notifications={activeNotifications}
           statusHistory={activeStatusHistory}
           historyLoading={backendLoading}
           reconciliationSummary={activeReconciliationSummary}
-          earningsChart={DEMO_CANDIDATE_DATA.earningsChart}
-          isDemoActive={isDevDemoAllowed && isDemoActive}
+          earningsChart={isDemoMode ? DEMO_CANDIDATE_DATA.earningsChart : []}
+          isDemoActive={isDemoMode}
           onNavigate={navigate}
         />
       )}
@@ -678,8 +696,8 @@ export default function CandidatePortal() {
 
       {activeTab === 'daily-reports' && (
         <CandidateDailyReportsSection
-          dailyReports={dailyReports}
-          metrics={DEMO_CANDIDATE_DATA.metrics}
+          dailyReports={isDemoMode ? dailyReports : []}
+          metrics={activeMetrics}
           permissions={permissions}
           onAddDailyReport={addDailyReport}
           onNavigate={navigate}
@@ -688,7 +706,7 @@ export default function CandidatePortal() {
 
       {activeTab === 'weekly-reports' && (
         <CandidateWeeklyReportsSection
-          weeklyReports={DEMO_CANDIDATE_DATA.weeklyReports}
+          weeklyReports={isDemoMode ? DEMO_CANDIDATE_DATA.weeklyReports : []}
           permissions={permissions}
           onNavigate={navigate}
         />
@@ -698,8 +716,8 @@ export default function CandidatePortal() {
         <CandidateEarningsSection
           metrics={activeMetrics}
           reconciliationSummary={activeReconciliationSummary}
-          earningsChart={DEMO_CANDIDATE_DATA.earningsChart}
-          weeklyReports={DEMO_CANDIDATE_DATA.weeklyReports}
+          earningsChart={isDemoMode ? DEMO_CANDIDATE_DATA.earningsChart : []}
+          weeklyReports={isDemoMode ? DEMO_CANDIDATE_DATA.weeklyReports : []}
           permissions={permissions}
           onNavigate={navigate}
         />

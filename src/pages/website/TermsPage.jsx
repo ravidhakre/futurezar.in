@@ -24,8 +24,8 @@ const TERMS = [
     body: 'Corporate clients submitting AI training project scopes agree to provide lawful, safe, non-clinical project specifications and honor milestone payment schedules outlined in commercial statements of work.',
   },
   {
-    title: '6. Phase 1 Demo Environment Disclaimer',
-    body: 'All dashboard metrics, project figures, payout statements, and sample profiles currently visible in the Phase 1 frontend demo are fictional placeholder datasets created solely for user-interface evaluation.',
+    title: '6. Account Verification & Compliance',
+    body: 'All candidate, vendor, and corporate portal accounts are subject to email verification, identity and compliance checks, and explicit administrative approval prior to paid project allocation or payout disbursement.',
   },
 ];
 

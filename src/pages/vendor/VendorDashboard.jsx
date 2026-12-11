@@ -78,8 +78,8 @@ export default function VendorDashboard() {
   const isVendorLive = Boolean(user && ['vendor', 'admin', 'super_admin'].includes(role || ''));
   const [activeTab, setActiveTab] = useState('overview');
   const [chartRange, setChartRange] = useState('6M');
-  const [members, setMembers] = useState(vendorTeamMembers);
-  const [liveProjects, setLiveProjects] = useState(vendorProjects);
+  const [members, setMembers] = useState(import.meta.env.DEV ? vendorTeamMembers : []);
+  const [liveProjects, setLiveProjects] = useState(import.meta.env.DEV ? vendorProjects : []);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newMember, setNewMember] = useState({ name: '', role: '', city: '', project: 'Smart Warehouse Sorting' });
   const [memberErrors, setMemberErrors] = useState({});
@@ -516,18 +516,18 @@ export default function VendorDashboard() {
           </h2>
           <p className="mt-2 text-sm text-[#64748B]">
             {activeTab === 'support'
-              ? 'Dedicated vendor partner coordinators assist with roster scaling, shift schedules, and milestone billing statements at partners@futurezar.in.'
-              : 'Configure daily report reminders, worker onboarding alerts, and billing notifications in this Phase 1 demo view.'}
+              ? 'Dedicated vendor partner coordinators assist with roster scaling, shift schedules, and milestone billing statements at partners@futurezar.ai.'
+              : 'Daily report reminders, worker onboarding alerts, and billing notifications are configured with your FutureZar Vendor Operations coordinator.'}
           </p>
         </Card>
       )}
 
-      {/* Add Team Member Demo Modal */}
+      {/* Add Team Member Modal */}
       <Modal
         isOpen={addModalOpen}
         onClose={() => setAddModalOpen(false)}
-        title="Add Team Member (Demo)"
-        subtitle="Add a field worker to your sample vendor roster."
+        title="Add Team Member"
+        subtitle="Add a field worker to your vendor roster."
       >
         <form onSubmit={handleAddMember} className="space-y-4">
           <FormInput

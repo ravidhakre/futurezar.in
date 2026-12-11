@@ -127,9 +127,15 @@ export default function ContactPage() {
                   <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
                     <CheckCircle2 className="h-7 w-7" />
                   </div>
-                  <h3 className="mt-4 font-display text-2xl font-bold text-[#16324F]">Demo Message Recorded</h3>
+                  <h3 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
+                    Online Inquiry Dispatch Pending Activation
+                  </h3>
                   <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
-                    Thank you, <strong>{form.fullName}</strong>. Your inquiry under <strong>{form.inquiryType}</strong> passed frontend validation. In this Phase 1 frontend preview, no live server submission is triggered.
+                    Thank you, <strong>{form.fullName}</strong>. Your inquiry under <strong>{form.inquiryType}</strong> passed validation, but automated email delivery is currently pending activation. Please email our team directly at{' '}
+                    <a href="mailto:contact@futurezar.ai" className="font-semibold text-[#159BD7] underline">
+                      contact@futurezar.ai
+                    </a>{' '}
+                    for an immediate response.
                   </p>
                   <Button
                     variant="primary"
@@ -139,7 +145,7 @@ export default function ContactPage() {
                       setForm({ fullName: '', email: '', mobile: '', organization: '', inquiryType: '', message: '' });
                     }}
                   >
-                    Send Another Demo Message
+                    Return to Contact Form
                   </Button>
                 </div>
               ) : (

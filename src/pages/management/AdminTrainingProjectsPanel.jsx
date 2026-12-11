@@ -19,41 +19,49 @@ export default function AdminTrainingProjectsPanel({ onNotify }) {
   const [subTab, setSubTab] = useState('projects');
   const [busy, setBusy] = useState(false);
 
-  const [projects, setProjects] = useState([
-    {
-      id: 'PRJ-FZ-401',
-      title: 'Household Kitchen Activity Capture v2',
-      industry: 'Household Activities',
-      workMode: 'Remote / Home',
-      location: 'Pan-India',
-      hourlyRateInr: 150,
-      requiredWorkers: 120,
-      status: 'ACTIVE',
-    },
-    {
-      id: 'PRJ-FZ-402',
-      title: 'Warehouse Parcel Sorting Telemetry',
-      industry: 'Logistics & Warehousing',
-      workMode: 'On-Site',
-      location: 'Pune & Bengaluru',
-      hourlyRateInr: 180,
-      requiredWorkers: 60,
-      status: 'ACTIVE',
-    },
-  ]);
+  const [projects, setProjects] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'PRJ-FZ-401',
+            title: 'Household Kitchen Activity Capture v2',
+            industry: 'Household Activities',
+            workMode: 'Remote / Home',
+            location: 'Pan-India',
+            hourlyRateInr: 150,
+            requiredWorkers: 120,
+            status: 'ACTIVE',
+          },
+          {
+            id: 'PRJ-FZ-402',
+            title: 'Warehouse Parcel Sorting Telemetry',
+            industry: 'Logistics & Warehousing',
+            workMode: 'On-Site',
+            location: 'Pune & Bengaluru',
+            hourlyRateInr: 180,
+            requiredWorkers: 60,
+            status: 'ACTIVE',
+          },
+        ]
+      : []
+  );
 
-  const [programs, setPrograms] = useState([
-    {
-      id: 'TRN-SOP-01',
-      title: 'Real-World Capture & Privacy SOP',
-      industry: 'Household Activities',
-      durationDays: 7,
-      minRequiredHours: 50,
-      targetHours: 75,
-      passingScore: 80,
-      status: 'ACTIVE',
-    },
-  ]);
+  const [programs, setPrograms] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'TRN-SOP-01',
+            title: 'Real-World Capture & Privacy SOP',
+            industry: 'Household Activities',
+            durationDays: 7,
+            minRequiredHours: 50,
+            targetHours: 75,
+            passingScore: 80,
+            status: 'ACTIVE',
+          },
+        ]
+      : []
+  );
 
   const [newProj, setNewProj] = useState({
     title: '',

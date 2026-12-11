@@ -13,7 +13,9 @@ const REQUIRED_ENV_KEYS = [
   'VITE_FIREBASE_APP_ID',
 ];
 
-export const isUsingEmulators = import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
+// Emulators are strictly restricted to local development builds and statically disabled in production.
+export const isUsingEmulators =
+  import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
 
 export const missingFirebaseEnvVars = REQUIRED_ENV_KEYS.filter(
   (key) => !import.meta.env[key] || String(import.meta.env[key]).trim() === ''

@@ -64,7 +64,7 @@ function createBlankDraft() {
 
 export default function AdminAgreementManagement({ onNotify }) {
   const { isAuthenticated, role } = useAuth();
-  const canUseBackend = isUsingEmulators && isAuthenticated && ['admin', 'super_admin'].includes(role);
+  const canUseBackend = isAuthenticated && ['admin', 'super_admin'].includes(role);
 
   const [templates, setTemplates] = useState([]);
   const [versions, setVersions] = useState([]);

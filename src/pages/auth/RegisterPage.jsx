@@ -42,9 +42,9 @@ const ROLE_CARDS = [
   {
     id: 'management',
     title: 'Management',
-    subtitle: 'Internal operations demo preview only',
+    subtitle: 'Internal operations & admin accounts',
     icon: ShieldCheck,
-    badge: 'Demo Preview Only',
+    badge: 'Internal Only',
     dashboardTo: '/management/dashboard',
   },
 ];
@@ -143,13 +143,13 @@ export default function RegisterPage() {
     <div className="mx-auto max-w-[1100px]">
       <div className="text-center">
         <span className="inline-flex rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-[#159BD7]">
-          FutureZar Account Onboarding (Frontend Demo)
+          FutureZar Account Onboarding
         </span>
         <h1 className="mt-3 font-display text-3xl font-extrabold text-[#16324F] sm:text-4xl">
           Select Your Role to Register
         </h1>
         <p className="mx-auto mt-2 max-w-2xl text-sm text-[#64748B]">
-          Choose the account category that matches how you plan to participate in FutureZar. No live OTP, KYC, or server storage is executed in Phase 1.
+          Choose the account category that matches how you plan to participate in FutureZar. All accounts require email verification and administrative review prior to paid project allocation.
         </p>
       </div>
 
@@ -211,14 +211,18 @@ export default function RegisterPage() {
               <CheckCircle2 className="h-7 w-7" />
             </div>
             <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-              Demo {activeMeta?.title} Registration Submitted
+              {activeMeta?.title} Onboarding Request Validated
             </h2>
             <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
-              All required form fields passed frontend validation. Because this is Phase 1 (frontend-only), no user account has been created on a backend server. You can preview the corresponding role dashboard now.
+              Your details passed form validation. Self-service partner &amp; enterprise account provisioning is completed by FutureZar Operations—please email{' '}
+              <a href="mailto:partners@futurezar.ai" className="font-semibold text-[#159BD7] underline">
+                partners@futurezar.ai
+              </a>{' '}
+              to finalize onboarding and receive portal credentials.
             </p>
             <div className="mt-6 flex flex-wrap justify-center gap-3">
-              <Button to={activeMeta?.dashboardTo || '/'} variant="cta" size="lg">
-                Preview {activeMeta?.title} Dashboard <ArrowRight className="h-4 w-4" />
+              <Button to="/login" variant="cta" size="lg">
+                Sign In to Existing Account <ArrowRight className="h-4 w-4" />
               </Button>
               <Button variant="outline" size="lg" onClick={() => setSubmittedRole(null)}>
                 Edit Form Again
@@ -234,14 +238,11 @@ export default function RegisterPage() {
               Management / Internal Admin Access
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#64748B]">
-              Public self-registration is strictly disabled for FutureZar Management accounts. Internal operations, QA leads, and finance administrators are provisioned by enterprise IT administrators in production.
+              Public self-registration is strictly disabled for FutureZar Management accounts. Internal operations, QA leads, and finance administrators are provisioned exclusively by authorized Super Admins.
             </p>
-            <div className="mt-6 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-5 text-left text-xs text-[#64748B]">
-              <strong className="text-[#16324F]">Phase 1 Reviewer Preview:</strong> You can inspect the complete Management / Admin command center with mock data, interactive tables, KPIs, and analytics charts using the demo button below.
-            </div>
             <div className="mt-7 flex flex-wrap justify-center gap-3">
-              <Button to="/management/dashboard" variant="cta" size="lg">
-                Launch Management Dashboard Preview <ArrowRight className="h-4 w-4" />
+              <Button to="/login?redirect=%2Fmanagement%2Fdashboard" variant="cta" size="lg">
+                Sign In to Management Portal <ArrowRight className="h-4 w-4" />
               </Button>
               <Button variant="outline" size="lg" onClick={() => handleSelectRole('candidate')}>
                 Switch to Candidate Signup

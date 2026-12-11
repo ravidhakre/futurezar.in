@@ -26,10 +26,10 @@ export async function callGetCandidateBankState(candidateUid = undefined) {
 }
 
 export async function fetchOwnBankState(uid) {
-  if (!uid || !isUsingEmulators || !functions) {
+  if (!uid || !functions) {
     return {
       ok: false,
-      errorCode: 'permission-denied',
+      errorCode: 'unavailable',
       summary: null,
       submissions: [],
       reviewHistory: [],

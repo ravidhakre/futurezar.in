@@ -349,10 +349,10 @@ export default function CandidateRegistrationForm() {
               ? authOutcome.mode === 'emulator'
                 ? 'Firebase Auth Emulator — Account Created'
                 : 'Firebase Auth — Account Created'
-              : 'Phase 1 Frontend Validation Preview'}
+              : 'Firebase Configuration Pending'}
           </span>
           <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
-            {authOutcome?.authCreated ? 'Candidate Account Created' : 'Candidate Profile Validated (Preview)'}
+            {authOutcome?.authCreated ? 'Candidate Account Created' : 'Candidate Profile Validated (Config Pending)'}
           </h2>
           <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
             {authOutcome?.authCreated ? (

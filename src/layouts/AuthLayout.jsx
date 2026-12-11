@@ -10,9 +10,11 @@ export default function AuthLayout() {
         <div className="container-fz flex h-16 items-center justify-between gap-4">
           <Logo size="sm" />
           <div className="flex items-center gap-3">
-            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3 py-1 text-xs font-semibold text-[#E67420]">
-              <Info className="h-3.5 w-3.5" /> Phase 1 Frontend Demo
-            </span>
+            {import.meta.env.DEV && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3 py-1 text-xs font-semibold text-[#E67420]">
+                <Info className="h-3.5 w-3.5" /> Local Dev Environment
+              </span>
+            )}
             <Link
               to="/"
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5EAF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#16324F] hover:border-[#159BD7] hover:text-[#159BD7]"
@@ -30,7 +32,7 @@ export default function AuthLayout() {
       </main>
 
       <footer className="border-t border-[#E5EAF0] bg-white py-5 text-center text-xs text-[#64748B]">
-        © {new Date().getFullYear()} FutureZar • Phase 1 Frontend Interface Preview (No live authentication or server storage)
+        © {new Date().getFullYear()} FutureZar Technologies • Secure AI Workforce &amp; Operations Portal
       </footer>
     </div>
   );

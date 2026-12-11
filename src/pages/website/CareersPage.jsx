@@ -130,10 +130,15 @@ export default function CareersPage() {
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h4 className="mt-4 font-display text-lg font-bold text-[#16324F]">Demo Application Submitted</h4>
+            <h4 className="mt-4 font-display text-lg font-bold text-[#16324F]">
+              Direct Email Application Required
+            </h4>
             <p className="mt-2 text-sm text-[#64748B]">
-              Thank you, {form.fullName}. This Phase 1 frontend demo has recorded your sample application for{' '}
-              <strong>{selectedJob?.title}</strong>. No backend transmission occurred.
+              Thank you, {form.fullName}. Your application details for <strong>{selectedJob?.title}</strong> passed validation. Automated careers portal dispatch is currently pending activation—please send your resume directly to{' '}
+              <a href="mailto:careers@futurezar.ai" className="font-semibold text-[#159BD7] underline">
+                careers@futurezar.ai
+              </a>
+              .
             </p>
             <Button variant="primary" className="mt-6" onClick={() => setSelectedJob(null)}>
               Close Window

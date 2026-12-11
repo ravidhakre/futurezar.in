@@ -72,30 +72,34 @@ export default function AdminWorkOperationsPanel({ onNotify }) {
     billableHours: 'billableHours',
     rejectedHours: 'rejectedHours',
   });
-  const [batches, setBatches] = useState([
-    {
-      id: 'BATCH-DEMO-2401',
-      sourceCompany: 'KVR',
-      reportType: 'daily_provisional',
-      period: '2026-12-01 to 2026-12-10',
-      workDate: '2026-12-09',
-      validRows: 42,
-      invalidRows: 0,
-      rejectedHours: 6.5,
-      batchStatus: 'approved',
-    },
-    {
-      id: 'BATCH-DEMO-2402',
-      sourceCompany: 'KVR',
-      reportType: 'weekly_final',
-      period: '2026-12-01 to 2026-12-07',
-      workDate: '—',
-      validRows: 42,
-      invalidRows: 1,
-      rejectedHours: 14.0,
-      batchStatus: 'ready_for_review',
-    },
-  ]);
+  const [batches, setBatches] = useState(
+    import.meta.env.DEV
+      ? [
+          {
+            id: 'BATCH-DEMO-2401',
+            sourceCompany: 'KVR',
+            reportType: 'daily_provisional',
+            period: '2026-12-01 to 2026-12-10',
+            workDate: '2026-12-09',
+            validRows: 42,
+            invalidRows: 0,
+            rejectedHours: 6.5,
+            batchStatus: 'approved',
+          },
+          {
+            id: 'BATCH-DEMO-2402',
+            sourceCompany: 'KVR',
+            reportType: 'weekly_final',
+            period: '2026-12-01 to 2026-12-07',
+            workDate: '—',
+            validRows: 42,
+            invalidRows: 1,
+            rejectedHours: 14.0,
+            batchStatus: 'ready_for_review',
+          },
+        ]
+      : []
+  );
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
 

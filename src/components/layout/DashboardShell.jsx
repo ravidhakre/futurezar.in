@@ -227,37 +227,39 @@ export default function DashboardShell({
 
       {/* Right Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* DEMO MODE Top Banner */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EAF7FF] border-b border-[#159BD7]/20 px-4 py-1.5 text-xs text-[#16324F] sm:px-6">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#FF8A35] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-              <FlaskConical className="h-3 w-3" /> DEMO MODE
-            </span>
-            <span className="text-[#16324F]/80">
-              Phase 1 Frontend Preview — Displaying realistic fictional mock data.
-            </span>
+        {/* DEV-ONLY DEMO MODE Banner & Switcher (compiled out in production builds) */}
+        {import.meta.env.DEV && (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EAF7FF] border-b border-[#159BD7]/20 px-4 py-1.5 text-xs text-[#16324F] sm:px-6">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FF8A35] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                <FlaskConical className="h-3 w-3" /> LOCAL DEV PREVIEW
+              </span>
+              <span className="text-[#16324F]/80">
+                Development workspace only — hidden in production builds.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <label htmlFor="role-switcher" className="hidden sm:inline font-semibold text-[#64748B]">
+                Switch Portal:
+              </label>
+              <select
+                id="role-switcher"
+                value={roleId}
+                onChange={(e) => {
+                  const target = ROLE_SWITCHER_OPTIONS.find((r) => r.id === e.target.value);
+                  if (target) navigate(target.path);
+                }}
+                className="rounded-lg border border-[#159BD7]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+              >
+                {ROLE_SWITCHER_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <label htmlFor="role-switcher" className="hidden sm:inline font-semibold text-[#64748B]">
-              Switch Portal:
-            </label>
-            <select
-              id="role-switcher"
-              value={roleId}
-              onChange={(e) => {
-                const target = ROLE_SWITCHER_OPTIONS.find((r) => r.id === e.target.value);
-                if (target) navigate(target.path);
-              }}
-              className="rounded-lg border border-[#159BD7]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
-            >
-              {ROLE_SWITCHER_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        )}
 
         {/* Sticky Top Header */}
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-[#E5EAF0] bg-white px-4 sm:px-6">

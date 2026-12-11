@@ -261,15 +261,19 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {/* Sample Role Preview Panel */}
+        {/* Role Portal Access Panel */}
         <div className="lg:col-span-6">
           <div className="rounded-3xl border border-[#E5EAF0] bg-[#16324F] p-6 sm:p-8 text-white shadow-card">
             <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-              Reviewer Quick Access
+              {import.meta.env.DEV ? 'Local Dev Quick Access' : 'Role-Protected Portals'}
             </span>
-            <h2 className="mt-3 font-display text-2xl font-bold">Role Dashboard Previews</h2>
+            <h2 className="mt-3 font-display text-2xl font-bold">
+              {import.meta.env.DEV ? 'Role Dashboard Previews' : 'FutureZar Workforce Portals'}
+            </h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Preview the Phase 1 portal interfaces. When Firebase Auth or Emulators are enabled, the Candidate Dashboard requires an authenticated Firebase session.
+              {import.meta.env.DEV
+                ? 'Local development shortcuts. Candidate and role portals enforce Firebase Authentication and server-assigned Custom Claims.'
+                : 'Sign in with your verified FutureZar account to access your assigned portal. All dashboards enforce Firebase Authentication and server-verified role claims.'}
             </p>
 
             <div className="mt-6 space-y-3">

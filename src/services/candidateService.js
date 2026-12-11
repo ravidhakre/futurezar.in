@@ -503,7 +503,7 @@ export async function callGetCandidateReportingSummary(candidateUid = undefined)
  * Fetches candidate's read-only provisional advance ledger & period reconciliation summary.
  */
 export async function fetchOwnCandidateReportingSummary(uid) {
-  if (!uid || !isUsingEmulators || !functions) {
+  if (!uid || !functions) {
     return { ok: false, summaries: [], dailyPaymentLedger: [], reconciliations: [], adjustments: [] };
   }
   try {
@@ -536,14 +536,13 @@ export async function fetchOwnCandidateReportingSummary(uid) {
  */
 export async function fetchOwnCandidateProfile(uid) {
   if (!uid) return { ok: false, exists: false, profile: null, errorCode: 'unauthenticated' };
-  if (!isUsingEmulators || !db) {
+  if (!db && !functions) {
     return {
       ok: false,
       exists: false,
       profile: null,
-      errorCode: 'permission-denied',
-      errorMessage:
-        'Production Firestore rules remain deny-by-default until Phase 2A backend deployment is approved.',
+      errorCode: 'unavailable',
+      errorMessage: 'Firebase backend SDK is not configured.',
     };
   }
 
@@ -574,13 +573,13 @@ export async function fetchOwnCandidateProfile(uid) {
  */
 export async function fetchOwnCandidateStatus(uid) {
   if (!uid) return { ok: false, exists: false, history: [], errorCode: 'unauthenticated' };
-  if (!isUsingEmulators || !db) {
+  if (!db && !functions) {
     return {
       ok: false,
       exists: false,
       lifecycleState: 'Registration Pending',
       history: [],
-      errorCode: 'permission-denied',
+      errorCode: 'unavailable',
     };
   }
 
@@ -629,7 +628,7 @@ export async function fetchOwnCandidateStatus(uid) {
  * Reads the authenticated candidate's own isolated private compliance metadata (read-only).
  */
 export async function fetchOwnCandidatePrivate(uid) {
-  if (!uid || !isUsingEmulators || !db) return null;
+  if (!uid || !db) return null;
   const snap = await getDoc(doc(db, 'candidate_private', uid));
   return snap.exists() ? snap.data() : null;
 }
@@ -652,13 +651,12 @@ export async function updateOwnCandidateProfile(uid, rawUpdates, { isDemoMode = 
     };
   }
 
-  if (!uid || !isUsingEmulators || !db) {
+  if (!uid || (!db && !functions)) {
     return {
       ok: false,
       persistedToBackend: false,
-      errorCode: 'permission-denied',
-      message:
-        'Permission denied: Production Firestore is deny-all until Phase 2A backend deployment is approved.',
+      errorCode: 'unavailable',
+      message: 'Firebase backend service is not initialized.',
     };
   }
 

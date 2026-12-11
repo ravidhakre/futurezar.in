@@ -8,8 +8,8 @@ const SECTIONS = [
     body: 'FutureZar ("we", "our", "us") respects the privacy of individual candidates, workforce vendor partners, corporate client contacts, and visitors using https://futurezar.in and its associated workforce portals. This Privacy Policy describes how personal information and project-related activity submissions are handled when FutureZar services are operational.',
   },
   {
-    title: '2. Phase 1 Frontend Preview Notice',
-    body: 'The current portal release is a Phase 1 frontend interface preview using mock sample data. No live database storage, payment processing, KYC document verification, or real authentication takes place in this frontend-only preview environment.',
+    title: '2. Platform Security & Controlled Feature Activation',
+    body: 'FutureZar enforces strict authentication, role-based access control, and server-side validation across all workforce portals. Sensitive modules such as KYC verification, Bank/UPI payout vaults, and digital agreement signing activate only after all required cloud security and compliance controls are verified.',
   },
   {
     title: '3. Categories of Information Collected in Production',

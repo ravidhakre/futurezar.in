@@ -229,7 +229,7 @@ export default function CorporatePage() {
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                    <span className="text-xs text-[#64748B]">Frontend Phase 1 demo validation — no backend submission.</span>
+                    <span className="text-xs text-[#64748B]">Enterprise inquiries are also welcomed directly at corporate@futurezar.ai.</span>
                     <Button type="submit" variant="cta" size="lg">
                       Submit Project Requirement <ArrowRight className="h-4 w-4" />
                     </Button>

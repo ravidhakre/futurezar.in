@@ -79,10 +79,10 @@ export async function callGetCandidateApplicableAgreements(candidateUid = undefi
 }
 
 export async function fetchOwnApplicableAgreements(uid) {
-  if (!uid || !isUsingEmulators || !functions) {
+  if (!uid || !functions) {
     return {
       ok: false,
-      errorCode: 'permission-denied',
+      errorCode: 'unavailable',
       applicableAgreements: [],
       acceptances: [],
       pendingMandatoryCount: 0,

@@ -12,7 +12,8 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, db, isFirebaseConfigured, isUsingEmulators } from './firebase';
+import { httpsCallable } from 'firebase/functions';
+import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
 
 function assertAuthReady() {
   if (!isFirebaseConfigured || !auth) {
@@ -92,52 +93,83 @@ export async function registerCandidateAccount({ email, password, fullName, prof
   }
 
   let profilePersisted = false;
+  let candidateId = null;
   let profilePersistenceNote =
-    'Production Firestore currently enforces deny-all rules. Candidate profile persistence requires approved rules or backend provisioning.';
+    'Account created in Firebase Auth. Backend candidate profile provisioning requires deployed Cloud Functions.';
 
-  // Only attempt client Firestore writes when explicitly connected to the local Emulator Suite
-  if (isUsingEmulators && db && profilePayload) {
-    try {
-      await setDoc(doc(db, 'users', user.uid), {
-        uid: user.uid,
-        displayName: fullName.trim(),
-        email: email.trim(),
-        mobile: profilePayload.mobile,
-        emailVerified: Boolean(user.emailVerified),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  if (profilePayload) {
+    // 1. Primary path (Production + Emulator): trusted backend Cloud Function `createCandidateProfile`
+    if (functions) {
+      try {
+        const createFn = httpsCallable(functions, 'createCandidateProfile');
+        const res = await createFn({
+          fullName: profilePayload.fullName,
+          mobile: profilePayload.mobile,
+          state: profilePayload.state,
+          city: profilePayload.city,
+          pinCode: profilePayload.pinCode,
+          education: profilePayload.education,
+          workPreference: profilePayload.workPreference,
+          preferredIndustry: profilePayload.preferredIndustry,
+          recordingDevice: profilePayload.recordingDevice,
+          termsAccepted: Boolean(profilePayload.termsAccepted),
+        });
+        profilePersisted = true;
+        candidateId = res?.data?.candidateId || null;
+        profilePersistenceNote = candidateId
+          ? `Candidate profile provisioned securely (${candidateId}).`
+          : 'Candidate profile provisioned securely via backend service.';
+      } catch (fnErr) {
+        profilePersisted = false;
+        profilePersistenceNote = `Backend profile provisioning unavailable (${fnErr?.code || 'functions/unavailable'}).`;
+      }
+    }
 
-      await setDoc(doc(db, 'candidates', user.uid), {
-        uid: user.uid,
-        fullName: profilePayload.fullName,
-        email: profilePayload.email,
-        mobile: profilePayload.mobile,
-        state: profilePayload.state,
-        city: profilePayload.city,
-        pinCode: profilePayload.pinCode,
-        education: profilePayload.education,
-        workPreference: profilePayload.workPreference,
-        preferredIndustry: profilePayload.preferredIndustry,
-        recordingDevice: profilePayload.recordingDevice,
-        termsAccepted: Boolean(profilePayload.termsAccepted),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    // 2. Emulator-only fallback when running Firestore Emulator without Functions Emulator
+    if (!profilePersisted && isUsingEmulators && db) {
+      try {
+        await setDoc(doc(db, 'users', user.uid), {
+          uid: user.uid,
+          displayName: fullName.trim(),
+          email: email.trim(),
+          mobile: profilePayload.mobile,
+          emailVerified: Boolean(user.emailVerified),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
 
-      profilePersisted = true;
-      profilePersistenceNote = 'Candidate profile saved to local Firestore Emulator under draft security rules.';
-    } catch (err) {
-      profilePersisted = false;
-      profilePersistenceNote = `Firestore Emulator rejected profile write (${err?.code || 'permission-denied'}).`;
+        await setDoc(doc(db, 'candidates', user.uid), {
+          uid: user.uid,
+          fullName: profilePayload.fullName,
+          email: profilePayload.email,
+          mobile: profilePayload.mobile,
+          state: profilePayload.state,
+          city: profilePayload.city,
+          pinCode: profilePayload.pinCode,
+          education: profilePayload.education,
+          workPreference: profilePayload.workPreference,
+          preferredIndustry: profilePayload.preferredIndustry,
+          recordingDevice: profilePayload.recordingDevice,
+          termsAccepted: Boolean(profilePayload.termsAccepted),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        profilePersisted = true;
+        profilePersistenceNote = 'Candidate profile saved to local Firestore Emulator under security rules.';
+      } catch (err) {
+        profilePersisted = false;
+        profilePersistenceNote = `Firestore Emulator rejected profile write (${err?.code || 'permission-denied'}).`;
+      }
     }
   }
 
-  const role = await getUserRoleClaim(user);
+  const role = await getUserRoleClaim(user, true);
 
   return {
     user,
     role,
+    candidateId,
     emailVerified: Boolean(user.emailVerified),
     verificationSent,
     profilePersisted,

@@ -72,7 +72,7 @@ export default function CorporateDashboard() {
   const isCorporateLive = Boolean(user && ['corporate', 'admin', 'super_admin'].includes(role || ''));
   const [activeTab, setActiveTab] = useState('overview');
   const [chartRange, setChartRange] = useState('6M');
-  const [projects, setProjects] = useState(corporateProjects);
+  const [projects, setProjects] = useState(import.meta.env.DEV ? corporateProjects : []);
 
   useEffect(() => {
     if (!isCorporateLive) return;
@@ -606,8 +606,8 @@ export default function CorporateDashboard() {
           </h2>
           <p className="mt-2 text-sm text-[#64748B]">
             {activeTab === 'support'
-              ? 'Your dedicated Enterprise Account Lead (Tanya Malhotra — Demo) is available via corporate@futurezar.in for SOP revisions, batch expansions, and custom NDA reviews.'
-              : 'Manage automated weekly QA digest emails and billing contact recipients in this Phase 1 frontend preview.'}
+              ? 'Your dedicated FutureZar Enterprise Account team is available via corporate@futurezar.ai for SOP revisions, batch expansions, and custom NDA reviews.'
+              : 'Automated weekly QA digest emails and billing contact recipients are managed through your FutureZar Enterprise Operations coordinator.'}
           </p>
         </Card>
       )}

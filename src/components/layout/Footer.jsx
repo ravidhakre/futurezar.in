@@ -123,29 +123,31 @@ export default function Footer() {
           </div>
         </div>
 
-        {/* Portal Preview Quick Strip */}
-        <div className="mt-12 flex flex-col gap-3 rounded-2xl border border-white/10 bg-white/5 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-xs text-slate-300">
-            <span className="font-semibold text-white">Phase 1 Frontend Preview:</span> Explore role-based demo portals directly.
+        {/* DEV-ONLY Portal Preview Quick Strip (compiled out in production builds) */}
+        {import.meta.env.DEV && (
+          <div className="mt-12 flex flex-col gap-3 rounded-2xl border border-white/10 bg-white/5 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-xs text-slate-300">
+              <span className="font-semibold text-white">Local Dev Preview:</span> Explore role-based demo portals directly.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { label: 'Candidate Portal', to: '/candidate/dashboard' },
+                { label: 'HR Portal', to: '/hr/dashboard' },
+                { label: 'Vendor Portal', to: '/vendor/dashboard' },
+                { label: 'Corporate Portal', to: '/corporate/dashboard' },
+                { label: 'Management Portal', to: '/management/dashboard' },
+              ].map((p) => (
+                <Link
+                  key={p.to}
+                  to={p.to}
+                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-[#FF8A35] hover:bg-[#FF8A35]"
+                >
+                  {p.label}
+                </Link>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {[
-              { label: 'Candidate Portal', to: '/candidate/dashboard' },
-              { label: 'HR Portal', to: '/hr/dashboard' },
-              { label: 'Vendor Portal', to: '/vendor/dashboard' },
-              { label: 'Corporate Portal', to: '/corporate/dashboard' },
-              { label: 'Management Portal', to: '/management/dashboard' },
-            ].map((p) => (
-              <Link
-                key={p.to}
-                to={p.to}
-                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-[#FF8A35] hover:bg-[#FF8A35]"
-              >
-                {p.label}
-              </Link>
-            ))}
-          </div>
-        </div>
+        )}
 
         <div className="mt-8 flex flex-col gap-3 border-t border-white/10 pt-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between">
           <p>© {new Date().getFullYear()} FutureZar Technologies. All rights reserved.</p>
