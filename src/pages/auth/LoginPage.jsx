@@ -19,6 +19,11 @@ import { FormCheckbox, FormInput } from '../../components/common/FormControls';
 import { useAuth } from '../../context/AuthContext';
 import { useDemoCandidate } from '../../context/DemoCandidateContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
+import {
+  getPortalLabelForRole,
+  isRedirectAllowedForRole,
+  resolveDefaultPortalForRole,
+} from '../../lib/roleRouting';
 import { runValidators, validateEmail, validatePassword } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
@@ -53,21 +58,11 @@ const DEMO_ROLES = [
   },
 ];
 
-function resolveDefaultPortalForRole(roleClaim) {
-  switch (roleClaim) {
-    case 'super_admin':
-    case 'admin':
-    case 'management':
-      return '/management/dashboard';
-    case 'hr':
-      return '/hr/dashboard';
-    case 'vendor':
-      return '/vendor/dashboard';
-    case 'corporate':
-      return '/corporate/dashboard';
-    default:
-      return '/candidate/dashboard';
+function resolveLoginDestination(explicitRedirect, roleClaim) {
+  if (explicitRedirect && isRedirectAllowedForRole(explicitRedirect, roleClaim)) {
+    return explicitRedirect;
   }
+  return resolveDefaultPortalForRole(roleClaim);
 }
 
 export default function LoginPage() {
@@ -130,7 +125,7 @@ export default function LoginPage() {
         });
         return;
       }
-      const destination = explicitRedirect || resolveDefaultPortalForRole(result.role);
+      const destination = resolveLoginDestination(explicitRedirect, result.role);
       navigate(destination, { replace: true });
     } catch (err) {
       setAuthError(mapAuthError(err));
@@ -147,7 +142,7 @@ export default function LoginPage() {
       if (res?.alreadyVerified) {
         const refreshed = await refreshSession();
         if (refreshed?.emailVerified) {
-          const destination = explicitRedirect || resolveDefaultPortalForRole(refreshed.role);
+          const destination = resolveLoginDestination(explicitRedirect, refreshed.role);
           navigate(destination, { replace: true });
           return;
         }
@@ -172,7 +167,7 @@ export default function LoginPage() {
     try {
       const refreshed = await refreshSession();
       if (refreshed?.emailVerified) {
-        const destination = explicitRedirect || resolveDefaultPortalForRole(refreshed.role);
+        const destination = resolveLoginDestination(explicitRedirect, refreshed.role);
         navigate(destination, { replace: true });
       } else {
         setVerificationFeedback({
@@ -292,10 +287,10 @@ export default function LoginPage() {
                         size="sm"
                         variant="primary"
                         onClick={() =>
-                          navigate(explicitRedirect || resolveDefaultPortalForRole(role))
+                          navigate(resolveLoginDestination(explicitRedirect, role))
                         }
                       >
-                        Continue to Portal
+                        Open {getPortalLabelForRole(role)}
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleLogout}>
                         <LogOut className="h-3.5 w-3.5" /> Sign Out

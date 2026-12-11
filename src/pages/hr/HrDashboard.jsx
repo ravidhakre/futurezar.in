@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
   Clock,
+  FileBarChart2,
   History,
   LayoutDashboard,
   Lock,
@@ -17,17 +19,22 @@ import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
 import Modal from '../../components/common/Modal';
 import { FormSelect, FormTextarea } from '../../components/common/FormControls';
-import { callGetHrCandidateQueue, callSaveHrCandidateReview } from '../../services/hrAndAdminService';
+import { callSaveHrCandidateReview } from '../../services/hrAndAdminService';
+import {
+  fetchScopedHrData,
+  updateAssignedTaskProgress,
+} from '../../services/superAdminService';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const NAV_GROUPS = [
   {
-    title: 'HR OPERATIONS',
+    title: 'HR EXECUTIVE WORKSPACE',
     items: [
-      { id: 'overview', label: 'HR Overview', icon: LayoutDashboard },
-      { id: 'queue', label: 'Registration Queue', icon: UserCheck },
-      { id: 'history', label: 'Verification History', icon: History },
+      { id: 'overview', label: 'Assigned Candidates', icon: LayoutDashboard },
+      { id: 'queue', label: 'Verification Queue', icon: UserCheck },
+      { id: 'tasks', label: 'Assigned Tasks', icon: ClipboardList },
+      { id: 'history', label: 'Work Reports & History', icon: FileBarChart2 },
     ],
   },
 ];
@@ -58,12 +65,15 @@ const INITIAL_CANDIDATES = [
 ];
 
 export default function HrDashboard() {
-  useDocumentTitle('HR Screening Portal');
-  const { user, role } = useAuth();
-  const isHrLive = Boolean(user && ['hr', 'admin', 'super_admin'].includes(role || ''));
+  useDocumentTitle('HR Executive Portal');
+  const { user, role, staffProfile } = useAuth();
+  const isHrLive = Boolean(
+    user && ['hr', 'hr_executive', 'hr_manager', 'admin', 'super_admin'].includes(role || '')
+  );
 
   const [activeTab, setActiveTab] = useState('overview');
   const [candidates, setCandidates] = useState(import.meta.env.DEV ? INITIAL_CANDIDATES : []);
+  const [assignedTasks, setAssignedTasks] = useState([]);
   const [history, setHistory] = useState(
     import.meta.env.DEV
       ? [
@@ -79,6 +89,9 @@ export default function HrDashboard() {
       : []
   );
   const [selected, setSelected] = useState(null);
+  const [selectedTask, setSelectedTask] = useState(null);
+  const [taskNextStatus, setTaskNextStatus] = useState('In Progress');
+  const [taskNotes, setTaskNotes] = useState('');
   const [notes, setNotes] = useState('');
   const [contactVerified, setContactVerified] = useState(false);
   const [nextState, setNextState] = useState('');
@@ -86,41 +99,72 @@ export default function HrDashboard() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!isHrLive) return;
+    if (!isHrLive || !user?.uid) return;
     let active = true;
-    callGetHrCandidateQueue()
+    fetchScopedHrData(user.uid, role)
       .then((res) => {
-        if (!active || !res?.ok) return;
-        if (Array.isArray(res.candidates)) {
-          setCandidates(
-            res.candidates.map((c) => ({
-              ...c,
-              city: `${c.city || ''}${c.state ? `, ${c.state}` : ''}`,
-              industry: c.preferredIndustry || 'General',
-              device: c.recordingDevice
-                ? `${c.recordingDevice.brand || ''} ${c.recordingDevice.model || c.recordingDevice.customModel || ''}`.trim()
-                : 'Not specified',
-            }))
-          );
-        }
-        if (Array.isArray(res.verificationHistory)) {
-          setHistory(
-            res.verificationHistory.map((h) => ({
-              id: h.id,
-              candidateId: h.candidateId || h.candidateUid,
-              previousStatus: h.previousStatus || '—',
-              newStatus: h.newStatus || '—',
-              reason: h.reason || '—',
-              timestamp: h.createdAt || '—',
-            }))
-          );
-        }
+        if (!active) return;
+        setCandidates(
+          (res.candidates || []).map((c) => ({
+            ...c,
+            uid: c.uid || c.id,
+            candidateId: c.candidateId || (c.uid || c.id || '').slice(0, 12),
+            city: `${c.city || ''}${c.state ? `, ${c.state}` : ''}`,
+            industry: c.preferredIndustry || 'General',
+            lifecycleState: c.lifecycleState || 'Registration Pending',
+            contactVerified: c.onboardingStage === 'Contact Verified' || Boolean(c.contactVerified),
+            device: c.recordingDevice
+              ? `${c.recordingDevice.brand || ''} ${c.recordingDevice.model || c.recordingDevice.customModel || ''}`.trim()
+              : 'Not specified',
+          }))
+        );
+        setAssignedTasks(res.tasks || []);
+        setHistory(
+          (res.assignmentHistory || []).map((h) => ({
+            id: h.id,
+            candidateId: h.candidateName || h.candidateUid,
+            previousStatus: 'Unassigned',
+            newStatus: `Assigned to ${h.assignedHrName || 'HR'}`,
+            reason: h.note || 'Assigned by Super Admin',
+            timestamp: h.createdAtIso ? new Date(h.createdAtIso).toLocaleString() : 'Recorded',
+          }))
+        );
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [isHrLive]);
+  }, [isHrLive, user?.uid, role]);
+
+  const handleTaskUpdate = async (e) => {
+    e.preventDefault();
+    if (!selectedTask) return;
+    setBusy(true);
+    try {
+      await updateAssignedTaskProgress({
+        taskId: selectedTask.id,
+        taskTitle: selectedTask.title,
+        previousStatus: selectedTask.status,
+        nextStatus: taskNextStatus,
+        workSubmissionNotes: taskNotes,
+        assigneeUid: user?.uid,
+        teamLeaderUid: selectedTask.teamLeaderUid || null,
+      });
+      setAssignedTasks((prev) =>
+        prev.map((t) =>
+          t.id === selectedTask.id
+            ? { ...t, status: taskNextStatus, workSubmissionNotes: taskNotes }
+            : t
+        )
+      );
+      setToast(`Task "${selectedTask.title}" marked ${taskNextStatus}.`);
+      setSelectedTask(null);
+    } catch (err) {
+      setToast(err?.message || 'Unable to update task.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openReview = (row) => {
     setSelected(row);
@@ -213,9 +257,9 @@ export default function HrDashboard() {
       roleId="hr"
       roleLabel="HR Screening Portal"
       userProfile={{
-        name: user?.displayName || 'HR Coordinator',
-        subtitle: 'Talent Screening & Onboarding',
-        email: user?.email || 'hr@futurezar.ai',
+        name: staffProfile?.fullName || user?.displayName || 'HR Executive',
+        subtitle: `${staffProfile?.designation || 'HR Executive'} • ${staffProfile?.department || 'Human Resources'}`,
+        email: user?.email || '',
       }}
       navGroups={NAV_GROUPS}
       activeTab={activeTab}
@@ -255,6 +299,59 @@ export default function HrDashboard() {
         <div className="space-y-4">
           <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Registration Queue</h1>
           <DataTable columns={columns} data={candidates} searchableKeys={['candidateId', 'fullName', 'city', 'industry']} filterKey="lifecycleState" />
+        </div>
+      )}
+
+      {activeTab === 'tasks' && (
+        <div className="space-y-4">
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">My Assigned HR Tasks</h1>
+          <DataTable
+            columns={[
+              { key: 'title', label: 'Task', render: (r) => <span className="font-bold text-[#16324F]">{r.title}</span> },
+              { key: 'priority', label: 'Priority', render: (r) => <Badge variant="orange">{r.priority}</Badge> },
+              { key: 'deadline', label: 'Deadline', render: (r) => r.deadline || '—' },
+              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status}</Badge> },
+              {
+                key: 'action',
+                label: 'Action',
+                align: 'right',
+                render: (r) => (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={['Approved', 'Rejected'].includes(r.status)}
+                    onClick={() => {
+                      setSelectedTask(r);
+                      setTaskNextStatus(r.status === 'Assigned' ? 'Accepted' : r.status === 'Accepted' ? 'In Progress' : 'Submitted');
+                      setTaskNotes(r.workSubmissionNotes || '');
+                    }}
+                  >
+                    Update
+                  </Button>
+                ),
+              },
+            ]}
+            data={assignedTasks}
+            searchableKeys={['title', 'priority', 'status']}
+          />
+
+          <Modal
+            isOpen={Boolean(selectedTask)}
+            onClose={() => setSelectedTask(null)}
+            title={selectedTask ? `Update Task — ${selectedTask.title}` : ''}
+            subtitle={selectedTask?.instructions || selectedTask?.description || ''}
+          >
+            <form onSubmit={handleTaskUpdate} className="space-y-4">
+              <FormSelect label="Status" value={taskNextStatus} onChange={(e) => setTaskNextStatus(e.target.value)} options={['Accepted', 'In Progress', 'Submitted']} />
+              <FormTextarea label="Work Notes" rows={3} value={taskNotes} onChange={(e) => setTaskNotes(e.target.value)} placeholder="Summarize completed verification work..." />
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setSelectedTask(null)}>Cancel</Button>
+                <Button type="submit" variant="cta" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Task Progress'}
+                </Button>
+              </div>
+            </form>
+          </Modal>
         </div>
       )}
 

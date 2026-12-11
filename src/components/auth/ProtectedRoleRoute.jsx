@@ -2,21 +2,35 @@ import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { Lock } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { normalizeRole, resolveDefaultPortalForRole } from '../../lib/roleRouting';
 import Button from '../common/Button';
 
 /**
- * Enforces Firebase Auth + server-issued Custom Claim role authorization on role-specific portals
- * (/hr/dashboard, /vendor/dashboard, /corporate/dashboard, /management/dashboard).
+ * Enforces Firebase Auth + Verified Email + Authorized Role access on role-specific portals
+ * (/super-admin/dashboard, /management/dashboard, /hr/dashboard, /team-leader/dashboard,
+ *  /employee/dashboard, /vendor/dashboard, /corporate/dashboard).
  *
  * Security Invariants:
- * - Production builds (`!import.meta.env.DEV`): strictly requires authenticated user AND matching Custom Claim role.
- * - Authenticated users with an incompatible Custom Claim role are ALWAYS blocked (even in DEV).
- * - Unauthenticated local preview is allowed ONLY in local DEV mode (`import.meta.env.DEV`) for UI review;
- *   compiled out in production builds.
+ * - Production builds (`!import.meta.env.DEV`): strictly requires authenticated, email-verified user AND authorized role.
+ * - When `requireSuperAdminClaim` is true, strictly requires verified Firebase Auth Custom Claim `role === 'super_admin'`.
+ * - Authenticated users with an incompatible role are ALWAYS blocked (even in DEV).
  */
-export default function ProtectedRoleRoute({ allowedRoles = [], portalLabel = 'Portal', children }) {
+export default function ProtectedRoleRoute({
+  allowedRoles = [],
+  requireSuperAdminClaim = false,
+  portalLabel = 'Portal',
+  children,
+}) {
   const location = useLocation();
-  const { role, loading, isAuthenticated, isFirebaseConfigured, logout } = useAuth();
+  const {
+    role,
+    claimRole,
+    emailVerified,
+    loading,
+    isAuthenticated,
+    isFirebaseConfigured,
+    logout,
+  } = useAuth();
 
   if (loading) {
     return (
@@ -35,8 +49,20 @@ export default function ProtectedRoleRoute({ allowedRoles = [], portalLabel = 'P
     return <Navigate to={`/login?redirect=${redirect}`} replace />;
   }
 
-  // Whenever authenticated, ALWAYS enforce server-issued Custom Claim role match (DEV and PROD!)
-  if (isFirebaseConfigured && isAuthenticated && !allowedRoles.includes(role)) {
+  // Enforce email verification for authenticated portal access
+  if (isFirebaseConfigured && isAuthenticated && !emailVerified) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const normalizedRole = normalizeRole(role);
+  const normalizedAllowed = allowedRoles.map((r) => normalizeRole(r));
+  const authorized = requireSuperAdminClaim
+    ? normalizeRole(claimRole) === 'super_admin'
+    : normalizedAllowed.includes(normalizedRole);
+
+  // Whenever authenticated, ALWAYS enforce authoritative role match (DEV and PROD)
+  if (isFirebaseConfigured && isAuthenticated && !authorized) {
+    const ownPortal = resolveDefaultPortalForRole(normalizedRole);
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F5F8FA] p-4">
         <div className="w-full max-w-md rounded-3xl border border-[#E5EAF0] bg-white p-8 text-center shadow-card">
@@ -47,10 +73,10 @@ export default function ProtectedRoleRoute({ allowedRoles = [], portalLabel = 'P
             {portalLabel} Access Restricted
           </h1>
           <p className="mt-2 text-sm text-[#64748B]">
-            Your authenticated account carries the <strong>{role || 'unassigned'}</strong> Custom Claim role.
-            Access to {portalLabel} requires: <strong>{allowedRoles.join(', ')}</strong>.
+            Your account does not have permission to access {portalLabel}.
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+            <Button to={ownPortal} variant="primary" size="sm">Open My Portal</Button>
             <Button to="/" variant="outline" size="sm">Return Home</Button>
             <Button variant="cta" size="sm" onClick={() => logout()}>Sign Out</Button>
           </div>

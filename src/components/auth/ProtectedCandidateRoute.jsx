@@ -12,10 +12,11 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useDemoCandidate } from '../../context/DemoCandidateContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
+import { normalizeRole, resolveDefaultPortalForRole } from '../../lib/roleRouting';
 import Button from '../common/Button';
 import Logo from '../common/Logo';
 
-const ALLOWED_CANDIDATE_PORTAL_ROLES = [null, 'candidate', 'admin', 'super_admin'];
+const ALLOWED_CANDIDATE_PORTAL_ROLES = [null, 'candidate'];
 
 /**
  * Protects Candidate routes using Firebase Authentication state, email verification
@@ -67,24 +68,10 @@ export default function ProtectedCandidateRoute({ children }) {
     return <Navigate to={`/login?redirect=${redirect}`} replace />;
   }
 
-  if (isFirebaseConfigured && isAuthenticated && !ALLOWED_CANDIDATE_PORTAL_ROLES.includes(role)) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F5F8FA] p-4">
-        <div className="w-full max-w-md rounded-3xl border border-[#E5EAF0] bg-white p-8 text-center shadow-card">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="mt-4 font-display text-xl font-extrabold text-[#16324F]">Candidate Access Restricted</h1>
-          <p className="mt-2 text-sm text-[#64748B]">
-            Your authenticated account carries the <strong>{role}</strong> Custom Claim role and cannot access candidate-only routes.
-          </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-2.5">
-            <Button to="/" variant="outline" size="sm">Return Home</Button>
-            <Button variant="cta" size="sm" onClick={() => logout()}>Sign Out</Button>
-          </div>
-        </div>
-      </div>
-    );
+  const normalizedRole = normalizeRole(role);
+  if (isFirebaseConfigured && isAuthenticated && !ALLOWED_CANDIDATE_PORTAL_ROLES.includes(normalizedRole)) {
+    // Super Admin, Staff, Vendor, and Corporate accounts must NEVER view Candidate Profile/Portal — redirect to their authorized portal
+    return <Navigate to={resolveDefaultPortalForRole(normalizedRole)} replace />;
   }
 
   const handleResend = async () => {

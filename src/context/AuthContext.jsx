@@ -20,6 +20,8 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [role, setRole] = useState(null);
+  const [claimRole, setClaimRole] = useState(null);
+  const [staffProfile, setStaffProfile] = useState(null);
   const [emailVerified, setEmailVerified] = useState(false);
   const [loading, setLoading] = useState(isFirebaseConfigured);
 
@@ -31,12 +33,22 @@ export function AuthProvider({ children }) {
       return undefined;
     }
 
-    const unsubscribe = subscribeToAuthState(({ user: authUser, role: tokenRole, emailVerified: verified }) => {
-      setUser(authUser);
-      setRole(tokenRole);
-      setEmailVerified(verified);
-      setLoading(false);
-    });
+    const unsubscribe = subscribeToAuthState(
+      ({
+        user: authUser,
+        role: effectiveRole,
+        claimRole: tokenClaimRole,
+        staffProfile: activeStaff,
+        emailVerified: verified,
+      }) => {
+        setUser(authUser);
+        setRole(effectiveRole);
+        setClaimRole(tokenClaimRole || null);
+        setStaffProfile(activeStaff || null);
+        setEmailVerified(verified);
+        setLoading(false);
+      }
+    );
 
     return () => unsubscribe();
   }, []);
@@ -45,6 +57,8 @@ export function AuthProvider({ children }) {
     const result = await registerCandidateAccount(params);
     setUser(result.user);
     setRole(result.role);
+    setClaimRole(result.role);
+    setStaffProfile(null);
     setEmailVerified(result.emailVerified);
     return result;
   };
@@ -53,6 +67,8 @@ export function AuthProvider({ children }) {
     const result = await loginWithEmail(params);
     setUser(result.user);
     setRole(result.role);
+    setClaimRole(result.claimRole || null);
+    setStaffProfile(result.staffProfile || null);
     setEmailVerified(result.emailVerified);
     return result;
   };
@@ -61,6 +77,8 @@ export function AuthProvider({ children }) {
     await logoutCurrentUser();
     setUser(null);
     setRole(null);
+    setClaimRole(null);
+    setStaffProfile(null);
     setEmailVerified(false);
   };
 
@@ -69,6 +87,8 @@ export function AuthProvider({ children }) {
     if (refreshed) {
       setUser(refreshed.user);
       setRole(refreshed.role);
+      setClaimRole(refreshed.claimRole || null);
+      setStaffProfile(refreshed.staffProfile || null);
       setEmailVerified(refreshed.emailVerified);
     }
     return refreshed;
@@ -78,6 +98,9 @@ export function AuthProvider({ children }) {
     () => ({
       user,
       role,
+      claimRole,
+      staffProfile,
+      isSuperAdmin: claimRole === 'super_admin' || role === 'super_admin',
       emailVerified,
       loading,
       isAuthenticated: Boolean(user),
@@ -91,7 +114,7 @@ export function AuthProvider({ children }) {
       resendVerification: resendVerificationEmail,
       refreshSession: handleRefreshSession,
     }),
-    [user, role, emailVerified, loading]
+    [user, role, claimRole, staffProfile, emailVerified, loading]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

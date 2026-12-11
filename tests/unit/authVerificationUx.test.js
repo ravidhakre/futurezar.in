@@ -50,8 +50,8 @@ describe('Part A & Part B — Registration UX, Email Verification & Super Admin 
     expect(login).toContain('if (!result.emailVerified)');
     expect(login).toContain('Resend Verification Email');
     expect(login).toContain('Verify Your Email Address to Continue');
-    expect(login).toContain("case 'super_admin':");
-    expect(login).toContain("return '/management/dashboard';");
+    expect(login).toContain('resolveDefaultPortalForRole');
+    expect(login).toContain('isRedirectAllowedForRole');
     expect(login).not.toContain('Firebase Authentication');
   });
 

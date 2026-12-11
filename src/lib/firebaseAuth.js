@@ -12,9 +12,10 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
+import { normalizeRole } from './roleRouting';
 
 function assertAuthReady() {
   if (!isFirebaseConfigured || !auth) {
@@ -87,16 +88,57 @@ export function mapAuthError(error) {
 
 /**
  * Reads the server-issued Custom Claim role from the user's verified ID token.
+ * Always normalizes role values (`super_admin`, etc.).
  * Frontend code NEVER sets or trusts client-editable Firestore role fields.
  */
 export async function getUserRoleClaim(user, forceRefresh = false) {
   if (!user) return null;
   try {
     const tokenResult = await user.getIdTokenResult(forceRefresh);
-    return typeof tokenResult.claims?.role === 'string' ? tokenResult.claims.role : null;
+    return normalizeRole(tokenResult.claims?.role);
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolves the authoritative user role + optional active Super-Admin-authored staff profile.
+ * - `super_admin` is ONLY ever resolved from verified Firebase Auth Custom Claims.
+ * - For Spark-provisioned active staff (`staff_profiles/{uid}` is strictly Super-Admin-write-only
+ *   in firestore.rules), reads the active staff profile when no higher Custom Claim exists.
+ */
+export async function resolveUserAuthIdentity(user, forceRefresh = true) {
+  if (!user) {
+    return { role: null, claimRole: null, staffProfile: null };
+  }
+  const claimRole = await getUserRoleClaim(user, forceRefresh);
+  if (claimRole === 'super_admin') {
+    return { role: 'super_admin', claimRole: 'super_admin', staffProfile: null };
+  }
+
+  let staffProfile = null;
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'staff_profiles', user.uid));
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data?.status === 'ACTIVE') {
+          staffProfile = { uid: snap.id, ...data };
+        }
+      }
+    } catch {
+      staffProfile = null;
+    }
+  }
+
+  const effectiveRole =
+    claimRole || (staffProfile ? normalizeRole(staffProfile.staffRole) : null);
+
+  return {
+    role: effectiveRole,
+    claimRole,
+    staffProfile,
+  };
 }
 
 /**
@@ -219,10 +261,12 @@ export async function loginWithEmail({ email, password, rememberMe = true }) {
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
   await reload(credential.user);
-  const role = await getUserRoleClaim(credential.user, true);
+  const identity = await resolveUserAuthIdentity(credential.user, true);
   return {
     user: credential.user,
-    role,
+    role: identity.role,
+    claimRole: identity.claimRole,
+    staffProfile: identity.staffProfile,
     emailVerified: Boolean(credential.user.emailVerified),
   };
 }
@@ -270,29 +314,34 @@ export async function refreshAuthSession() {
   assertAuthReady();
   if (!auth.currentUser) return null;
   await reload(auth.currentUser);
-  const role = await getUserRoleClaim(auth.currentUser, true);
+  const identity = await resolveUserAuthIdentity(auth.currentUser, true);
   return {
     user: auth.currentUser,
-    role,
+    role: identity.role,
+    claimRole: identity.claimRole,
+    staffProfile: identity.staffProfile,
     emailVerified: Boolean(auth.currentUser.emailVerified),
   };
 }
 
 export function subscribeToAuthState(callback) {
   if (!isFirebaseConfigured || !auth) {
-    callback({ user: null, role: null, emailVerified: false });
+    callback({ user: null, role: null, claimRole: null, staffProfile: null, emailVerified: false });
     return () => {};
   }
 
   return onAuthStateChanged(auth, async (user) => {
     if (!user) {
-      callback({ user: null, role: null, emailVerified: false });
+      callback({ user: null, role: null, claimRole: null, staffProfile: null, emailVerified: false });
       return;
     }
-    const role = await getUserRoleClaim(user);
+    // Always force-refresh ID token on session restore so newly assigned Custom Claims (e.g., super_admin) take effect immediately
+    const identity = await resolveUserAuthIdentity(user, true);
     callback({
       user,
-      role,
+      role: identity.role,
+      claimRole: identity.claimRole,
+      staffProfile: identity.staffProfile,
       emailVerified: Boolean(user.emailVerified),
     });
   });

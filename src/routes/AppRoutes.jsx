@@ -29,6 +29,9 @@ import VendorDashboard from '../pages/vendor/VendorDashboard';
 import CorporateDashboard from '../pages/corporate/CorporateDashboard';
 import HrDashboard from '../pages/hr/HrDashboard';
 import ManagementDashboard from '../pages/management/ManagementDashboard';
+import SuperAdminDashboard from '../pages/superadmin/SuperAdminDashboard';
+import TeamLeaderDashboard from '../pages/staff/TeamLeaderDashboard';
+import EmployeeDashboard from '../pages/staff/EmployeeDashboard';
 import ProtectedCandidateRoute from '../components/auth/ProtectedCandidateRoute';
 import ProtectedRoleRoute from '../components/auth/ProtectedRoleRoute';
 
@@ -78,6 +81,21 @@ export default function AppRoutes() {
         />
       ))}
 
+      {/* Super Admin Root Command Center */}
+      <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
+      <Route
+        path="/super-admin/dashboard"
+        element={
+          <ProtectedRoleRoute
+            requireSuperAdminClaim
+            allowedRoles={['super_admin']}
+            portalLabel="Super Admin Command Center"
+          >
+            <SuperAdminDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+
       {/* Role-Protected Portals */}
       <Route
         path="/vendor/dashboard"
@@ -98,8 +116,46 @@ export default function AppRoutes() {
       <Route
         path="/hr/dashboard"
         element={
-          <ProtectedRoleRoute allowedRoles={['hr', 'admin', 'super_admin']} portalLabel="HR Portal">
+          <ProtectedRoleRoute
+            allowedRoles={['hr', 'hr_executive', 'hr_manager', 'admin', 'super_admin']}
+            portalLabel="HR Executive Portal"
+          >
             <HrDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/team-leader/dashboard"
+        element={
+          <ProtectedRoleRoute
+            allowedRoles={['team_leader', 'admin', 'super_admin']}
+            portalLabel="Team Leader Portal"
+          >
+            <TeamLeaderDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/employee/dashboard"
+        element={
+          <ProtectedRoleRoute
+            allowedRoles={[
+              'employee',
+              'field_executive',
+              'operations_executive',
+              'quality_analyst',
+              'support_executive',
+              'finance_executive',
+              'custom_staff',
+              'hr_executive',
+              'hr_manager',
+              'team_leader',
+              'admin',
+              'super_admin',
+            ]}
+            portalLabel="Employee Portal"
+          >
+            <EmployeeDashboard />
           </ProtectedRoleRoute>
         }
       />

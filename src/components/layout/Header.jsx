@@ -5,12 +5,15 @@ import Logo from '../common/Logo';
 import Button from '../common/Button';
 import JoinModal from '../website/JoinModal';
 import { useAuth } from '../../context/AuthContext';
+import { getPortalLabelForRole, resolveDefaultPortalForRole } from '../../lib/roleRouting';
 
 const SOLUTIONS_DROPDOWN = [
   { label: 'All AI Training Solutions', desc: 'Household, industrial, retail & custom data workflows', to: '/solutions' },
   { label: 'Corporate Solutions', desc: 'Managed real-world AI workforce for enterprise labs', to: '/corporate' },
   { label: 'Become a Vendor Partner', desc: 'Scale regional teams on structured AI programs', to: '/become-a-vendor' },
-  { label: 'Interactive Portal Previews', desc: 'Explore Candidate, Vendor, Corporate & Admin demos', to: '/management/dashboard' },
+  ...(import.meta.env.DEV
+    ? [{ label: 'Interactive Portal Previews', desc: 'Explore Candidate, Vendor, Corporate & Admin demos', to: '/management/dashboard' }]
+    : []),
 ];
 
 const NAV_ITEMS = [
@@ -24,7 +27,9 @@ const NAV_ITEMS = [
 ];
 
 export default function Header() {
-  const { isAuthenticated, logout } = useAuth();
+  const { isAuthenticated, role, logout } = useAuth();
+  const portalPath = resolveDefaultPortalForRole(role);
+  const portalLabel = getPortalLabelForRole(role);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileSolutionsOpen, setMobileSolutionsOpen] = useState(false);
@@ -127,8 +132,8 @@ export default function Header() {
           <div className="hidden lg:flex items-center gap-2.5">
             {isAuthenticated ? (
               <>
-                <Button to="/candidate/dashboard" variant="soft" size="sm" className="text-sm px-4 py-2">
-                  <LayoutDashboard className="h-4 w-4" /> My Portal
+                <Button to={portalPath} variant="soft" size="sm" className="text-sm px-4 py-2">
+                  <LayoutDashboard className="h-4 w-4" /> {portalLabel}
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => logout()} className="text-sm px-3.5 py-2">
                   <LogOut className="h-4 w-4" /> Logout
@@ -217,8 +222,8 @@ export default function Header() {
               <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#E5EAF0] pt-4 sm:grid-cols-2">
                 {isAuthenticated ? (
                   <>
-                    <Button to="/candidate/dashboard" variant="primary" className="w-full">
-                      <LayoutDashboard className="h-4 w-4" /> My Portal
+                    <Button to={portalPath} variant="primary" className="w-full">
+                      <LayoutDashboard className="h-4 w-4" /> {portalLabel}
                     </Button>
                     <Button variant="outline" className="w-full" onClick={() => { setMobileOpen(false); logout(); }}>
                       <LogOut className="h-4 w-4" /> Logout
@@ -232,9 +237,11 @@ export default function Header() {
                     <Button variant="cta" className="w-full" onClick={() => { setMobileOpen(false); setJoinOpen(true); }}>
                       Join FutureZar
                     </Button>
-                    <Button to="/candidate/dashboard" variant="soft" className="w-full sm:col-span-2">
-                      <LayoutDashboard className="h-4 w-4" /> Explore Demo Portals
-                    </Button>
+                    {import.meta.env.DEV && (
+                      <Button to="/candidate/dashboard" variant="soft" className="w-full sm:col-span-2">
+                        <LayoutDashboard className="h-4 w-4" /> Explore Demo Portals
+                      </Button>
+                    )}
                   </>
                 )}
               </div>

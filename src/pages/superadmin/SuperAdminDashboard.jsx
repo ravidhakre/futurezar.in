@@ -1,0 +1,539 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  Briefcase,
+  Building2,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  CreditCard,
+  HelpCircle,
+  KeyRound,
+  LayoutDashboard,
+  RefreshCw,
+  ScrollText,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  UsersRound,
+} from 'lucide-react';
+import DashboardShell from '../../components/layout/DashboardShell';
+import { Card, KpiCard } from '../../components/common/Card';
+import Badge from '../../components/common/Badge';
+import Button from '../../components/common/Button';
+import DataTable from '../../components/common/DataTable';
+import { useAuth } from '../../context/AuthContext';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { fetchSuperAdminWorkspaceData } from '../../services/superAdminService';
+import {
+  RolePermissionPanel,
+  StaffManagementPanel,
+  TeamManagementPanel,
+} from './StaffAndRolesPanel';
+import TaskAssignmentPanel from './TaskAssignmentPanel';
+import CandidateAssignmentPanel from './CandidateAssignmentPanel';
+import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
+
+const NAV_GROUPS = [
+  {
+    title: 'COMMAND CENTER',
+    items: [
+      { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
+      { id: 'staff', label: 'Staff Management', icon: Users },
+      { id: 'roles', label: 'Role & Permission Management', icon: KeyRound },
+      { id: 'tasks', label: 'Task & Work Assignment', icon: ClipboardList },
+    ],
+  },
+  {
+    title: 'WORKFORCE & TEAMS',
+    items: [
+      { id: 'candidates', label: 'Candidate Management', icon: UserCheck },
+      { id: 'hr', label: 'HR Management', icon: Briefcase },
+      { id: 'teams', label: 'Team Management', icon: UsersRound },
+    ],
+  },
+  {
+    title: 'PARTNERS & COMPLIANCE',
+    items: [
+      { id: 'vendors', label: 'Vendor Management', icon: Building2 },
+      { id: 'corporate', label: 'Corporate Client Management', icon: ShieldCheck },
+      { id: 'kyc', label: 'KYC Management', icon: ShieldAlert },
+      { id: 'finance', label: 'Finance & Withdrawals', icon: CreditCard },
+      { id: 'support', label: 'Support Management', icon: HelpCircle },
+    ],
+  },
+  {
+    title: 'GOVERNANCE',
+    items: [
+      { id: 'settings', label: 'Platform Settings', icon: Settings },
+      { id: 'logs', label: 'Activity Logs', icon: ScrollText },
+      { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
+    ],
+  },
+];
+
+export default function SuperAdminDashboard() {
+  useDocumentTitle('Super Admin Command Center');
+  const { user } = useAuth();
+  const [activeTab, setActiveTab] = useState('overview');
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState('');
+  const [workspace, setWorkspace] = useState({
+    users: [],
+    candidates: [],
+    staff: [],
+    customRoles: [],
+    teams: [],
+    tasks: [],
+    taskHistory: [],
+    candidateAssignments: [],
+    vendors: [],
+    corporateClients: [],
+    kycSubmissions: [],
+    withdrawalRequests: [],
+    supportTickets: [],
+    activityLogs: [],
+    systemConfig: null,
+  });
+
+  const notify = useCallback((msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 5000);
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await fetchSuperAdminWorkspaceData();
+      setWorkspace(data);
+    } catch (err) {
+      notify(err?.message || 'Unable to load Super Admin workspace data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const metrics = useMemo(() => {
+    const cands = workspace.candidates;
+    const staff = workspace.staff;
+    const tasks = workspace.tasks;
+    const hrUids = new Set(
+      staff
+        .filter((s) => ['hr', 'hr_executive', 'hr_manager'].includes(s.staffRole))
+        .map((s) => s.uid || s.id)
+    );
+
+    const pendingVerification = cands.filter((c) =>
+      ['Registration Pending', 'HR Verification', 'Under Review', undefined, null].includes(c.lifecycleState)
+    ).length;
+    const activeCandidates = cands.filter((c) =>
+      ['Approved', 'Training Active', 'Training Completed', 'Work Active'].includes(c.lifecycleState)
+    ).length;
+    const assignedCandidates = cands.filter((c) => Boolean(c.assignedHrUid)).length;
+    const unassignedCandidates = cands.length - assignedCandidates;
+    const activeStaff = staff.filter((s) => s.status === 'ACTIVE').length;
+    const hrPendingTasks = tasks.filter(
+      (t) => hrUids.has(t.assigneeUid) && !['Approved', 'Rejected'].includes(t.status)
+    ).length;
+    const pendingKyc = workspace.kycSubmissions.filter((k) =>
+      ['SUBMITTED', 'UNDER_REVIEW'].includes(k.submissionStatus)
+    ).length;
+    const pendingSupport = workspace.supportTickets.filter((t) =>
+      ['OPEN', 'IN_PROGRESS'].includes(t.status)
+    ).length;
+    const approvedTasks = tasks.filter((t) => t.status === 'Approved').length;
+    const completionPct = tasks.length > 0 ? `${Math.round((approvedTasks / tasks.length) * 100)}%` : '0%';
+
+    return {
+      totalCandidates: cands.length,
+      pendingVerification,
+      activeCandidates,
+      totalStaff: staff.length,
+      activeStaff,
+      hrPendingTasks,
+      assignedCandidates,
+      unassignedCandidates,
+      pendingKyc,
+      pendingSupport,
+      totalTasks: tasks.length,
+      approvedTasks,
+      completionPct,
+    };
+  }, [workspace]);
+
+  const hrStaffSummary = useMemo(() => {
+    return workspace.staff
+      .filter((s) => ['hr', 'hr_executive', 'hr_manager'].includes(s.staffRole))
+      .map((hr) => {
+        const uid = hr.uid || hr.id;
+        const assigned = workspace.candidates.filter((c) => c.assignedHrUid === uid);
+        const screened = assigned.filter((c) => Boolean(c.screeningNotes)).length;
+        const openTasks = workspace.tasks.filter(
+          (t) => t.assigneeUid === uid && !['Approved', 'Rejected'].includes(t.status)
+        ).length;
+        return {
+          ...hr,
+          assignedCount: assigned.length,
+          screenedCount: screened,
+          openTasks,
+        };
+      });
+  }, [workspace.staff, workspace.candidates, workspace.tasks]);
+
+  return (
+    <DashboardShell
+      roleId="super_admin"
+      roleLabel="Super Admin Command Center"
+      userProfile={{
+        name: user?.displayName || 'FutureZar Super Admin',
+        subtitle: 'ROOT SUPER ADMIN (Custom Claim Verified)',
+        email: user?.email || '',
+      }}
+      navGroups={NAV_GROUPS}
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      notifications={[]}
+    >
+      {toast && (
+        <div className="mb-5 flex items-center justify-between rounded-2xl border border-[#159BD7]/30 bg-[#EAF7FF] px-4 py-3 text-sm font-semibold text-[#16324F]">
+          <span>{toast}</span>
+          <button type="button" onClick={() => setToast('')} className="text-xs font-bold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* 1. OVERVIEW DASHBOARD */}
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <div className="flex flex-col justify-between gap-4 rounded-3xl bg-[#16324F] p-6 text-white shadow-card md:flex-row md:items-center">
+            <div>
+              <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
+                Super Admin Root Authority • Live Cloud Firestore (Spark)
+              </span>
+              <h1 className="mt-2.5 font-display text-2xl font-extrabold sm:text-3xl">
+                FutureZar Platform Command Center
+              </h1>
+              <p className="mt-1 text-sm text-slate-300">
+                Real-time telemetry across candidates, staff, teams, task assignments, compliance, and platform governance.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="cta" size="sm" onClick={() => setActiveTab('staff')}>
+                Manage Staff
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => setActiveTab('tasks')}>
+                Assign Tasks
+              </Button>
+              <Button variant="outlineLight" size="sm" onClick={loadData} disabled={loading}>
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <KpiCard label="Total Candidates" value={String(metrics.totalCandidates)} subtitle={`${metrics.activeCandidates} active`} tone="sky" icon={UserCheck} />
+            <KpiCard label="Pending Verification" value={String(metrics.pendingVerification)} subtitle="Registration / HR queue" tone="orange" icon={Clock} />
+            <KpiCard label="Total Staff / Active" value={`${metrics.totalStaff} / ${metrics.activeStaff}`} subtitle="Super Admin provisioned" tone="navy" icon={Users} />
+            <KpiCard label="HR Pending Tasks" value={String(metrics.hrPendingTasks)} subtitle="Open HR task items" tone="orange" icon={Briefcase} />
+            <KpiCard label="Assigned / Unassigned Candidates" value={`${metrics.assignedCandidates} / ${metrics.unassignedCandidates}`} subtitle="HR allocation split" tone="sky" icon={Activity} />
+            <KpiCard label="Pending KYC Reviews" value={String(metrics.pendingKyc)} subtitle="Live Firestore queue" tone="navy" icon={ShieldAlert} />
+            <KpiCard label="Pending Support Tickets" value={String(metrics.pendingSupport)} subtitle="Open / In Progress" tone="orange" icon={HelpCircle} />
+            <KpiCard label="Task Completion Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks} of ${metrics.totalTasks} tasks approved`} tone="sky" icon={CheckCircle2} />
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <Card>
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Registered Candidates</h2>
+                <Button size="sm" variant="ghost" onClick={() => setActiveTab('candidates')}>Manage All</Button>
+              </div>
+              <div className="mt-4 space-y-2.5">
+                {workspace.candidates.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">No registered candidates in Firestore yet.</p>
+                ) : (
+                  workspace.candidates.slice(0, 5).map((c) => (
+                    <div key={c.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
+                      <div>
+                        <div className="font-bold text-[#16324F]">{c.fullName || c.email}</div>
+                        <div className="text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • HR: {c.assignedHrName || 'Unassigned'}</div>
+                      </div>
+                      <Badge autoStatus>{c.lifecycleState || 'Registration Pending'}</Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+
+            <Card>
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Task Activity</h2>
+                <Button size="sm" variant="ghost" onClick={() => setActiveTab('tasks')}>Open Tasks</Button>
+              </div>
+              <div className="mt-4 space-y-2.5">
+                {workspace.tasks.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">No tasks assigned yet. Create a task from Task &amp; Work Assignment.</p>
+                ) : (
+                  workspace.tasks.slice(0, 5).map((t) => (
+                    <div key={t.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
+                      <div>
+                        <div className="font-bold text-[#16324F]">{t.title}</div>
+                        <div className="text-[#64748B]">Assignee: {t.assigneeName || t.teamName || '—'} • Due: {t.deadline || 'None'}</div>
+                      </div>
+                      <Badge autoStatus>{t.status}</Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* 2. STAFF MANAGEMENT */}
+      {activeTab === 'staff' && (
+        <StaffManagementPanel
+          users={workspace.users}
+          staff={workspace.staff}
+          teams={workspace.teams}
+          tasks={workspace.tasks}
+          customRoles={workspace.customRoles}
+          onRefresh={loadData}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 3. ROLE & PERMISSION MANAGEMENT */}
+      {activeTab === 'roles' && (
+        <RolePermissionPanel
+          customRoles={workspace.customRoles}
+          onRefresh={loadData}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 4. TASK & WORK ASSIGNMENT */}
+      {activeTab === 'tasks' && (
+        <TaskAssignmentPanel
+          tasks={workspace.tasks}
+          taskHistory={workspace.taskHistory}
+          staff={workspace.staff}
+          teams={workspace.teams}
+          onRefresh={loadData}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 5. CANDIDATE MANAGEMENT */}
+      {activeTab === 'candidates' && (
+        <CandidateAssignmentPanel
+          candidates={workspace.candidates}
+          staff={workspace.staff}
+          teams={workspace.teams}
+          candidateAssignments={workspace.candidateAssignments}
+          onRefresh={loadData}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 6. HR MANAGEMENT */}
+      {activeTab === 'hr' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">HR Management</h1>
+              <p className="mt-1 text-sm text-[#64748B]">Monitor HR Executives &amp; Managers, candidate screening load, and open HR tasks.</p>
+            </div>
+            <Button variant="cta" size="sm" onClick={() => setActiveTab('candidates')}>Assign Candidates to HR</Button>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'fullName', label: 'HR Staff', render: (r) => <span className="font-bold text-[#16324F]">{r.fullName || r.email}</span> },
+              { key: 'designation', label: 'Designation', render: (r) => <Badge variant="sky">{r.designation}</Badge> },
+              { key: 'assignedCount', label: 'Assigned Candidates' },
+              { key: 'screenedCount', label: 'Screened (With Notes)' },
+              { key: 'openTasks', label: 'Open HR Tasks' },
+              { key: 'status', label: 'Status', render: (r) => <Badge variant={r.status === 'ACTIVE' ? 'success' : 'danger'}>{r.status}</Badge> },
+            ]}
+            data={hrStaffSummary}
+            searchableKeys={['fullName', 'email', 'designation']}
+          />
+        </div>
+      )}
+
+      {/* 7. TEAM MANAGEMENT */}
+      {activeTab === 'teams' && (
+        <TeamManagementPanel
+          teams={workspace.teams}
+          staff={workspace.staff}
+          onRefresh={loadData}
+          onNotify={notify}
+        />
+      )}
+
+      {/* 8. VENDOR MANAGEMENT */}
+      {activeTab === 'vendors' && (
+        <div className="space-y-4">
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Vendor Management</h1>
+          <DataTable
+            columns={[
+              { key: 'businessName', label: 'Vendor Business', render: (r) => <span className="font-bold text-[#16324F]">{r.businessName || r.id}</span> },
+              { key: 'ownerName', label: 'Owner' },
+              { key: 'email', label: 'Email' },
+              { key: 'city', label: 'Location', render: (r) => [r.city, r.state].filter(Boolean).join(', ') || '—' },
+              { key: 'teamSize', label: 'Team Size' },
+            ]}
+            data={workspace.vendors}
+            searchableKeys={['businessName', 'ownerName', 'email', 'city']}
+          />
+        </div>
+      )}
+
+      {/* 9. CORPORATE CLIENT MANAGEMENT */}
+      {activeTab === 'corporate' && (
+        <div className="space-y-4">
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Corporate Client Management</h1>
+          <DataTable
+            columns={[
+              { key: 'companyName', label: 'Company', render: (r) => <span className="font-bold text-[#16324F]">{r.companyName || r.id}</span> },
+              { key: 'contactPerson', label: 'Contact' },
+              { key: 'businessEmail', label: 'Email' },
+              { key: 'industry', label: 'Industry', render: (r) => <Badge variant="sky">{r.industry || '—'}</Badge> },
+              { key: 'location', label: 'Location' },
+            ]}
+            data={workspace.corporateClients}
+            searchableKeys={['companyName', 'contactPerson', 'businessEmail', 'industry']}
+          />
+        </div>
+      )}
+
+      {/* 10. KYC MANAGEMENT */}
+      {activeTab === 'kyc' && (
+        <div className="space-y-4">
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">KYC Management</h1>
+            <p className="mt-1 text-sm text-[#64748B]">
+              Live Firestore read view of `kyc_submissions`. Private document uploads, malware scan gating, and KYC approval mutations require Firebase Storage + Cloud Functions v2 (Blaze plan) and remain securely fail-closed on Spark.
+            </p>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'id', label: 'Submission ID' },
+              { key: 'candidateId', label: 'Candidate', render: (r) => r.candidateId || r.candidateUid },
+              { key: 'submissionStatus', label: 'Status', render: (r) => <Badge autoStatus>{r.submissionStatus || 'SUBMITTED'}</Badge> },
+              { key: 'reviewReason', label: 'Review Reason', render: (r) => r.reviewReason || '—' },
+            ]}
+            data={workspace.kycSubmissions}
+            searchableKeys={['id', 'candidateId', 'submissionStatus']}
+          />
+        </div>
+      )}
+
+      {/* 11. FINANCE & WITHDRAWALS */}
+      {activeTab === 'finance' && (
+        <div className="space-y-4">
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Finance &amp; Withdrawals</h1>
+            <p className="mt-1 text-sm text-[#64748B]">
+              Live Firestore read view of `withdrawal_requests`. Server-side wallet credits, KMS bank vault decryption, and payout approvals remain securely locked to Cloud Functions v2 (Blaze plan).
+            </p>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'id', label: 'Withdrawal ID' },
+              { key: 'candidateId', label: 'Candidate', render: (r) => r.candidateId || r.candidateUid },
+              { key: 'amountInr', label: 'Amount (₹)', render: (r) => `₹${Number(r.amountInr || 0).toLocaleString('en-IN')}` },
+              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status || 'REQUESTED'}</Badge> },
+            ]}
+            data={workspace.withdrawalRequests}
+            searchableKeys={['id', 'candidateId', 'status']}
+          />
+        </div>
+      )}
+
+      {/* 12. SUPPORT MANAGEMENT */}
+      {activeTab === 'support' && (
+        <div className="space-y-4">
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Support Management</h1>
+            <p className="mt-1 text-sm text-[#64748B]">
+              Live Firestore read view of `support_tickets`. Server-audited ticket replies require Cloud Functions v2 (Blaze plan).
+            </p>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'id', label: 'Ticket ID' },
+              { key: 'requesterEmail', label: 'Requester', render: (r) => r.requesterEmail || r.requesterUid },
+              { key: 'subject', label: 'Subject' },
+              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status || 'OPEN'}</Badge> },
+            ]}
+            data={workspace.supportTickets}
+            searchableKeys={['id', 'requesterEmail', 'subject', 'status']}
+          />
+        </div>
+      )}
+
+      {/* 13. PLATFORM SETTINGS */}
+      {activeTab === 'settings' && <AdminSystemConfigPanel onNotify={notify} />}
+
+      {/* 14. ACTIVITY LOGS */}
+      {activeTab === 'logs' && (
+        <Card>
+          <h1 className="font-display text-xl font-bold text-[#16324F]">Platform &amp; Governance Activity Logs</h1>
+          <p className="mt-1 text-xs text-[#64748B]">Immutable append-only activity trail from `platform_activity_logs` and `audit_logs`.</p>
+          <div className="mt-5 space-y-2.5">
+            {workspace.activityLogs.length === 0 ? (
+              <p className="text-sm text-[#64748B]">No activity log entries recorded yet.</p>
+            ) : (
+              workspace.activityLogs.map((log) => (
+                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3.5 text-xs sm:flex-row sm:items-center">
+                  <div>
+                    <div className="font-bold text-[#16324F]">{log.action}</div>
+                    <div className="text-[#64748B]">{log.summary || `${log.targetCollection}/${log.targetId}`} • Actor: {log.actorEmail || log.actorUid}</div>
+                  </div>
+                  <span className="shrink-0 text-[#64748B]">{log.createdAtIso ? new Date(log.createdAtIso).toLocaleString() : 'Recorded'}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      )}
+
+      {/* 15. REPORTS & ANALYTICS */}
+      {activeTab === 'reports' && (
+        <div className="space-y-6">
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Reports &amp; Analytics</h1>
+            <p className="mt-1 text-sm text-[#64748B]">Live operational metrics computed strictly from Cloud Firestore records.</p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <KpiCard label="Candidate Assignment Coverage" value={metrics.totalCandidates ? `${Math.round((metrics.assignedCandidates / metrics.totalCandidates) * 100)}%` : '0%'} subtitle={`${metrics.assignedCandidates}/${metrics.totalCandidates} assigned`} tone="sky" icon={UserCheck} />
+            <KpiCard label="Active Staff Utilization" value={metrics.totalStaff ? `${Math.round((metrics.activeStaff / metrics.totalStaff) * 100)}%` : '0%'} subtitle={`${metrics.activeStaff}/${metrics.totalStaff} active`} tone="navy" icon={Users} />
+            <KpiCard label="Task Approval Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks}/${metrics.totalTasks} approved`} tone="orange" icon={CheckCircle2} />
+            <KpiCard label="Operational Teams" value={String(workspace.teams.length)} subtitle="Configured teams" tone="sky" icon={UsersRound} />
+          </div>
+          <Card>
+            <h2 className="font-display text-lg font-bold text-[#16324F]">Task Status Breakdown</h2>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {['Assigned', 'Accepted', 'In Progress', 'Submitted', 'Under Review', 'Approved', 'Rejected', 'Reassigned'].map((st) => (
+                <div key={st} className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
+                  <div className="text-xs font-semibold text-[#64748B]">{st}</div>
+                  <div className="mt-1 font-display text-2xl font-extrabold text-[#16324F]">
+                    {workspace.tasks.filter((t) => t.status === st).length}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </div>
+      )}
+    </DashboardShell>
+  );
+}

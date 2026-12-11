@@ -73,6 +73,39 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Spark-Compatible Super-Admin-Authored Staff Profile Helpers
+    // Security Invariant: `staff_profiles/{uid}` is strictly Super-Admin-write-only
+    // (`request.auth.token.role == 'super_admin'`). Staff can NEVER modify their own role.
+    // -------------------------------------------------------------------------
+    function staffProfileExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/staff_profiles/$(request.auth.uid));
+    }
+
+    function staffProfileData() {
+      return get(/databases/$(database)/documents/staff_profiles/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaff() {
+      return staffProfileExists() && staffProfileData().get('status', 'INACTIVE') == 'ACTIVE';
+    }
+
+    function activeStaffRole() {
+      return isActiveStaff() ? staffProfileData().get('staffRole', null) : null;
+    }
+
+    function isActiveHrExecutive() {
+      return isActiveStaff() && activeStaffRole() in ['hr', 'hr_executive'];
+    }
+
+    function isActiveHrManager() {
+      return isActiveStaff() && activeStaffRole() == 'hr_manager';
+    }
+
+    function isActiveTeamLeader() {
+      return hasRole('team_leader') || (isActiveStaff() && activeStaffRole() == 'team_leader');
+    }
+
+    // -------------------------------------------------------------------------
     // Protected & Immutable Field Guards
     // -------------------------------------------------------------------------
     function protectedKeys() {
@@ -112,7 +145,14 @@ service cloud.firestore {
         'payoutEligible',
         'bankDetails',
         'approvedBy',
-        'approvedAt'
+        'approvedAt',
+        'assignedHrUid',
+        'assignedHrName',
+        'assignedTeamLeaderUid',
+        'assignedTeamLeaderName',
+        'assignedTeamId',
+        'assignedAt',
+        'assignedBy'
       ];
     }
 
@@ -183,7 +223,11 @@ service cloud.firestore {
     // 2. candidates/{candidateId} — Standard Candidate Profile (Doc ID == UID)
     // -------------------------------------------------------------------------
     match /candidates/{candidateId} {
-      allow read: if isOwner(candidateId) || isInternalStaff();
+      allow read: if isOwner(candidateId)
+        || isInternalStaff()
+        || isActiveHrManager()
+        || (resource != null && isActiveHrExecutive() && resource.data.get('assignedHrUid', null) == uid())
+        || (resource != null && isActiveTeamLeader() && resource.data.get('assignedTeamLeaderUid', null) == uid());
 
       allow create: if isOwner(candidateId)
         && (isCandidate() || tokenRole() == null)
@@ -227,8 +271,8 @@ service cloud.firestore {
             'updatedAt'
           ])
         ) || (
-          // HR can update screening/onboarding notes only (cannot approve payouts or alter role/KYC)
-          isHr()
+          // HR (Custom Claim or active assigned HR Executive / HR Manager) can update screening notes only
+          (isHr() || isActiveHrManager() || (isActiveHrExecutive() && resource.data.get('assignedHrUid', null) == uid()))
           && protectedKeysUnchanged()
           && changedKeysOnly(['screeningNotes', 'onboardingStage', 'updatedAt'])
         ) || (
@@ -237,8 +281,47 @@ service cloud.firestore {
           && protectedKeysUnchanged()
           && changedKeysOnly(['opsNotes', 'allocationStatus', 'updatedAt'])
         ) || (
-          // Admin / Super Admin can update review notes/metadata, never client-side role/lifecycle/candidateId/financial/KYC ledger fields
-          isAdminOrAbove()
+          // Admin can update review notes/metadata (never assignment, role, lifecycle, KYC, bank, or financial fields)
+          isAdmin()
+          && changedKeysExclude([
+            'role',
+            'roles',
+            'customClaims',
+            'permissions',
+            'isSuperAdmin',
+            'candidateId',
+            'lifecycleState',
+            'kycStatus',
+            'kycSubmittedAt',
+            'kycReviewedAt',
+            'kycReviewVersion',
+            'kycResubmissionRequired',
+            'kycApprovedAt',
+            'bankStatus',
+            'bankSubmittedAt',
+            'bankReviewedAt',
+            'bankReviewVersion',
+            'bankResubmissionRequired',
+            'latestAcceptedAgreementVersionId',
+            'approvedWorkHours',
+            'pendingWorkHours',
+            'paymentRate',
+            'walletBalance',
+            'totalEarnings',
+            'pendingPayout',
+            'payoutEligible',
+            'bankDetails',
+            'assignedHrUid',
+            'assignedHrName',
+            'assignedTeamLeaderUid',
+            'assignedTeamLeaderName',
+            'assignedTeamId',
+            'assignedAt',
+            'assignedBy'
+          ])
+        ) || (
+          // Super Admin can also assign/reassign candidates to HR Executives & Team Leaders (never client-side role/financial ledger fields)
+          isSuperAdmin()
           && changedKeysExclude([
             'role',
             'roles',
@@ -634,6 +717,96 @@ service cloud.firestore {
       allow read: if (isSignedIn() && resource.data.requesterUid == uid())
         || hasAnyRole(['hr', 'admin', 'super_admin']);
       allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. Super Admin Staff, Roles, Teams, Tasks, Candidate Assignments & Activity Logs
+    //     Root Authority: Firebase Auth Custom Claim `super_admin` ONLY.
+    //     Zero client self-role elevation; strict assignment & team scoping.
+    // -------------------------------------------------------------------------
+    match /staff_profiles/{staffUid} {
+      allow read: if isOwner(staffUid)
+        || isSuperAdmin()
+        || isAdmin()
+        || isManagement()
+        || isActiveHrManager()
+        || (isActiveTeamLeader() && resource.data.get('teamLeaderUid', null) == uid());
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /custom_roles/{roleId} {
+      allow read: if isSuperAdmin() || isAdminOrAbove() || isActiveStaff();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /teams/{teamId} {
+      allow read: if isSuperAdmin()
+        || isAdminOrAbove()
+        || isManagement()
+        || (isActiveTeamLeader() && resource.data.get('teamLeaderUid', null) == uid())
+        || (isActiveStaff() && uid() in resource.data.get('memberUids', []));
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /tasks/{taskId} {
+      allow read: if isSuperAdmin()
+        || isAdminOrAbove()
+        || isManagement()
+        || (isSignedIn() && resource.data.get('assigneeUid', null) == uid())
+        || (isActiveTeamLeader() && resource.data.get('teamLeaderUid', null) == uid())
+        || (isActiveStaff() && resource.data.get('teamId', null) != null && staffProfileData().get('teamId', null) == resource.data.get('teamId', null));
+
+      allow create, delete: if isSuperAdmin();
+
+      allow update: if isSuperAdmin() || (
+        resource != null
+        && isSignedIn()
+        && (
+          resource.data.get('assigneeUid', null) == uid()
+          || (isActiveTeamLeader() && resource.data.get('teamLeaderUid', null) == uid())
+        )
+        && changedKeysOnly([
+          'status',
+          'workSubmissionNotes',
+          'workSubmissionLink',
+          'acceptedAt',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && request.resource.data.status in ['Accepted', 'In Progress', 'Submitted']
+      );
+    }
+
+    match /task_history/{historyId} {
+      allow read: if isSuperAdmin()
+        || isAdminOrAbove()
+        || (isSignedIn() && (
+          resource.data.get('actorUid', null) == uid()
+          || resource.data.get('assigneeUid', null) == uid()
+          || resource.data.get('teamLeaderUid', null) == uid()
+        ));
+      allow create: if (isSuperAdmin() || isInternalStaff() || isActiveStaff())
+        && request.resource.data.actorUid == uid();
+      allow update, delete: if false;
+    }
+
+    match /candidate_assignments/{assignmentId} {
+      allow read: if isSuperAdmin()
+        || isAdminOrAbove()
+        || isManagement()
+        || (isSignedIn() && (
+          resource.data.get('assignedHrUid', null) == uid()
+          || resource.data.get('assignedTeamLeaderUid', null) == uid()
+        ));
+      allow create: if isSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    match /platform_activity_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if (isSuperAdmin() || isInternalStaff() || isActiveStaff())
+        && request.resource.data.actorUid == uid();
+      allow update, delete: if false;
     }
 
     // -------------------------------------------------------------------------
