@@ -33,9 +33,9 @@ export default function VerifyEmailPage() {
   const userRef = useRef(user);
   userRef.current = user;
 
-  // Effect 1: Handle Firebase verification links (?mode=verifyEmail&oobCode=...) cleanly without auth-loading cancellation
+  // Effect 1: Handle Firebase verification links (?mode=verifyEmail|verifyAndChangeEmail&oobCode=...) cleanly without auth-loading cancellation
   useEffect(() => {
-    if (!oobCode || (mode && mode !== 'verifyEmail')) return undefined;
+    if (!oobCode || (mode && mode !== 'verifyEmail' && mode !== 'verifyAndChangeEmail')) return undefined;
     let cancelled = false;
 
     setStatus('verifying');
@@ -69,7 +69,7 @@ export default function VerifyEmailPage() {
 
   // Effect 2: Direct visit or refresh without oobCode — never trust client-only flags; query Auth session
   useEffect(() => {
-    if (oobCode && (!mode || mode === 'verifyEmail')) return undefined;
+    if (oobCode && (!mode || mode === 'verifyEmail' || mode === 'verifyAndChangeEmail')) return undefined;
     if (loading) return undefined;
     let active = true;
 

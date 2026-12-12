@@ -53,16 +53,16 @@ export default function ForgotPasswordPage() {
               {sentMode === 'firebase' ? <CheckCircle2 className="h-6 w-6" /> : <AlertCircle className="h-6 w-6" />}
             </div>
             <h1 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-              {sentMode === 'firebase' ? 'Password Reset Email Sent' : 'Firebase Config Pending'}
+              {sentMode === 'firebase' ? 'Password Reset Email Sent' : 'Service Temporarily Unavailable'}
             </h1>
             <p className="mt-2 text-sm text-[#64748B]">
               {sentMode === 'firebase' ? (
                 <>
-                  If an account exists for <strong>{email}</strong>, Firebase Authentication has dispatched password recovery instructions.
+                  If an account exists for <strong>{email}</strong>, we have sent password reset instructions to your inbox. Please check your inbox and spam folder.
                 </>
               ) : (
                 <>
-                  Validation succeeded for <strong>{email}</strong>, but no reset email was dispatched because Firebase Web App credentials are not configured in `.env.local` yet.
+                  Password reset is temporarily unavailable. Please try again shortly.
                 </>
               )}
             </p>
@@ -77,7 +77,7 @@ export default function ForgotPasswordPage() {
             </div>
             <h1 className="mt-4 font-display text-2xl font-extrabold text-[#16324F]">Reset Your Password</h1>
             <p className="mt-1.5 text-sm text-[#64748B]">
-              Enter your registered email address to receive a Firebase password reset link.
+              Enter your registered email address to receive a secure password reset link.
             </p>
 
             {authError && (

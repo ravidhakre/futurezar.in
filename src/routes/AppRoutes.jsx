@@ -22,6 +22,7 @@ import NotFoundPage from '../pages/website/NotFoundPage';
 import LoginPage from '../pages/auth/LoginPage';
 import RegisterPage from '../pages/auth/RegisterPage';
 import ForgotPasswordPage from '../pages/auth/ForgotPasswordPage';
+import ResetPasswordPage from '../pages/auth/ResetPasswordPage';
 import VerifyEmailPage from '../pages/auth/VerifyEmailPage';
 
 import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/CandidatePortal';
@@ -64,6 +65,7 @@ export default function AppRoutes() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
       </Route>
 
@@ -90,6 +92,18 @@ export default function AppRoutes() {
             requireSuperAdminClaim
             allowedRoles={['super_admin']}
             portalLabel="Super Admin Command Center"
+          >
+            <SuperAdminDashboard />
+          </ProtectedRoleRoute>
+        }
+      />
+      <Route
+        path="/super-admin/account/*"
+        element={
+          <ProtectedRoleRoute
+            requireSuperAdminClaim
+            allowedRoles={['super_admin']}
+            portalLabel="Super Admin Account & Security"
           >
             <SuperAdminDashboard />
           </ProtectedRoleRoute>

@@ -1,16 +1,22 @@
 import {
+  EmailAuthProvider,
   applyActionCode,
   browserLocalPersistence,
   browserSessionPersistence,
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signOut,
+  updatePassword,
   updateProfile,
+  verifyBeforeUpdateEmail,
+  verifyPasswordResetCode,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
@@ -31,6 +37,14 @@ function buildVerifyEmailActionSettings() {
   if (typeof window === 'undefined' || !window.location?.origin) return undefined;
   return {
     url: `${window.location.origin}/verify-email`,
+    handleCodeInApp: true,
+  };
+}
+
+function buildResetPasswordActionSettings() {
+  if (typeof window === 'undefined' || !window.location?.origin) return undefined;
+  return {
+    url: `${window.location.origin}/reset-password`,
     handleCodeInApp: true,
   };
 }
@@ -73,6 +87,10 @@ export function mapAuthError(error) {
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return 'Invalid email or password. Please verify your credentials and try again.';
+    case 'auth/requires-recent-login':
+      return 'For your security, please re-enter your current password to confirm this sensitive action.';
+    case 'auth/operation-not-allowed':
+      return 'This email or account operation is currently disabled in project authentication settings.';
     case 'auth/too-many-requests':
       return 'Too many requests in a short period. Please wait a few minutes before trying again.';
     case 'auth/expired-action-code':
@@ -278,7 +296,136 @@ export async function logoutCurrentUser() {
 
 export async function sendPasswordReset(email) {
   assertAuthReady();
-  await sendPasswordResetEmail(auth, email.trim());
+  const cleanEmail = String(email || '').trim();
+  const settings = buildResetPasswordActionSettings();
+  if (settings) {
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail, settings);
+      return;
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (
+        code === 'auth/unauthorized-continue-uri' ||
+        code === 'auth/invalid-continue-uri' ||
+        code === 'auth/missing-continue-uri'
+      ) {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        return;
+      }
+      throw err;
+    }
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+}
+
+export async function verifyPasswordResetActionCode(oobCode) {
+  assertAuthReady();
+  const code = String(oobCode || '').trim();
+  if (!code) {
+    const err = new Error('Password reset code is missing.');
+    err.code = 'auth/invalid-action-code';
+    throw err;
+  }
+  const email = await verifyPasswordResetCode(auth, code);
+  return { email };
+}
+
+export async function confirmPasswordResetWithCode({ oobCode, newPassword }) {
+  assertAuthReady();
+  const code = String(oobCode || '').trim();
+  if (!code) {
+    const err = new Error('Password reset code is missing.');
+    err.code = 'auth/invalid-action-code';
+    throw err;
+  }
+  await confirmPasswordReset(auth, code, newPassword);
+  return { ok: true };
+}
+
+export async function reauthenticateCurrentUser(currentPassword) {
+  assertAuthReady();
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.email) {
+    throw new Error('No active authenticated email session found.');
+  }
+  const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
+  await reauthenticateWithCredential(currentUser, credential);
+  return true;
+}
+
+export function evaluatePasswordStrength(password = '') {
+  const value = String(password || '');
+  const checks = {
+    minLength: value.length >= 8,
+    uppercase: /[A-Z]/.test(value),
+    lowercase: /[a-z]/.test(value),
+    number: /\d/.test(value),
+    special: /[^A-Za-z0-9]/.test(value),
+  };
+  const score = Object.values(checks).filter(Boolean).length;
+  const label = score <= 2 ? 'Weak' : score === 3 ? 'Fair' : score === 4 ? 'Good' : 'Strong';
+  return {
+    checks,
+    score,
+    label,
+    isStrongEnough: checks.minLength && checks.uppercase && checks.lowercase && checks.number,
+  };
+}
+
+export async function changeCurrentUserPassword({ currentPassword, newPassword }) {
+  assertAuthReady();
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.email) {
+    throw new Error('Please sign in again before changing your password.');
+  }
+  if (currentPassword === newPassword) {
+    throw new Error('New password must be different from your current password.');
+  }
+  const strength = evaluatePasswordStrength(newPassword);
+  if (!strength.isStrongEnough) {
+    throw new Error(
+      'New password must be at least 8 characters and include uppercase, lowercase, and a number.'
+    );
+  }
+  await reauthenticateCurrentUser(currentPassword);
+  await updatePassword(currentUser, newPassword);
+  return { ok: true };
+}
+
+export async function requestVerifiedEmailChange({ currentPassword, newEmail }) {
+  assertAuthReady();
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.email) {
+    throw new Error('Please sign in again before requesting an email change.');
+  }
+  const cleanNewEmail = String(newEmail || '').trim().toLowerCase();
+  if (!cleanNewEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNewEmail)) {
+    throw new Error('Please enter a valid new email address.');
+  }
+  if (cleanNewEmail === currentUser.email.toLowerCase()) {
+    throw new Error('New email address must be different from your current email address.');
+  }
+  await reauthenticateCurrentUser(currentPassword);
+  const settings = buildVerifyEmailActionSettings();
+  if (settings) {
+    try {
+      await verifyBeforeUpdateEmail(currentUser, cleanNewEmail, settings);
+      return { ok: true, pendingEmail: cleanNewEmail };
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (
+        code === 'auth/unauthorized-continue-uri' ||
+        code === 'auth/invalid-continue-uri' ||
+        code === 'auth/missing-continue-uri'
+      ) {
+        await verifyBeforeUpdateEmail(currentUser, cleanNewEmail);
+        return { ok: true, pendingEmail: cleanNewEmail };
+      }
+      throw err;
+    }
+  }
+  await verifyBeforeUpdateEmail(currentUser, cleanNewEmail);
+  return { ok: true, pendingEmail: cleanNewEmail };
 }
 
 export async function resendVerificationEmail() {

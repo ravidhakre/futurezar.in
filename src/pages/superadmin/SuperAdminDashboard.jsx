@@ -11,12 +11,15 @@ import {
   HelpCircle,
   KeyRound,
   LayoutDashboard,
+  Lock,
   RefreshCw,
   ScrollText,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  User,
   UserCheck,
+  UserCog,
   Users,
   UsersRound,
 } from 'lucide-react';
@@ -35,6 +38,7 @@ import {
 } from './StaffAndRolesPanel';
 import TaskAssignmentPanel from './TaskAssignmentPanel';
 import CandidateAssignmentPanel from './CandidateAssignmentPanel';
+import SuperAdminAccountPanel from './SuperAdminAccountPanel';
 import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
 
 const NAV_GROUPS = [
@@ -73,12 +77,30 @@ const NAV_GROUPS = [
       { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
     ],
   },
+  {
+    title: 'ACCOUNT SETTINGS',
+    items: [
+      { id: 'account-overview', label: 'My Account', icon: User },
+      { id: 'account-profile', label: 'Personal Information', icon: UserCog },
+      { id: 'account-security', label: 'Password & Security', icon: Lock },
+      { id: 'account-activity', label: 'Login Activity', icon: Clock },
+      { id: 'account-management', label: 'Account Management', icon: ShieldAlert },
+    ],
+  },
+];
+
+const SUPER_ADMIN_PROFILE_MENU = [
+  { label: 'View Profile', icon: User, tabId: 'account-overview' },
+  { label: 'Edit Profile', icon: UserCog, tabId: 'account-profile' },
+  { label: 'Change Password', icon: KeyRound, tabId: 'account-security' },
+  { label: 'Security Settings', icon: Lock, tabId: 'account-activity' },
 ];
 
 export default function SuperAdminDashboard() {
   useDocumentTitle('Super Admin Command Center');
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
+  const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
   const [workspace, setWorkspace] = useState({
@@ -192,13 +214,14 @@ export default function SuperAdminDashboard() {
       roleId="super_admin"
       roleLabel="Super Admin Command Center"
       userProfile={{
-        name: user?.displayName || 'FutureZar Super Admin',
-        subtitle: 'ROOT SUPER ADMIN (Custom Claim Verified)',
+        name: headerNameOverride || user?.displayName || 'FutureZar Super Admin',
+        subtitle: 'ROOT SUPER ADMIN',
         email: user?.email || '',
       }}
       navGroups={NAV_GROUPS}
       activeTab={activeTab}
       onSelectTab={setActiveTab}
+      profileMenuItems={SUPER_ADMIN_PROFILE_MENU}
       notifications={[]}
     >
       {toast && (
@@ -533,6 +556,17 @@ export default function SuperAdminDashboard() {
             </div>
           </Card>
         </div>
+      )}
+      {/* 16. MY ACCOUNT & SECURITY MANAGEMENT */}
+      {activeTab.startsWith('account-') && (
+        <SuperAdminAccountPanel
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          onProfileUpdated={(updated) => {
+            if (updated?.displayName) setHeaderNameOverride(updated.displayName);
+          }}
+          onNotify={notify}
+        />
       )}
     </DashboardShell>
   );

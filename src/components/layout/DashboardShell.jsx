@@ -33,6 +33,7 @@ export default function DashboardShell({
   activeTab,
   onSelectTab,
   notifications = [],
+  profileMenuItems = null,
   children,
 }) {
   const navigate = useNavigate();
@@ -367,22 +368,45 @@ export default function DashboardShell({
                     <div className="text-xs text-[#64748B] truncate">{effectiveProfile?.email}</div>
                   </div>
                   <div className="mt-1 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        onSelectTab('settings');
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
-                    >
-                      <Settings className="h-4 w-4 text-[#64748B]" /> Portal Settings
-                    </button>
-                    <Link
-                      to="/"
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
-                    >
-                      <User className="h-4 w-4 text-[#64748B]" /> Visit Public Website
-                    </Link>
+                    {Array.isArray(profileMenuItems) && profileMenuItems.length > 0 ? (
+                      profileMenuItems.map((menuItem) => {
+                        const MenuIcon = menuItem.icon || User;
+                        return (
+                          <button
+                            key={menuItem.label}
+                            type="button"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              if (menuItem.tabId) handleSelectNav(menuItem.tabId);
+                              if (menuItem.onClick) menuItem.onClick();
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                          >
+                            <MenuIcon className="h-4 w-4 text-[#64748B]" /> {menuItem.label}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            onSelectTab('settings');
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                        >
+                          <Settings className="h-4 w-4 text-[#64748B]" /> Portal Settings
+                        </button>
+                        <Link
+                          to="/"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                        >
+                          <User className="h-4 w-4 text-[#64748B]" /> Visit Public Website
+                        </Link>
+                      </>
+                    )}
+                    <div className="my-1 border-t border-[#E5EAF0]" />
                     <button
                       type="button"
                       onClick={handleSignOut}
