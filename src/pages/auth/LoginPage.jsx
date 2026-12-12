@@ -196,10 +196,10 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl">
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+    <div className={import.meta.env.DEV ? 'mx-auto max-w-5xl' : 'mx-auto max-w-lg'}>
+      <div className={import.meta.env.DEV ? 'grid grid-cols-1 gap-8 lg:grid-cols-12' : ''}>
         {/* Login Card */}
-        <div className="lg:col-span-6">
+        <div className={import.meta.env.DEV ? 'lg:col-span-6' : ''}>
           <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
             <span className="inline-flex rounded-full bg-[#EAF7FF] px-3 py-1 text-xs font-semibold text-[#159BD7]">
               {isUsingEmulators ? 'Local Dev Sign In' : 'FutureZar Portal Sign In'}
@@ -379,23 +379,22 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {/* Role Portal Access Panel */}
+        {/* Role Portal Preview Panel — Local DEV Only (removed in production) */}
+        {import.meta.env.DEV && (
         <div className="lg:col-span-6">
           <div className="rounded-3xl border border-[#E5EAF0] bg-[#16324F] p-6 sm:p-8 text-white shadow-card">
             <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-              {import.meta.env.DEV ? 'Local Dev Quick Access' : 'Role-Protected Portals'}
+              Local Dev Quick Access
             </span>
             <h2 className="mt-3 font-display text-2xl font-bold">
-              {import.meta.env.DEV ? 'Role Dashboard Previews' : 'FutureZar Workforce Portals'}
+              Role Dashboard Previews
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              {import.meta.env.DEV
-                ? 'Local development shortcuts. All portals enforce verified account sign-in and role-based access control.'
-                : 'Sign in with your verified FutureZar account to access your assigned portal. Every workspace is protected by verified role-based access controls.'}
+              Local development shortcuts. All portals enforce verified account sign-in and role-based access control.
             </p>
 
             <div className="mt-6 space-y-3">
-              {import.meta.env.DEV && isDevDemoAllowed && (
+              {isDevDemoAllowed && (
                 <button
                   type="button"
                   onClick={() => {
@@ -420,23 +419,23 @@ export default function LoginPage() {
                   <ArrowRight className="h-4 w-4 shrink-0 text-[#FF8A35] transition-transform group-hover:translate-x-0.5" />
                 </button>
               )}
-              {DEMO_ROLES.map((role) => {
-                const Icon = role.icon;
+              {DEMO_ROLES.map((r) => {
+                const Icon = r.icon;
                 return (
                   <Link
-                    key={role.to}
-                    to={role.to}
+                    key={r.to}
+                    to={r.to}
                     className="group flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-white/5 p-4 transition-all hover:border-[#159BD7] hover:bg-white/10"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${role.tone}`}>
+                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${r.tone}`}>
                         <Icon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
                         <div className="font-display text-sm font-bold text-white group-hover:text-[#EAF7FF]">
-                          {role.label}
+                          {r.label}
                         </div>
-                        <div className="text-xs text-slate-300 truncate">{role.desc}</div>
+                        <div className="text-xs text-slate-300 truncate">{r.desc}</div>
                       </div>
                     </div>
                     <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#FF8A35]" />
@@ -446,6 +445,7 @@ export default function LoginPage() {
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

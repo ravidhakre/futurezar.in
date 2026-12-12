@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Building2, CheckCircle2, Lock, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, CheckCircle2, UserCheck, Users } from 'lucide-react';
 import Button from '../../components/common/Button';
 import { FormInput, FormSelect } from '../../components/common/FormControls';
 import CandidateRegistrationForm from '../../components/forms/CandidateRegistrationForm';
@@ -14,6 +14,8 @@ import {
 } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
+const PUBLIC_ROLES = ['candidate', 'vendor', 'corporate'];
+
 const ROLE_CARDS = [
   {
     id: 'candidate',
@@ -21,7 +23,6 @@ const ROLE_CARDS = [
     subtitle: 'Individual AI training contributors',
     icon: UserCheck,
     badge: 'Open Registration',
-    dashboardTo: '/candidate/dashboard',
   },
   {
     id: 'vendor',
@@ -29,7 +30,6 @@ const ROLE_CARDS = [
     subtitle: 'Workforce agencies & staffing partners',
     icon: Users,
     badge: 'Partner Onboarding',
-    dashboardTo: '/vendor/dashboard',
   },
   {
     id: 'corporate',
@@ -37,24 +37,14 @@ const ROLE_CARDS = [
     subtitle: 'AI labs & enterprise organizations',
     icon: Building2,
     badge: 'Enterprise Account',
-    dashboardTo: '/corporate/dashboard',
-  },
-  {
-    id: 'management',
-    title: 'Management',
-    subtitle: 'Internal operations & admin accounts',
-    icon: ShieldCheck,
-    badge: 'Internal Only',
-    dashboardTo: '/management/dashboard',
   },
 ];
 
 export default function RegisterPage() {
   useDocumentTitle('Register — Join FutureZar');
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialRole = ['candidate', 'vendor', 'corporate', 'management'].includes(searchParams.get('role'))
-    ? searchParams.get('role')
-    : 'candidate';
+  const paramRole = searchParams.get('role');
+  const initialRole = PUBLIC_ROLES.includes(paramRole) ? paramRole : null;
 
   const [role, setRole] = useState(initialRole);
   const [errors, setErrors] = useState({});
@@ -88,9 +78,13 @@ export default function RegisterPage() {
   });
 
   useEffect(() => {
-    const paramRole = searchParams.get('role');
-    if (paramRole && ['candidate', 'vendor', 'corporate', 'management'].includes(paramRole)) {
-      setRole(paramRole);
+    const nextParam = searchParams.get('role');
+    if (nextParam && PUBLIC_ROLES.includes(nextParam)) {
+      setRole(nextParam);
+      setErrors({});
+      setSubmittedRole(null);
+    } else if (!nextParam) {
+      setRole(null);
       setErrors({});
       setSubmittedRole(null);
     }
@@ -99,6 +93,13 @@ export default function RegisterPage() {
   const handleSelectRole = (nextRole) => {
     setRole(nextRole);
     setSearchParams({ role: nextRole });
+    setErrors({});
+    setSubmittedRole(null);
+  };
+
+  const handleResetRole = () => {
+    setRole(null);
+    setSearchParams({});
     setErrors({});
     setSubmittedRole(null);
   };
@@ -141,115 +142,101 @@ export default function RegisterPage() {
 
   return (
     <div className="mx-auto max-w-[1100px]">
-      <div className="text-center">
-        <span className="inline-flex rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-[#159BD7]">
-          FutureZar Account Onboarding
-        </span>
-        <h1 className="mt-3 font-display text-3xl font-extrabold text-[#16324F] sm:text-4xl">
-          Select Your Role to Register
-        </h1>
-        <p className="mx-auto mt-2 max-w-2xl text-sm text-[#64748B]">
-          Choose the account category that matches how you plan to participate in FutureZar. All accounts require email verification and administrative review prior to paid project allocation.
-        </p>
-      </div>
+      {/* Role Selector — Shown ONLY when no role has been selected yet */}
+      {!role ? (
+        <>
+          <div className="text-center">
+            <span className="inline-flex rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-[#159BD7]">
+              FutureZar Account Onboarding
+            </span>
+            <h1 className="mt-3 font-display text-3xl font-extrabold text-[#16324F] sm:text-4xl">
+              Select Your Role to Register
+            </h1>
+            <p className="mx-auto mt-2 max-w-2xl text-sm text-[#64748B]">
+              Choose the account category that matches how you plan to participate in FutureZar. Staff &amp; Admin accounts sign in directly from the Login page.
+            </p>
+          </div>
 
-      {/* Four Role Selection Cards */}
-      <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {ROLE_CARDS.map((card) => {
-          const Icon = card.icon;
-          const isSelected = role === card.id;
-          return (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => handleSelectRole(card.id)}
-              className={`flex flex-col justify-between rounded-2xl border p-5 text-left transition-all ${
-                isSelected
-                  ? 'border-[#159BD7] bg-[#EAF7FF]/60 ring-2 ring-[#159BD7]/25 shadow-card'
-                  : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/50 hover:shadow-card'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                      isSelected ? 'bg-[#159BD7] text-white' : 'bg-[#F5F8FA] text-[#16324F]'
-                    }`}
-                  >
-                    <Icon className="h-5 w-5" />
+          <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {ROLE_CARDS.map((card) => {
+              const Icon = card.icon;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => handleSelectRole(card.id)}
+                  className="group flex flex-col justify-between rounded-2xl border border-[#E5EAF0] bg-white p-6 text-left transition-all hover:-translate-y-0.5 hover:border-[#159BD7] hover:shadow-card"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7] group-hover:bg-[#159BD7] group-hover:text-white transition-colors">
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <span className="rounded-full bg-[#F5F8FA] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#64748B]">
+                        {card.badge}
+                      </span>
+                    </div>
+                    <h2 className="mt-4 font-display text-lg font-bold text-[#16324F] group-hover:text-[#159BD7]">
+                      {card.title}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{card.subtitle}</p>
                   </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                      card.id === 'management'
-                        ? 'bg-amber-50 text-amber-700'
-                        : isSelected
-                          ? 'bg-[#159BD7] text-white'
-                          : 'bg-[#F5F8FA] text-[#64748B]'
-                    }`}
-                  >
-                    {card.badge}
+                  <span className="mt-5 inline-flex items-center gap-1 text-xs font-semibold text-[#159BD7]">
+                    Continue <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                   </span>
-                </div>
-                <h2 className="mt-4 font-display text-base font-bold text-[#16324F]">{card.title}</h2>
-                <p className="mt-1 text-xs text-[#64748B]">{card.subtitle}</p>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Form Panel */}
-      {role === 'candidate' ? (
-        <div className="mt-6 sm:mt-8">
-          <CandidateRegistrationForm />
-        </div>
+                </button>
+              );
+            })}
+          </div>
+        </>
       ) : (
-      <div className="mt-8 rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
-        {submittedRole ? (
-          <div className="py-10 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-              <CheckCircle2 className="h-7 w-7" />
-            </div>
-            <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-              {activeMeta?.title} Onboarding Request Validated
-            </h2>
-            <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
-              Your details passed form validation. Self-service partner &amp; enterprise account provisioning is completed by FutureZar Operations—please email{' '}
-              <a href="mailto:partners@futurezar.ai" className="font-semibold text-[#159BD7] underline">
-                partners@futurezar.ai
-              </a>{' '}
-              to finalize onboarding and receive portal credentials.
-            </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-3">
-              <Button to="/login" variant="cta" size="lg">
-                Sign In to Existing Account <ArrowRight className="h-4 w-4" />
-              </Button>
-              <Button variant="outline" size="lg" onClick={() => setSubmittedRole(null)}>
-                Edit Form Again
-              </Button>
-            </div>
+        <>
+          <div className="mb-4 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={handleResetRole}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#64748B] hover:text-[#159BD7] transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Change Account Type
+            </button>
+            <span className="text-xs text-[#64748B]">
+              Already registered?{' '}
+              <Link to="/login" className="font-semibold text-[#159BD7] hover:underline">
+                Sign In
+              </Link>
+            </span>
           </div>
-        ) : role === 'management' ? (
-          <div className="mx-auto max-w-2xl py-8 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#16324F] text-white">
-              <Lock className="h-7 w-7" />
-            </div>
-            <h2 className="mt-5 font-display text-2xl font-extrabold text-[#16324F]">
-              Management / Internal Admin Access
-            </h2>
-            <p className="mt-3 text-sm leading-relaxed text-[#64748B]">
-              Public self-registration is strictly disabled for FutureZar Management accounts. Internal operations, QA leads, and finance administrators are provisioned exclusively by authorized Super Admins.
-            </p>
-            <div className="mt-7 flex flex-wrap justify-center gap-3">
-              <Button to="/login?redirect=%2Fmanagement%2Fdashboard" variant="cta" size="lg">
-                Sign In to Management Portal <ArrowRight className="h-4 w-4" />
-              </Button>
-              <Button variant="outline" size="lg" onClick={() => handleSelectRole('candidate')}>
-                Switch to Candidate Signup
-              </Button>
-            </div>
-          </div>
-        ) : role === 'vendor' ? (
+
+          {/* Selected Role Registration Form */}
+          {role === 'candidate' ? (
+            <CandidateRegistrationForm />
+          ) : (
+            <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
+              {submittedRole ? (
+                <div className="py-10 text-center">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                    <CheckCircle2 className="h-7 w-7" />
+                  </div>
+                  <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
+                    {activeMeta?.title} Onboarding Request Validated
+                  </h2>
+                  <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
+                    Your details passed form validation. Partner &amp; enterprise account provisioning is completed by FutureZar Operations—please email{' '}
+                    <a href="mailto:partners@futurezar.ai" className="font-semibold text-[#159BD7] underline">
+                      partners@futurezar.ai
+                    </a>{' '}
+                    to finalize onboarding and receive portal credentials.
+                  </p>
+                  <div className="mt-6 flex flex-wrap justify-center gap-3">
+                    <Button to="/login" variant="cta" size="lg">
+                      Sign In to Existing Account <ArrowRight className="h-4 w-4" />
+                    </Button>
+                    <Button variant="outline" size="lg" onClick={() => setSubmittedRole(null)}>
+                      Edit Form Again
+                    </Button>
+                  </div>
+                </div>
+              ) : role === 'vendor' ? (
           <form onSubmit={submitVendor} className="space-y-5">
             <div className="border-b border-[#E5EAF0] pb-4">
               <h2 className="font-display text-xl font-bold text-[#16324F]">Vendor Partner Registration Form</h2>
@@ -355,7 +342,7 @@ export default function RegisterPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <span className="text-xs text-[#64748B]">Frontend demo submission — no live KYC check.</span>
+              <span className="text-xs text-[#64748B]">Our partner onboarding team reviews every vendor application.</span>
               <Button type="submit" variant="cta" size="lg">
                 Submit Vendor Application <ArrowRight className="h-4 w-4" />
               </Button>
@@ -442,14 +429,16 @@ export default function RegisterPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <span className="text-xs text-[#64748B]">Frontend demo validation only.</span>
+              <span className="text-xs text-[#64748B]">Our enterprise team reviews every corporate client request.</span>
               <Button type="submit" variant="cta" size="lg">
-                Create Corporate Demo Account <ArrowRight className="h-4 w-4" />
+                Submit Corporate Account Request <ArrowRight className="h-4 w-4" />
               </Button>
             </div>
           </form>
         )}
-      </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

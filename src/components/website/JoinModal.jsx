@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Building2, LayoutDashboard, UserCheck, Users } from 'lucide-react';
+import { ArrowRight, Building2, UserCheck, Users } from 'lucide-react';
 import Modal from '../common/Modal';
 
 const OPTIONS = [
@@ -25,13 +25,6 @@ const OPTIONS = [
     tone: 'bg-[#16324F]/10 text-[#16324F]',
     to: '/register?role=corporate',
   },
-  {
-    title: 'Preview Portal Dashboards (Demo)',
-    desc: 'Explore interactive frontend previews of Candidate, Vendor, Corporate, and Management portals.',
-    icon: LayoutDashboard,
-    tone: 'bg-emerald-50 text-emerald-600',
-    to: '/management/dashboard',
-  },
 ];
 
 export default function JoinModal({ isOpen, onClose }) {
@@ -50,7 +43,7 @@ export default function JoinModal({ isOpen, onClose }) {
       subtitle="Choose how you would like to participate in the FutureZar AI workforce ecosystem."
       size="lg"
     >
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         {OPTIONS.map((opt) => {
           const Icon = opt.icon;
           return (
