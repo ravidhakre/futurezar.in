@@ -1,21 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
-  AlertTriangle,
   FileBarChart2,
   LayoutDashboard,
   Loader2,
-  RefreshCw,
   User,
   Wallet,
 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import { getCandidatePermissions } from '../../data/candidateLifecycle';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
   computeCandidateDashboardMetrics,
-  fetchCandidatePortalBundle,
+  maskBankAccountNumber,
+  maskPanNumber,
+  normalizeWorkReport,
 } from '../../services/candidatePortalSparkService';
 
 import CandidateSimplifiedOverview from './sections/CandidateSimplifiedOverview';
@@ -25,8 +28,7 @@ import CandidateSimplifiedProfile from './sections/CandidateSimplifiedProfile';
 
 /**
  * Simplified Candidate Portal Navigation (4 Core Sections)
- * Legacy routes remain mapped cleanly so existing links/bookmarks never 404
- * while hiding Aadhaar, KYC, Training, and unused candidate-facing screens.
+ * Live Firestore `onSnapshot()` powered — zero manual refresh required.
  */
 export const CANDIDATE_PRIMARY_NAV = [
   { id: 'overview', path: '/candidate/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -40,7 +42,6 @@ export const CANDIDATE_ROUTE_MAP = {
   '/candidate/reports': 'reports',
   '/candidate/wallet': 'wallet',
   '/candidate/profile': 'profile',
-  // Legacy path fallbacks -> mapped cleanly into the 4 core sections
   '/candidate/daily-reports': 'reports',
   '/candidate/weekly-reports': 'reports',
   '/candidate/earnings': 'wallet',
@@ -70,87 +71,144 @@ const CANDIDATE_PROFILE_MENU = [
   { label: 'Work Reports', icon: FileBarChart2, tabId: 'reports' },
 ];
 
+const INITIAL_CANDIDATE_DATA = {
+  profile: null,
+  payoutRaw: null,
+  workReports: [],
+  walletAccount: null,
+  walletTransactionsRaw: [],
+  withdrawalRequestsRaw: [],
+  withdrawalLock: null,
+};
+
 export default function CandidatePortal() {
   useDocumentTitle('Candidate Portal');
   const location = useLocation();
   const navigate = useNavigate();
   const { user, isAuthenticated } = useAuth();
 
-  const [bundle, setBundle] = useState({
-    profileExists: true,
-    profile: null,
-    payoutProfile: null,
-    workReports: [],
-    walletAccount: null,
-    walletTransactions: [],
-    withdrawalRequests: [],
-    hasActiveWithdrawalLock: false,
-  });
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState('');
+  const { data: raw, loading, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db || !isAuthenticated || !user?.uid) return null;
+      const uid = user.uid;
+      return {
+        profile: { type: 'doc', ref: doc(db, 'candidates', uid) },
+        payoutRaw: { type: 'doc', ref: doc(db, 'candidate_payout_profiles', uid) },
+        workReports: {
+          type: 'collection',
+          query: query(collection(db, 'work_reports'), where('candidateUid', '==', uid), limit(300)),
+          map: normalizeWorkReport,
+          sort: (items) => [...items].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
+        },
+        walletAccount: { type: 'doc', ref: doc(db, 'wallet_accounts', uid) },
+        walletTransactionsRaw: {
+          type: 'collection',
+          query: query(collection(db, 'wallet_transactions'), where('candidateUid', '==', uid), limit(250)),
+        },
+        withdrawalRequestsRaw: {
+          type: 'collection',
+          query: query(collection(db, 'withdrawal_requests'), where('candidateUid', '==', uid), limit(150)),
+        },
+        withdrawalLock: { type: 'doc', ref: doc(db, 'withdrawal_locks', uid) },
+      };
+    },
+    INITIAL_CANDIDATE_DATA,
+    [isAuthenticated, user?.uid]
+  );
 
-  const loadBundle = useCallback(async () => {
-    if (!isAuthenticated || !user?.uid) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setErrorMessage('');
-    try {
-      const res = await fetchCandidatePortalBundle(user.uid);
-      if (res.ok) {
-        setBundle({
-          profileExists: res.profileExists,
-          profile: res.profile,
-          payoutProfile: res.payoutProfile,
-          workReports: res.workReports,
-          walletAccount: res.walletAccount,
-          walletTransactions: res.walletTransactions,
-          withdrawalRequests: res.withdrawalRequests,
-          hasActiveWithdrawalLock: res.hasActiveWithdrawalLock,
-        });
-      } else {
-        setErrorMessage(res.errorMessage || 'Unable to load candidate portal records.');
-      }
-    } catch (err) {
-      setErrorMessage(err?.message || 'Unable to load candidate portal records.');
-    } finally {
-      setLoading(false);
-    }
-  }, [isAuthenticated, user?.uid]);
+  const payoutProfile = useMemo(() => {
+    const p = raw.payoutRaw;
+    if (!p) return null;
+    return {
+      hasPan: Boolean(p.panNumber || p.panMasked),
+      panMasked: p.panMasked || maskPanNumber(p.panNumber || ''),
+      panConsentAccepted: Boolean(p.panConsentAccepted),
+      panUpdatedAt: serializeSnapshotTimestamp(p.panUpdatedAt),
+      bankReady: Boolean(p.bankReady && p.maskedAccountNumber && p.ifscCode),
+      accountHolderName: p.accountHolderName || '',
+      bankName: p.bankName || '',
+      maskedAccountNumber: p.maskedAccountNumber || maskBankAccountNumber(p.accountNumber || ''),
+      ifscCode: p.ifscCode || '',
+      accountType: p.accountType || 'Savings',
+      bankConsentAccepted: Boolean(p.bankConsentAccepted),
+      bankUpdatedAt: serializeSnapshotTimestamp(p.bankUpdatedAt),
+    };
+  }, [raw.payoutRaw]);
 
-  useEffect(() => {
-    loadBundle();
-  }, [loadBundle]);
+  const walletTransactions = useMemo(() => {
+    return (raw.walletTransactionsRaw || [])
+      .map((tx) => {
+        const amountInr =
+          tx.amountInr !== undefined && tx.amountInr !== null
+            ? Number(tx.amountInr) || 0
+            : Math.round(Number(tx.amountPaise || 0)) / 100;
+        return {
+          id: tx.transactionId || tx.id,
+          docId: tx.id,
+          dateTime: tx.createdAtIso || tx.dateTime || '',
+          amountInr,
+          type: tx.type || 'Transaction',
+          status: tx.status || 'POSTED',
+          reference: tx.reference || tx.paymentReference || tx.description || tx.remarks || '—',
+          remarks: tx.remarks || tx.description || '',
+        };
+      })
+      .sort((a, b) => String(b.dateTime || '').localeCompare(String(a.dateTime || '')));
+  }, [raw.walletTransactionsRaw]);
+
+  const withdrawalRequests = useMemo(() => {
+    return (raw.withdrawalRequestsRaw || [])
+      .map((wd) => {
+        const amountInr =
+          wd.amountInr !== undefined && wd.amountInr !== null
+            ? Number(wd.amountInr) || 0
+            : Math.round(Number(wd.amountPaise || 0)) / 100;
+        return {
+          id: wd.id,
+          candidateUid: wd.candidateUid || user?.uid || '',
+          candidateId: wd.candidateId || '',
+          candidateName: wd.candidateName || '',
+          amountInr,
+          amountPaise: Number(wd.amountPaise || Math.round(amountInr * 100)),
+          bankName: wd.bankName || '',
+          maskedAccountNumber: wd.maskedAccountNumber || '',
+          ifscCode: wd.ifscCode || '',
+          status: wd.status || 'Requested',
+          remarks: wd.remarks || '',
+          rejectionReason: wd.rejectionReason || '',
+          paymentReference: wd.paymentReference || '',
+          requestedAt: serializeSnapshotTimestamp(wd.requestedAt) || wd.createdAtIso || '',
+          paidAt: serializeSnapshotTimestamp(wd.paidAt) || '',
+        };
+      })
+      .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')));
+  }, [raw.withdrawalRequestsRaw, user?.uid]);
 
   const activeTab = CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
 
   const activeProfile = useMemo(() => {
-    const raw = bundle.profile || {};
-    const joinedRaw = raw.createdAt;
-    const joinedDate = joinedRaw?.toDate
-      ? joinedRaw.toDate().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
-      : typeof joinedRaw === 'string'
-        ? joinedRaw
-        : '';
+    const p = raw.profile || {};
+    const joinedDate = p.createdAtIso
+      ? new Date(p.createdAtIso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+      : '';
 
     return {
-      candidateId: raw.candidateId || raw.candidateCode || (user?.uid ? `FZ-${user.uid.slice(0, 8).toUpperCase()}` : 'Candidate'),
-      fullName: raw.fullName || user?.displayName || user?.email?.split('@')[0] || 'Candidate',
-      email: user?.email || raw.email || '',
-      mobile: raw.mobile || '',
-      state: raw.state || '',
-      city: raw.city || '',
-      pinCode: raw.pinCode || '',
-      education: raw.education || '',
-      workPreference: raw.workPreference || '',
-      preferredIndustry: raw.preferredIndustry || '',
-      recordingDevice: raw.recordingDevice || null,
-      lifecycleState: raw.lifecycleState || 'Active',
-      accountStatus: raw.accountStatus || raw.lifecycleState || 'Active',
+      candidateId: p.candidateId || p.candidateCode || (user?.uid ? `FZ-${user.uid.slice(0, 8).toUpperCase()}` : 'Candidate'),
+      fullName: p.fullName || user?.displayName || user?.email?.split('@')[0] || 'Candidate',
+      email: user?.email || p.email || '',
+      mobile: p.mobile || '',
+      state: p.state || '',
+      city: p.city || '',
+      pinCode: p.pinCode || '',
+      education: p.education || '',
+      workPreference: p.workPreference || '',
+      preferredIndustry: p.preferredIndustry || '',
+      recordingDevice: p.recordingDevice || null,
+      lifecycleState: p.lifecycleState || 'Active',
+      accountStatus: p.workStatus || p.accountStatus || p.lifecycleState || 'Active',
       joinedDate,
     };
-  }, [bundle.profile, user]);
+  }, [raw.profile, user]);
 
   const permissions = useMemo(
     () => getCandidatePermissions(activeProfile.lifecycleState),
@@ -160,11 +218,11 @@ export default function CandidatePortal() {
   const metrics = useMemo(
     () =>
       computeCandidateDashboardMetrics({
-        workReports: bundle.workReports,
-        walletAccount: bundle.walletAccount,
-        withdrawalRequests: bundle.withdrawalRequests,
+        workReports: raw.workReports || [],
+        walletAccount: raw.walletAccount,
+        withdrawalRequests,
       }),
-    [bundle.workReports, bundle.walletAccount, bundle.withdrawalRequests]
+    [raw.workReports, raw.walletAccount, withdrawalRequests]
   );
 
   const navGroups = useMemo(
@@ -186,6 +244,8 @@ export default function CandidatePortal() {
     navigate(nextPath);
   };
 
+  const noopRefresh = () => {};
+
   return (
     <DashboardShell
       roleId="candidate"
@@ -199,6 +259,7 @@ export default function CandidatePortal() {
       activeTab={activeTab}
       onSelectTab={handleSelectTab}
       profileMenuItems={CANDIDATE_PROFILE_MENU}
+      syncStatus={syncStatus}
       notifications={[]}
     >
       {loading && (
@@ -207,26 +268,7 @@ export default function CandidatePortal() {
           aria-busy="true"
         >
           <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-          <span>Syncing your live work reports, wallet ledger, and profile from Cloud Firestore...</span>
-        </div>
-      )}
-
-      {!loading && errorMessage && (
-        <div
-          role="alert"
-          className="mb-5 flex flex-col justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-xs text-rose-800 sm:flex-row sm:items-center"
-        >
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            <span>{errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={loadBundle}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-50"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Retry
-          </button>
+          <span>Connecting live stream for your work reports, wallet ledger, and profile...</span>
         </div>
       )}
 
@@ -234,21 +276,21 @@ export default function CandidatePortal() {
         <CandidateSimplifiedOverview
           profile={activeProfile}
           metrics={metrics}
-          workReports={bundle.workReports}
-          walletTransactions={bundle.walletTransactions}
-          withdrawalRequests={bundle.withdrawalRequests}
-          payoutProfile={bundle.payoutProfile}
+          workReports={raw.workReports || []}
+          walletTransactions={walletTransactions}
+          withdrawalRequests={withdrawalRequests}
+          payoutProfile={payoutProfile}
           loading={loading}
-          onRefresh={loadBundle}
+          onRefresh={noopRefresh}
           onNavigate={navigate}
         />
       )}
 
       {activeTab === 'reports' && (
         <CandidateReportsPage
-          workReports={bundle.workReports}
+          workReports={raw.workReports || []}
           loading={loading}
-          onRefresh={loadBundle}
+          onRefresh={noopRefresh}
         />
       )}
 
@@ -257,12 +299,12 @@ export default function CandidatePortal() {
           authUid={user?.uid || null}
           profile={activeProfile}
           metrics={metrics}
-          payoutProfile={bundle.payoutProfile}
-          walletTransactions={bundle.walletTransactions}
-          withdrawalRequests={bundle.withdrawalRequests}
-          hasActiveWithdrawalLock={bundle.hasActiveWithdrawalLock}
+          payoutProfile={payoutProfile}
+          walletTransactions={walletTransactions}
+          withdrawalRequests={withdrawalRequests}
+          hasActiveWithdrawalLock={Boolean(raw.withdrawalLock)}
           loading={loading}
-          onRefresh={loadBundle}
+          onRefresh={noopRefresh}
           onNavigate={navigate}
         />
       )}
@@ -270,18 +312,13 @@ export default function CandidatePortal() {
       {activeTab === 'profile' && (
         <CandidateSimplifiedProfile
           profile={activeProfile}
-          payoutProfile={bundle.payoutProfile}
+          payoutProfile={payoutProfile}
           permissions={permissions}
           loading={loading}
-          profileEmpty={!bundle.profileExists}
+          profileEmpty={!loading && !raw.profile}
           authUid={user?.uid || null}
-          onProfileSaved={(updated) => {
-            setBundle((prev) => ({
-              ...prev,
-              profile: { ...(prev.profile || {}), ...updated },
-            }));
-          }}
-          onPayoutUpdated={loadBundle}
+          onProfileSaved={noopRefresh}
+          onPayoutUpdated={noopRefresh}
         />
       )}
     </DashboardShell>

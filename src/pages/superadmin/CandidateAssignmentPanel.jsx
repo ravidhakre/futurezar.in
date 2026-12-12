@@ -1,208 +1,340 @@
 import React, { useMemo, useState } from 'react';
-import { History, UserCheck } from 'lucide-react';
-import { Card } from '../../components/common/Card';
+import {
+  CheckCircle2,
+  History,
+  Search,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
-import DataTable from '../../components/common/DataTable';
 import Modal from '../../components/common/Modal';
-import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
-import { assignCandidateToStaff } from '../../services/superAdminService';
+import { FormInput } from '../../components/common/FormControls';
+import {
+  assignCandidateToStaff,
+  removeCandidateAssignment,
+} from '../../services/superAdminService';
+
+function getPrimaryStaffUid(c) {
+  return c.assignedStaffUid || c.assignedHrUid || null;
+}
+
+function getPrimaryStaffName(c) {
+  return c.assignedStaffName || c.assignedHrName || null;
+}
 
 export default function CandidateAssignmentPanel({
   candidates = [],
   staff = [],
-  teams = [],
+  vendors = [],
   candidateAssignments = [],
-  onRefresh,
   onNotify,
 }) {
-  const [locationFilter, setLocationFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [dateFilter, setDateFilter] = useState('');
+  const [search, setSearch] = useState('');
   const [selectedCandidate, setSelectedCandidate] = useState(null);
-  const [hrUid, setHrUid] = useState('');
+  const [staffUid, setStaffUid] = useState('');
   const [tlUid, setTlUid] = useState('');
-  const [teamId, setTeamId] = useState('');
-  const [note, setNote] = useState('');
+  const [vendorUid, setVendorUid] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const [showOptional, setShowOptional] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const hrStaff = useMemo(
-    () => staff.filter((s) => s.status === 'ACTIVE' && ['hr', 'hr_executive', 'hr_manager'].includes(s.staffRole)),
+  const activeStaff = useMemo(
+    () => staff.filter((s) => s.status === 'ACTIVE'),
     [staff]
   );
+
   const teamLeaders = useMemo(
-    () => staff.filter((s) => s.status === 'ACTIVE' && ['team_leader', 'operations_executive', 'management'].includes(s.staffRole)),
-    [staff]
+    () =>
+      activeStaff.filter((s) =>
+        ['team_leader', 'hr_manager', 'operations_executive', 'management'].includes(s.staffRole)
+      ),
+    [activeStaff]
   );
 
   const filteredCandidates = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return candidates;
     return candidates.filter((c) => {
-      if (locationFilter.trim()) {
-        const loc = `${c.city || ''} ${c.state || ''}`.toLowerCase();
-        if (!loc.includes(locationFilter.trim().toLowerCase())) return false;
-      }
-      if (statusFilter && (c.lifecycleState || 'Registration Pending') !== statusFilter) {
-        return false;
-      }
-      if (dateFilter && c.createdAtIso && !c.createdAtIso.startsWith(dateFilter)) {
-        return false;
-      }
-      return true;
+      const hay = `${c.fullName || ''} ${c.email || ''} ${c.mobile || ''} ${c.city || ''} ${c.state || ''} ${getPrimaryStaffName(c) || ''} ${c.assignedProjectName || ''}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [candidates, locationFilter, statusFilter, dateFilter]);
+  }, [candidates, search]);
 
-  const openAssignModal = (c) => {
-    setSelectedCandidate(c);
-    setHrUid(c.assignedHrUid || '');
-    setTlUid(c.assignedTeamLeaderUid || '');
-    setTeamId(c.assignedTeamId || '');
-    setNote('');
+  const unassignedCandidates = useMemo(
+    () => filteredCandidates.filter((c) => !getPrimaryStaffUid(c)),
+    [filteredCandidates]
+  );
+
+  const assignedCandidates = useMemo(
+    () => filteredCandidates.filter((c) => Boolean(getPrimaryStaffUid(c))),
+    [filteredCandidates]
+  );
+
+  const openAssignModal = (cand) => {
+    setSelectedCandidate(cand);
+    setStaffUid(getPrimaryStaffUid(cand) || '');
+    setTlUid(cand.assignedTeamLeaderUid || '');
+    setVendorUid(cand.assignedVendorUid || '');
+    setProjectName(cand.assignedProjectName || '');
+    setShowOptional(Boolean(cand.assignedTeamLeaderUid || cand.assignedVendorUid || cand.assignedProjectName));
   };
 
-  const handleAssign = async (e) => {
+  const handleAssignSubmit = async (e) => {
     e.preventDefault();
     if (!selectedCandidate) return;
+    if (!staffUid) {
+      onNotify?.('Please select one primary responsible staff member.');
+      return;
+    }
+
     setBusy(true);
     try {
-      const hr = hrStaff.find((s) => (s.uid || s.id) === hrUid);
-      const tl = teamLeaders.find((s) => (s.uid || s.id) === tlUid);
+      const chosenStaff = activeStaff.find((s) => (s.uid || s.id) === staffUid);
+      const chosenTl = teamLeaders.find((s) => (s.uid || s.id) === tlUid);
+      const chosenVendor = vendors.find((v) => (v.vendorUid || v.ownerUid || v.id) === vendorUid);
+
       await assignCandidateToStaff({
         candidateUid: selectedCandidate.uid || selectedCandidate.id,
         candidateName: selectedCandidate.fullName || selectedCandidate.email,
-        assignedHrUid: hrUid,
-        assignedHrName: hr?.fullName || hr?.email || '',
-        assignedTeamLeaderUid: tlUid,
-        assignedTeamLeaderName: tl?.fullName || tl?.email || '',
-        assignedTeamId: teamId,
-        note,
+        assignedStaffUid: staffUid,
+        assignedStaffName: chosenStaff?.fullName || chosenStaff?.email || 'Staff Member',
+        assignedStaffRole: chosenStaff?.staffRole || 'employee',
+        assignedTeamLeaderUid: tlUid || '',
+        assignedTeamLeaderName: chosenTl?.fullName || chosenTl?.email || '',
+        assignedVendorUid: vendorUid || '',
+        assignedVendorName: chosenVendor?.businessName || '',
+        assignedProjectName: projectName.trim(),
+        previousAssignedUid: getPrimaryStaffUid(selectedCandidate),
+        previousAssignedName: getPrimaryStaffName(selectedCandidate),
+        workStatus: selectedCandidate.workStatus || 'Pending',
       });
+
       setSelectedCandidate(null);
-      onNotify?.(`Updated staff assignment for ${selectedCandidate.fullName || selectedCandidate.email}.`);
-      await onRefresh?.();
+      onNotify?.(
+        `Assigned ${selectedCandidate.fullName || selectedCandidate.email} to ${chosenStaff?.fullName || chosenStaff?.email}. All dashboards updated live.`
+      );
     } catch (err) {
-      onNotify?.(err?.message || 'Unable to assign candidate.');
+      onNotify?.(err?.message || 'Unable to save candidate assignment.');
     } finally {
       setBusy(false);
     }
   };
 
-  const columns = [
-    {
-      key: 'fullName',
-      label: 'Candidate',
-      render: (r) => (
-        <div>
-          <div className="font-semibold text-[#16324F]">{r.fullName || 'Candidate'}</div>
-          <div className="text-xs text-[#64748B]">{r.email}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'location',
-      label: 'Location',
-      render: (r) => [r.city, r.state].filter(Boolean).join(', ') || '—',
-    },
-    {
-      key: 'lifecycleState',
-      label: 'Onboarding Status',
-      render: (r) => <Badge autoStatus>{r.lifecycleState || 'Registration Pending'}</Badge>,
-    },
-    {
-      key: 'assignedHrName',
-      label: 'Assigned HR',
-      render: (r) => r.assignedHrName ? <Badge variant="sky">{r.assignedHrName}</Badge> : <Badge variant="neutral">Unassigned</Badge>,
-    },
-    {
-      key: 'assignedTeamLeaderName',
-      label: 'Team Leader',
-      render: (r) => r.assignedTeamLeaderName || '—',
-    },
-    {
-      key: 'onboardingStage',
-      label: 'Screening Stage',
-      render: (r) => r.onboardingStage || 'Pending HR Review',
-    },
-    {
-      key: 'actions',
-      label: 'Assignment',
-      align: 'right',
-      render: (r) => (
-        <Button size="sm" variant="primary" onClick={() => openAssignModal(r)}>
-          <UserCheck className="h-3.5 w-3.5" /> {r.assignedHrUid ? 'Reassign' : 'Assign'}
-        </Button>
-      ),
-    },
-  ];
+  const handleRemoveAssignment = async () => {
+    if (!selectedCandidate) return;
+    setBusy(true);
+    try {
+      await removeCandidateAssignment({
+        candidateUid: selectedCandidate.uid || selectedCandidate.id,
+        candidateName: selectedCandidate.fullName || selectedCandidate.email,
+        previousAssignedUid: getPrimaryStaffUid(selectedCandidate),
+        previousAssignedName: getPrimaryStaffName(selectedCandidate),
+      });
+      setSelectedCandidate(null);
+      onNotify?.(`Removed assignment for ${selectedCandidate.fullName || selectedCandidate.email}.`);
+    } catch (err) {
+      onNotify?.(err?.message || 'Unable to remove assignment.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Management &amp; Assignment</h1>
-        <p className="mt-1 text-sm text-[#64748B]">
-          Filter registered candidates by location, onboarding status, or registration date and assign/reassign them to HR Executives and Team Leaders.
-        </p>
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Assignment</h1>
+          <p className="mt-1 text-sm text-[#64748B]">
+            Simple one-step assignment: pick a candidate, choose one responsible staff member, and click Assign. All staff and candidate dashboards update automatically in real time.
+          </p>
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name, mobile, city, staff..."
+            className="w-full rounded-xl border border-[#E5EAF0] bg-white py-2 pl-9 pr-3 text-xs text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+          />
+        </div>
       </div>
 
-      <Card>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <FormInput
-            label="Filter by City / State"
-            value={locationFilter}
-            onChange={(e) => setLocationFilter(e.target.value)}
-            placeholder="e.g., Pune, Maharashtra"
-          />
-          <FormSelect
-            label="Filter by Lifecycle Status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            options={[
-              'Registration Pending',
-              'HR Verification',
-              'KYC Pending',
-              'Agreement Pending',
-              'Under Review',
-              'Approved',
-              'Training Active',
-              'Training Completed',
-              'Work Active',
-              'Suspended',
-              'Rejected',
-            ]}
-            placeholder="All statuses"
-          />
-          <FormInput
-            label="Filter by Registration Date"
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-          />
+      {/* Live Assignment Summary KPIs */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <KpiCard label="Unassigned Candidates" value={String(unassignedCandidates.length)} subtitle="Waiting for staff assignment" tone="orange" icon={UserPlus} />
+        <KpiCard label="Assigned Candidates" value={String(assignedCandidates.length)} subtitle="Active primary owner assigned" tone="sky" icon={UserCheck} />
+        <KpiCard label="Active Staff Available" value={String(activeStaff.length)} subtitle="Eligible staff members" tone="navy" icon={Users} />
+      </div>
+
+      {/* SECTION A: UNASSIGNED CANDIDATES */}
+      <Card className="overflow-hidden p-0">
+        <div className="flex items-center justify-between border-b border-[#E5EAF0] px-5 py-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#16324F]">
+              Unassigned Candidates ({unassignedCandidates.length})
+            </h2>
+            <p className="text-xs text-[#64748B]">Candidates awaiting a primary responsible staff member.</p>
+          </div>
+          <Badge variant="warning">Action Needed</Badge>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
+            <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+              <tr>
+                <th className="px-4 py-3">Candidate Name</th>
+                <th className="px-4 py-3">Mobile</th>
+                <th className="px-4 py-3">City</th>
+                <th className="px-4 py-3">Registration Date</th>
+                <th className="px-4 py-3">Current Status</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5EAF0] bg-white">
+              {unassignedCandidates.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#64748B]">
+                    All candidates are currently assigned.
+                  </td>
+                </tr>
+              ) : (
+                unassignedCandidates.map((c) => (
+                  <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
+                      <div className="text-[11px] text-[#64748B]">{c.email}</div>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">{c.mobile || '—'}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
+                      {[c.city, c.state].filter(Boolean).join(', ') || '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
+                      {c.createdAtIso ? new Date(c.createdAtIso).toLocaleDateString('en-IN') : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <Badge autoStatus>{c.workStatus || c.lifecycleState || 'Pending'}</Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <Button size="sm" variant="cta" onClick={() => openAssignModal(c)}>
+                        <UserPlus className="h-3.5 w-3.5" /> Assign
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </Card>
 
-      <DataTable
-        columns={columns}
-        data={filteredCandidates}
-        searchableKeys={['fullName', 'email', 'city', 'state', 'assignedHrName']}
-      />
-
-      <Card>
-        <div className="flex items-center gap-2 font-display text-lg font-bold text-[#16324F]">
-          <History className="h-5 w-5 text-[#159BD7]" /> Candidate Assignment History
+      {/* SECTION B: ASSIGNED CANDIDATES */}
+      <Card className="overflow-hidden p-0">
+        <div className="flex items-center justify-between border-b border-[#E5EAF0] px-5 py-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#16324F]">
+              Assigned Candidates ({assignedCandidates.length})
+            </h2>
+            <p className="text-xs text-[#64748B]">Each candidate has one primary responsible staff member.</p>
+          </div>
+          <Badge variant="sky">Live Synced</Badge>
         </div>
-        <div className="mt-4 space-y-2.5">
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
+            <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+              <tr>
+                <th className="px-4 py-3">Candidate Name</th>
+                <th className="px-4 py-3">Assigned Staff Member</th>
+                <th className="px-4 py-3">Team Leader</th>
+                <th className="px-4 py-3">Vendor / Project</th>
+                <th className="px-4 py-3">Assignment Date</th>
+                <th className="px-4 py-3">Work Status</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5EAF0] bg-white">
+              {assignedCandidates.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#64748B]">
+                    No assigned candidates yet. Click Assign on any unassigned candidate above.
+                  </td>
+                </tr>
+              ) : (
+                assignedCandidates.map((c) => (
+                  <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
+                    <td className="px-4 py-3">
+                      <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
+                      <div className="text-[11px] text-[#64748B]">{c.mobile || c.email}</div>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <Badge variant="sky">{getPrimaryStaffName(c)}</Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
+                      {c.assignedTeamLeaderName || '—'}
+                    </td>
+                    <td className="px-4 py-3 text-[#64748B]">
+                      {[c.assignedVendorName, c.assignedProjectName].filter(Boolean).join(' • ') || '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
+                      {c.assignedAtIso ? new Date(c.assignedAtIso).toLocaleDateString('en-IN') : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <Badge
+                        variant={
+                          c.workStatus === 'Completed'
+                            ? 'success'
+                            : c.workStatus === 'In Progress'
+                              ? 'sky'
+                              : 'warning'
+                        }
+                      >
+                        {c.workStatus || 'Pending'}
+                      </Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <Button size="sm" variant="outline" onClick={() => openAssignModal(c)}>
+                        Change Assignment
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* IMMUTABLE ASSIGNMENT HISTORY */}
+      <Card>
+        <div className="flex items-center gap-2 font-display text-base font-bold text-[#16324F]">
+          <History className="h-4 w-4 text-[#159BD7]" /> Recent Assignment History
+        </div>
+        <div className="mt-3 space-y-2">
           {candidateAssignments.length === 0 ? (
-            <p className="text-xs text-[#64748B]">No candidate assignments recorded yet.</p>
+            <p className="text-xs text-[#64748B]">No assignment activity recorded yet.</p>
           ) : (
-            candidateAssignments.slice(0, 20).map((a) => (
-              <div key={a.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs sm:flex-row sm:items-center">
+            candidateAssignments.slice(0, 15).map((a) => (
+              <div
+                key={a.id}
+                className="flex flex-col justify-between gap-1 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] px-3.5 py-2.5 text-xs sm:flex-row sm:items-center"
+              >
                 <div>
-                  <span className="font-bold text-[#16324F]">{a.candidateName}</span> → HR:{' '}
-                  <span className="font-semibold text-[#159BD7]">{a.assignedHrName || 'Unassigned'}</span> • TL:{' '}
-                  <span className="font-semibold text-[#16324F]">{a.assignedTeamLeaderName || 'None'}</span>
-                  <div className="mt-0.5 text-[#64748B]">{a.note}</div>
+                  <span className="font-bold text-[#16324F]">{a.candidateName}</span>{' '}
+                  <span className="text-[#64748B]">
+                    {a.previousAssignedName ? `(was ${a.previousAssignedName}) → ` : '→ '}
+                  </span>
+                  <span className="font-semibold text-[#159BD7]">
+                    {a.assignedToName || a.assignedHrName || 'Unassigned'}
+                  </span>
+                  <span className="ml-2 text-[#64748B]">by {a.assignedByEmail || 'Super Admin'}</span>
                 </div>
-                <span className="shrink-0 text-[#64748B]">
-                  {a.createdAtIso ? new Date(a.createdAtIso).toLocaleString() : 'Recorded'}
+                <span className="shrink-0 text-[11px] text-[#64748B]">
+                  {a.createdAtIso ? new Date(a.createdAtIso).toLocaleString('en-IN') : 'Just now'}
                 </span>
               </div>
             ))
@@ -210,48 +342,129 @@ export default function CandidateAssignmentPanel({
         </div>
       </Card>
 
+      {/* SIMPLE ONE-STEP ASSIGNMENT MODAL */}
       <Modal
         isOpen={Boolean(selectedCandidate)}
         onClose={() => setSelectedCandidate(null)}
-        title={selectedCandidate ? `Assign Candidate — ${selectedCandidate.fullName || selectedCandidate.email}` : ''}
-        subtitle="HR Executives can access only candidates explicitly assigned to them."
+        title={
+          selectedCandidate
+            ? getPrimaryStaffUid(selectedCandidate)
+              ? `Change Assignment — ${selectedCandidate.fullName || selectedCandidate.email}`
+              : `Assign Candidate — ${selectedCandidate.fullName || selectedCandidate.email}`
+            : ''
+        }
+        subtitle={
+          selectedCandidate
+            ? `${selectedCandidate.mobile || ''} • ${[selectedCandidate.city, selectedCandidate.state].filter(Boolean).join(', ')}`
+            : ''
+        }
       >
-        <form onSubmit={handleAssign} className="space-y-4">
-          <FormSelect
-            label="Assign HR Executive / Manager"
-            value={hrUid}
-            onChange={(e) => setHrUid(e.target.value)}
-            options={hrStaff.map((s) => ({ value: s.uid || s.id, label: `${s.fullName || s.email} (${s.designation})` }))}
-            placeholder="Unassigned"
-          />
-          <FormSelect
-            label="Assign Team Leader (Optional)"
-            value={tlUid}
-            onChange={(e) => setTlUid(e.target.value)}
-            options={teamLeaders.map((s) => ({ value: s.uid || s.id, label: `${s.fullName || s.email} (${s.designation})` }))}
-            placeholder="None"
-          />
-          <FormSelect
-            label="Assign Operational Team (Optional)"
-            value={teamId}
-            onChange={(e) => setTeamId(e.target.value)}
-            options={teams.map((t) => ({ value: t.id, label: `${t.name} (${t.department})` }))}
-            placeholder="None"
-          />
-          <FormTextarea
-            label="Assignment Note"
-            rows={2}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Optional instructions for HR or Team Leader..."
-          />
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setSelectedCandidate(null)}>Cancel</Button>
-            <Button type="submit" variant="cta" disabled={busy}>
-              {busy ? 'Saving...' : 'Save Assignment'}
-            </Button>
-          </div>
-        </form>
+        {selectedCandidate && (
+          <form onSubmit={handleAssignSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="assign-staff-select" className="mb-1.5 block text-sm font-semibold text-[#16324F]">
+                Responsible Staff Member <span className="text-[#FF8A35]">*</span>
+              </label>
+              <select
+                id="assign-staff-select"
+                required
+                value={staffUid}
+                onChange={(e) => setStaffUid(e.target.value)}
+                className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2.5 text-sm text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+              >
+                <option value="">Select staff member...</option>
+                {activeStaff.map((s) => (
+                  <option key={s.uid || s.id} value={s.uid || s.id}>
+                    {s.fullName || s.email} — {s.designation || s.staffRole}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowOptional((v) => !v)}
+              className="text-xs font-semibold text-[#159BD7] hover:underline"
+            >
+              {showOptional ? '− Hide optional Team Leader / Vendor / Project' : '+ Add optional Team Leader, Vendor, or Project'}
+            </button>
+
+            {showOptional && (
+              <div className="space-y-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
+                <div>
+                  <label htmlFor="assign-tl-select" className="mb-1 block text-xs font-semibold text-[#16324F]">
+                    Team Leader (Optional)
+                  </label>
+                  <select
+                    id="assign-tl-select"
+                    value={tlUid}
+                    onChange={(e) => setTlUid(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {teamLeaders.map((s) => (
+                      <option key={s.uid || s.id} value={s.uid || s.id}>
+                        {s.fullName || s.email} ({s.designation})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="assign-vendor-select" className="mb-1 block text-xs font-semibold text-[#16324F]">
+                    Vendor Partner (Optional)
+                  </label>
+                  <select
+                    id="assign-vendor-select"
+                    value={vendorUid}
+                    onChange={(e) => setVendorUid(e.target.value)}
+                    className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {vendors.map((v) => (
+                      <option key={v.vendorUid || v.ownerUid || v.id} value={v.vendorUid || v.ownerUid || v.id}>
+                        {v.businessName || v.ownerName || v.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <FormInput
+                  label="Project Name (Optional)"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder="e.g., Retail Shelf Audit Batch 4"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5EAF0] pt-3">
+              {getPrimaryStaffUid(selectedCandidate) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-rose-200 text-rose-700 hover:bg-rose-50"
+                  disabled={busy}
+                  onClick={handleRemoveAssignment}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Remove Assignment
+                </Button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setSelectedCandidate(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" variant="cta" disabled={busy}>
+                  <CheckCircle2 className="h-4 w-4" /> {busy ? 'Saving...' : 'Assign'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

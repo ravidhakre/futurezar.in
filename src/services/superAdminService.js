@@ -529,29 +529,68 @@ export async function updateAssignedTaskProgress({
 }
 
 // ---------------------------------------------------------------------------
-// Candidate Assignment to HR Executives & Team Leaders (Super-Admin-Only)
+// Simplified Candidate Assignment (Super-Admin-Only) + Permitted Staff Work Status
 // ---------------------------------------------------------------------------
+export const CANDIDATE_WORK_STATUSES = ['Pending', 'In Progress', 'Completed'];
+
 export async function assignCandidateToStaff({
   candidateUid,
   candidateName,
+  assignedStaffUid = '',
+  assignedStaffName = '',
+  assignedStaffRole = '',
   assignedHrUid = '',
   assignedHrName = '',
   assignedTeamLeaderUid = '',
   assignedTeamLeaderName = '',
   assignedTeamId = '',
+  assignedVendorUid = '',
+  assignedVendorName = '',
+  assignedProjectName = '',
+  previousAssignedUid = null,
+  previousAssignedName = null,
+  workStatus = 'Pending',
   note = '',
 }) {
   if (!db || !candidateUid) throw new Error('Candidate UID is required.');
   const actor = auth?.currentUser;
   if (!actor) throw new Error('Authentication required.');
 
+  const primaryUid = String(assignedStaffUid || assignedHrUid || '').trim() || null;
+  const primaryName = String(assignedStaffName || assignedHrName || '').trim() || null;
+  const normalizedStaffRole = normalizeRole(assignedStaffRole) || null;
+  const isHrStaff = normalizedStaffRole && ['hr', 'hr_executive', 'hr_manager'].includes(normalizedStaffRole);
+
+  // Maintain backwards compatibility with HR Executive queries (`assignedHrUid`)
+  const effectiveHrUid = String(assignedHrUid || (isHrStaff ? primaryUid : '') || '').trim() || null;
+  const effectiveHrName = String(assignedHrName || (isHrStaff ? primaryName : '') || '').trim() || null;
+  const effectiveTlUid = String(assignedTeamLeaderUid || '').trim() || null;
+  const effectiveTlName = String(assignedTeamLeaderName || '').trim() || null;
+  const effectiveVendorUid = String(assignedVendorUid || '').trim() || null;
+  const effectiveVendorName = String(assignedVendorName || '').trim() || null;
+  const effectiveProject = String(assignedProjectName || '').trim() || null;
+
+  const isRemoving = !primaryUid && !effectiveHrUid && !effectiveTlUid;
+  const actionType = isRemoving
+    ? 'REMOVED'
+    : previousAssignedUid && previousAssignedUid !== primaryUid
+      ? 'REASSIGNED'
+      : 'ASSIGNED';
+
   await updateDoc(doc(db, 'candidates', candidateUid), {
-    assignedHrUid: assignedHrUid || null,
-    assignedHrName: assignedHrName || null,
-    assignedTeamLeaderUid: assignedTeamLeaderUid || null,
-    assignedTeamLeaderName: assignedTeamLeaderName || null,
-    assignedTeamId: assignedTeamId || null,
-    assignedAt: serverTimestamp(),
+    assignedStaffUid: primaryUid,
+    assignedStaffName: primaryName,
+    assignedStaffRole: normalizedStaffRole,
+    assignedHrUid: effectiveHrUid,
+    assignedHrName: effectiveHrName,
+    assignedTeamLeaderUid: effectiveTlUid,
+    assignedTeamLeaderName: effectiveTlName,
+    assignedTeamId: String(assignedTeamId || '').trim() || null,
+    assignedVendorUid: effectiveVendorUid,
+    assignedVendorName: effectiveVendorName,
+    assignedProjectName: effectiveProject,
+    workStatus: isRemoving ? 'Pending' : CANDIDATE_WORK_STATUSES.includes(workStatus) ? workStatus : 'Pending',
+    assignedAt: isRemoving ? null : serverTimestamp(),
     assignedBy: actor.uid,
     updatedAt: serverTimestamp(),
   });
@@ -559,23 +598,82 @@ export async function assignCandidateToStaff({
   await addDoc(collection(db, 'candidate_assignments'), {
     candidateUid,
     candidateName: candidateName || candidateUid,
-    assignedHrUid: assignedHrUid || null,
-    assignedHrName: assignedHrName || null,
-    assignedTeamLeaderUid: assignedTeamLeaderUid || null,
-    assignedTeamLeaderName: assignedTeamLeaderName || null,
-    assignedTeamId: assignedTeamId || null,
-    note: String(note || '').trim() || 'Candidate assignment updated by Super Admin.',
+    action: actionType,
+    assignedToUid: primaryUid,
+    assignedToName: primaryName,
+    assignedStaffRole: normalizedStaffRole,
+    previousAssignedUid: previousAssignedUid || null,
+    previousAssignedName: previousAssignedName || null,
+    assignedHrUid: effectiveHrUid,
+    assignedHrName: effectiveHrName,
+    assignedTeamLeaderUid: effectiveTlUid,
+    assignedTeamLeaderName: effectiveTlName,
+    assignedVendorUid: effectiveVendorUid,
+    assignedVendorName: effectiveVendorName,
+    assignedProjectName: effectiveProject,
+    note:
+      String(note || '').trim() ||
+      (isRemoving
+        ? `Assignment removed (previously ${previousAssignedName || 'assigned'}).`
+        : actionType === 'REASSIGNED'
+          ? `Reassigned from ${previousAssignedName || 'previous staff'} to ${primaryName || 'staff'}.`
+          : `Assigned to ${primaryName || effectiveTlName || 'staff'}.`),
     assignedBy: actor.uid,
     assignedByEmail: actor.email || '',
     createdAt: serverTimestamp(),
   });
 
   await logPlatformActivity({
-    action: 'CANDIDATE_ASSIGNED',
+    action: `CANDIDATE_ASSIGNMENT_${actionType}`,
     targetCollection: 'candidates',
     targetId: candidateUid,
-    summary: `Assigned ${candidateName || candidateUid} -> HR: ${assignedHrName || 'None'}, TL: ${assignedTeamLeaderName || 'None'}.`,
+    summary: isRemoving
+      ? `Removed assignment for ${candidateName || candidateUid}.`
+      : `${actionType === 'REASSIGNED' ? 'Reassigned' : 'Assigned'} ${candidateName || candidateUid} to ${primaryName || 'staff'}${effectiveTlName ? ` (TL: ${effectiveTlName})` : ''}.`,
   });
+}
+
+export async function removeCandidateAssignment({ candidateUid, candidateName, previousAssignedUid, previousAssignedName }) {
+  return assignCandidateToStaff({
+    candidateUid,
+    candidateName,
+    assignedStaffUid: '',
+    assignedStaffName: '',
+    assignedStaffRole: '',
+    assignedHrUid: '',
+    assignedHrName: '',
+    assignedTeamLeaderUid: '',
+    assignedTeamLeaderName: '',
+    assignedTeamId: '',
+    assignedVendorUid: '',
+    assignedVendorName: '',
+    assignedProjectName: '',
+    previousAssignedUid,
+    previousAssignedName,
+    note: 'Assignment removed by Super Admin.',
+  });
+}
+
+export async function updateAssignedCandidateWorkStatus({
+  candidateUid,
+  workStatus,
+  screeningNotes = '',
+  onboardingStage,
+}) {
+  if (!db || !candidateUid) throw new Error('Candidate UID is required.');
+  if (!CANDIDATE_WORK_STATUSES.includes(workStatus)) {
+    throw new Error('Select Pending, In Progress, or Completed.');
+  }
+  const updates = {
+    workStatus,
+    screeningNotes: String(screeningNotes || '').trim(),
+    updatedAt: serverTimestamp(),
+  };
+  if (onboardingStage !== undefined) {
+    updates.onboardingStage = String(onboardingStage || '').trim();
+  }
+  await updateDoc(doc(db, 'candidates', candidateUid), updates);
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

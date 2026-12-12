@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { collection, limit, query } from 'firebase/firestore';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,7 +9,6 @@ import {
   Landmark,
   Loader2,
   Lock,
-  RefreshCw,
   ScrollText,
   ShieldCheck,
   Wallet,
@@ -18,21 +18,108 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
+import LiveStatusBadge from '../../components/common/LiveStatusBadge';
 import { FormCheckbox, FormInput } from '../../components/common/FormControls';
+import { db } from '../../lib/firebase';
+import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import { formatCurrency } from '../../utils/formatters';
 import {
-  fetchFinanceControlBundle,
   transitionWithdrawalRequest,
   viewCandidatePayoutDetailsAudited,
 } from '../../services/superAdminFinanceService';
 
 const STATUS_OPTIONS = ['ALL', 'Requested', 'Under Review', 'Approved', 'Processing', 'Paid', 'Rejected'];
+const INITIAL_FINANCE_DATA = { walletsRaw: [], withdrawalsRaw: [], transactionsRaw: [], logsRaw: [] };
+
+function paiseToInr(paise) {
+  return Math.round(Number(paise || 0)) / 100;
+}
 
 export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
-  const [subTab, setSubTab] = useState('withdrawals'); // withdrawals | wallets | transactions | audit
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState({ wallets: [], withdrawals: [], transactions: [], financeLogs: [] });
+  const [subTab, setSubTab] = useState('withdrawals');
   const [busyId, setBusyId] = useState('');
+
+  const { data: raw, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db) return null;
+      return {
+        walletsRaw: { type: 'collection', query: query(collection(db, 'wallet_accounts'), limit(250)) },
+        withdrawalsRaw: { type: 'collection', query: query(collection(db, 'withdrawal_requests'), limit(250)) },
+        transactionsRaw: { type: 'collection', query: query(collection(db, 'wallet_transactions'), limit(300)) },
+        logsRaw: { type: 'collection', query: query(collection(db, 'platform_activity_logs'), limit(150)) },
+      };
+    },
+    INITIAL_FINANCE_DATA,
+    []
+  );
+
+  const data = useMemo(() => {
+    const wallets = (raw.walletsRaw || []).map((w) => ({
+      id: w.id,
+      candidateUid: w.candidateUid || w.id,
+      candidateId: w.candidateId || w.id.slice(0, 12),
+      candidateName: w.candidateName || '',
+      availableBalanceInr:
+        w.availableBalanceInr !== undefined ? Number(w.availableBalanceInr) : paiseToInr(w.availableBalancePaise),
+      onHoldBalanceInr:
+        w.onHoldBalanceInr !== undefined ? Number(w.onHoldBalanceInr) : paiseToInr(w.onHoldBalancePaise),
+      totalEarningsInr:
+        w.totalEarningsInr !== undefined ? Number(w.totalEarningsInr) : paiseToInr(w.totalEarningsPaise),
+      paidAmountInr:
+        w.paidAmountInr !== undefined ? Number(w.paidAmountInr) : paiseToInr(w.paidAmountPaise),
+    }));
+
+    const withdrawals = (raw.withdrawalsRaw || [])
+      .map((wd) => {
+        const amountInr = wd.amountInr !== undefined ? Number(wd.amountInr) : paiseToInr(wd.amountPaise);
+        return {
+          id: wd.id,
+          candidateUid: wd.candidateUid || '',
+          candidateId: wd.candidateId || wd.candidateUid?.slice(0, 12) || '',
+          candidateName: wd.candidateName || '',
+          amountInr,
+          amountPaise: Number(wd.amountPaise || Math.round(amountInr * 100)),
+          bankName: wd.bankName || '',
+          maskedAccountNumber: wd.maskedAccountNumber || '',
+          ifscCode: wd.ifscCode || '',
+          status: wd.status || 'Requested',
+          remarks: wd.remarks || '',
+          rejectionReason: wd.rejectionReason || '',
+          paymentReference: wd.paymentReference || '',
+          requestedAtIso: serializeSnapshotTimestamp(wd.requestedAt) || wd.createdAtIso || '',
+        };
+      })
+      .sort((a, b) => String(b.requestedAtIso || '').localeCompare(String(a.requestedAtIso || '')));
+
+    const transactions = (raw.transactionsRaw || [])
+      .map((tx) => ({
+        id: tx.transactionId || tx.id,
+        docId: tx.id,
+        candidateUid: tx.candidateUid || '',
+        candidateName: tx.candidateName || '',
+        type: tx.type || 'Transaction',
+        amountInr: tx.amountInr !== undefined ? Number(tx.amountInr) : paiseToInr(tx.amountPaise),
+        status: tx.status || 'POSTED',
+        reference: tx.reference || tx.paymentReference || tx.remarks || tx.description || '—',
+        createdAtIso: tx.createdAtIso || '',
+      }))
+      .sort((a, b) => String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || '')));
+
+    const financeLogs = (raw.logsRaw || [])
+      .filter((l) => String(l.action || '').includes('WITHDRAWAL') || String(l.action || '').includes('PAYOUT') || String(l.action || '').includes('FINANCE'))
+      .map((l) => ({
+        id: l.id,
+        action: l.action,
+        actorEmail: l.actorEmail || l.actorUid || '',
+        summary: l.summary || '',
+        createdAtIso: l.createdAtIso || '',
+      }))
+      .sort((a, b) => String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || '')));
+
+    return { wallets, withdrawals, transactions, financeLogs };
+  }, [raw]);
+
+  const loadFinance = () => Promise.resolve();
 
   // Withdrawal Filters (candidate, date, amount, status)
   const [filters, setFilters] = useState({
@@ -65,22 +152,6 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
     }
     return map;
   }, [candidates]);
-
-  const loadFinance = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetchFinanceControlBundle();
-      setData(res);
-    } catch (err) {
-      if (onNotify) onNotify(err?.message || 'Unable to load finance records.');
-    } finally {
-      setLoading(false);
-    }
-  }, [onNotify]);
-
-  useEffect(() => {
-    loadFinance();
-  }, [loadFinance]);
 
   const filteredWithdrawals = useMemo(() => {
     const q = filters.candidate.trim().toLowerCase();
@@ -208,9 +279,7 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
             Review candidate wallets, approve or reject withdrawal requests, confirm manual bank transfers as Paid, and inspect audited PAN/Bank details.
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={loadFinance} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh Finance
-        </Button>
+        <LiveStatusBadge status={syncStatus} />
       </div>
 
       {/* Finance KPIs */}

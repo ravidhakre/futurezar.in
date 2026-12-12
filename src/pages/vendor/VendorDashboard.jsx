@@ -1,21 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
-  AlertTriangle,
   Briefcase,
   FileBarChart2,
   IndianRupee,
   LayoutDashboard,
   Loader2,
-  RefreshCw,
   User,
   Users,
 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
+import { db } from '../../lib/firebase';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useAuth } from '../../context/AuthContext';
+import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
   computeVendorOverviewMetrics,
-  fetchVendorPortalBundle,
+  normalizeVendorReport,
 } from '../../services/vendorPortalService';
 
 import VendorOverviewSection from './sections/VendorOverviewSection';
@@ -39,60 +40,76 @@ const VENDOR_PROFILE_MENU = [
   { label: 'Team Earnings', icon: IndianRupee, tabId: 'earnings' },
 ];
 
+const INITIAL_VENDOR_DATA = {
+  profile: null,
+  teamMembersRaw: [],
+  tasksRaw: [],
+  projectAssignments: [],
+  workReports: [],
+};
+
 export default function VendorDashboard() {
   useDocumentTitle('Vendor Partner Portal');
   const { user, isAuthenticated } = useAuth();
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState('');
   const [toast, setToast] = useState('');
-
-  const [bundle, setBundle] = useState({
-    profile: null,
-    teamMembers: [],
-    tasks: [],
-    projectAssignments: [],
-    workReports: [],
-  });
 
   const notify = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 5000);
   }, []);
 
-  const loadBundle = useCallback(async () => {
-    if (!isAuthenticated || !user?.uid) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setErrorMessage('');
-    try {
-      const res = await fetchVendorPortalBundle(user.uid);
-      if (res.ok) {
-        setBundle({
-          profile: res.profile,
-          teamMembers: res.teamMembers,
-          tasks: res.tasks,
-          projectAssignments: res.projectAssignments,
-          workReports: res.workReports,
-        });
-      } else {
-        setErrorMessage(res.errorMessage || 'Unable to load Vendor Portal records.');
-      }
-    } catch (err) {
-      setErrorMessage(err?.message || 'Unable to load Vendor Portal records.');
-    } finally {
-      setLoading(false);
-    }
-  }, [isAuthenticated, user?.uid]);
+  const { data: raw, loading, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db || !isAuthenticated || !user?.uid) return null;
+      const uid = user.uid;
+      return {
+        profile: { type: 'doc', ref: doc(db, 'vendors', uid) },
+        teamMembersRaw: {
+          type: 'collection',
+          query: query(collection(db, 'vendor_team_members'), where('vendorUid', '==', uid), limit(200)),
+          sort: sortByIsoDesc,
+        },
+        tasksRaw: {
+          type: 'collection',
+          query: query(collection(db, 'vendor_tasks'), where('vendorUid', '==', uid), limit(250)),
+          sort: sortByIsoDesc,
+        },
+        projectAssignments: {
+          type: 'collection',
+          query: query(collection(db, 'project_assignments'), where('vendorUid', '==', uid), limit(150)),
+        },
+        workReports: {
+          type: 'collection',
+          query: query(collection(db, 'vendor_work_reports'), where('vendorUid', '==', uid), limit(300)),
+          map: normalizeVendorReport,
+          sort: (items) => [...items].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
+        },
+      };
+    },
+    INITIAL_VENDOR_DATA,
+    [isAuthenticated, user?.uid]
+  );
 
-  useEffect(() => {
-    loadBundle();
-  }, [loadBundle]);
+  const teamMembers = useMemo(
+    () =>
+      (raw.teamMembersRaw || []).map((m) => ({
+        ...m,
+        emailVerified: Boolean(m.emailVerified),
+        phoneVerified: Boolean(m.phoneVerified),
+        status: m.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE',
+        inviteStatus: m.inviteStatus || 'INVITED',
+      })),
+    [raw.teamMembersRaw]
+  );
+
+  const tasks = useMemo(
+    () => (raw.tasksRaw || []).map((t) => ({ ...t, status: t.status || 'Assigned' })),
+    [raw.tasksRaw]
+  );
 
   const activeProfile = useMemo(() => {
-    const p = bundle.profile || {};
+    const p = raw.profile || {};
     return {
       id: p.id || user?.uid?.slice(0, 10) || 'VENDOR',
       businessName: p.businessName || user?.displayName || 'Vendor Partner',
@@ -103,19 +120,19 @@ export default function VendorDashboard() {
       city: p.city || '',
       businessType: p.businessType || 'Workforce Agency',
       gstNumber: p.gstNumber || '',
-      teamSize: p.teamSize || String(bundle.teamMembers.length),
+      teamSize: p.teamSize || String(teamMembers.length),
       industryExperience: p.industryExperience || '',
     };
-  }, [bundle.profile, bundle.teamMembers.length, user]);
+  }, [raw.profile, teamMembers.length, user]);
 
   const metrics = useMemo(
     () =>
       computeVendorOverviewMetrics({
-        teamMembers: bundle.teamMembers,
-        tasks: bundle.tasks,
-        workReports: bundle.workReports,
+        teamMembers,
+        tasks,
+        workReports: raw.workReports || [],
       }),
-    [bundle.teamMembers, bundle.tasks, bundle.workReports]
+    [teamMembers, tasks, raw.workReports]
   );
 
   const navGroups = useMemo(
@@ -124,12 +141,14 @@ export default function VendorDashboard() {
         title: 'VENDOR PORTAL',
         items: VENDOR_NAV_ITEMS.map((item) => ({
           ...item,
-          badge: item.id === 'team' && bundle.teamMembers.length > 0 ? String(bundle.teamMembers.length) : undefined,
+          badge: item.id === 'team' && teamMembers.length > 0 ? String(teamMembers.length) : undefined,
         })),
       },
     ],
-    [bundle.teamMembers.length]
+    [teamMembers.length]
   );
+
+  const noopRefresh = () => {};
 
   return (
     <DashboardShell
@@ -144,6 +163,7 @@ export default function VendorDashboard() {
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       profileMenuItems={VENDOR_PROFILE_MENU}
+      syncStatus={syncStatus}
       notifications={[]}
     >
       {toast && (
@@ -161,26 +181,7 @@ export default function VendorDashboard() {
           aria-busy="true"
         >
           <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-          <span>Syncing your tenant-isolated vendor team, work tasks, and earnings from Cloud Firestore...</span>
-        </div>
-      )}
-
-      {!loading && errorMessage && (
-        <div
-          role="alert"
-          className="mb-5 flex flex-col justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-xs text-rose-800 sm:flex-row sm:items-center"
-        >
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            <span>{errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={loadBundle}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-50"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Retry
-          </button>
+          <span>Connecting live stream for your vendor team, tasks, and earnings...</span>
         </div>
       )}
 
@@ -188,11 +189,11 @@ export default function VendorDashboard() {
         <VendorOverviewSection
           profile={activeProfile}
           metrics={metrics}
-          teamMembers={bundle.teamMembers}
-          tasks={bundle.tasks}
-          workReports={bundle.workReports}
+          teamMembers={teamMembers}
+          tasks={tasks}
+          workReports={raw.workReports || []}
           loading={loading}
-          onRefresh={loadBundle}
+          onRefresh={noopRefresh}
           onNavigateTab={setActiveTab}
         />
       )}
@@ -200,10 +201,10 @@ export default function VendorDashboard() {
       {activeTab === 'team' && (
         <VendorTeamSection
           vendorUid={user?.uid || null}
-          teamMembers={bundle.teamMembers}
-          tasks={bundle.tasks}
-          workReports={bundle.workReports}
-          onRefresh={loadBundle}
+          teamMembers={teamMembers}
+          tasks={tasks}
+          workReports={raw.workReports || []}
+          onRefresh={noopRefresh}
           onNotify={notify}
         />
       )}
@@ -211,10 +212,10 @@ export default function VendorDashboard() {
       {activeTab === 'work' && (
         <VendorWorkSection
           vendorUid={user?.uid || null}
-          teamMembers={bundle.teamMembers}
-          tasks={bundle.tasks}
-          projectAssignments={bundle.projectAssignments}
-          onRefresh={loadBundle}
+          teamMembers={teamMembers}
+          tasks={tasks}
+          projectAssignments={raw.projectAssignments || []}
+          onRefresh={noopRefresh}
           onNotify={notify}
         />
       )}
@@ -222,16 +223,16 @@ export default function VendorDashboard() {
       {activeTab === 'earnings' && (
         <VendorEarningsAndReportsSection
           mode="earnings"
-          teamMembers={bundle.teamMembers}
-          workReports={bundle.workReports}
+          teamMembers={teamMembers}
+          workReports={raw.workReports || []}
         />
       )}
 
       {activeTab === 'reports' && (
         <VendorEarningsAndReportsSection
           mode="reports"
-          teamMembers={bundle.teamMembers}
-          workReports={bundle.workReports}
+          teamMembers={teamMembers}
+          workReports={raw.workReports || []}
         />
       )}
 
@@ -239,7 +240,7 @@ export default function VendorDashboard() {
         <VendorProfileSection
           vendorUid={user?.uid || null}
           profile={activeProfile}
-          onSaved={loadBundle}
+          onSaved={noopRefresh}
         />
       )}
     </DashboardShell>

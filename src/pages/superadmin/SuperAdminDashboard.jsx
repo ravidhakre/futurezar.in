@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { collection, doc, limit, query } from 'firebase/firestore';
 import {
   Activity,
   BarChart3,
@@ -12,7 +13,6 @@ import {
   KeyRound,
   LayoutDashboard,
   Lock,
-  RefreshCw,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -28,9 +28,10 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
-import { fetchSuperAdminWorkspaceData } from '../../services/superAdminService';
+import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
   RolePermissionPanel,
   StaffManagementPanel,
@@ -98,51 +99,79 @@ const SUPER_ADMIN_PROFILE_MENU = [
   { label: 'Security Settings', icon: Lock, tabId: 'account-activity' },
 ];
 
+const INITIAL_SUPER_ADMIN_DATA = {
+  users: [],
+  candidates: [],
+  staff: [],
+  customRoles: [],
+  teams: [],
+  tasks: [],
+  taskHistory: [],
+  candidateAssignments: [],
+  vendors: [],
+  approvedVendors: [],
+  corporateClients: [],
+  kycSubmissions: [],
+  withdrawalRequests: [],
+  supportTickets: [],
+  platformLogs: [],
+  auditLogs: [],
+  systemConfig: null,
+};
+
 export default function SuperAdminDashboard() {
   useDocumentTitle('Super Admin Command Center');
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [headerNameOverride, setHeaderNameOverride] = useState('');
-  const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
-  const [workspace, setWorkspace] = useState({
-    users: [],
-    candidates: [],
-    staff: [],
-    customRoles: [],
-    teams: [],
-    tasks: [],
-    taskHistory: [],
-    candidateAssignments: [],
-    vendors: [],
-    corporateClients: [],
-    kycSubmissions: [],
-    withdrawalRequests: [],
-    supportTickets: [],
-    activityLogs: [],
-    systemConfig: null,
-  });
 
   const notify = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 5000);
   }, []);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await fetchSuperAdminWorkspaceData();
-      setWorkspace(data);
-    } catch (err) {
-      notify(err?.message || 'Unable to load Super Admin workspace data.');
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const { data: rawWorkspace, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db || !user?.uid) return null;
+      return {
+        users: { type: 'collection', query: query(collection(db, 'users'), limit(300)), sort: sortByIsoDesc },
+        candidates: { type: 'collection', query: query(collection(db, 'candidates'), limit(300)), sort: sortByIsoDesc },
+        staff: { type: 'collection', query: query(collection(db, 'staff_profiles'), limit(200)), sort: sortByIsoDesc },
+        customRoles: { type: 'collection', query: query(collection(db, 'custom_roles'), limit(100)), sort: sortByIsoDesc },
+        teams: { type: 'collection', query: query(collection(db, 'teams'), limit(100)), sort: sortByIsoDesc },
+        tasks: { type: 'collection', query: query(collection(db, 'tasks'), limit(300)), sort: sortByIsoDesc },
+        taskHistory: { type: 'collection', query: query(collection(db, 'task_history'), limit(300)), sort: sortByIsoDesc },
+        candidateAssignments: { type: 'collection', query: query(collection(db, 'candidate_assignments'), limit(300)), sort: sortByIsoDesc },
+        vendors: { type: 'collection', query: query(collection(db, 'vendors'), limit(150)), sort: sortByIsoDesc },
+        approvedVendors: { type: 'collection', query: query(collection(db, 'approved_vendors'), limit(150)), sort: sortByIsoDesc },
+        corporateClients: { type: 'collection', query: query(collection(db, 'corporate_clients'), limit(150)), sort: sortByIsoDesc },
+        kycSubmissions: { type: 'collection', query: query(collection(db, 'kyc_submissions'), limit(150)), sort: sortByIsoDesc },
+        withdrawalRequests: { type: 'collection', query: query(collection(db, 'withdrawal_requests'), limit(150)), sort: sortByIsoDesc },
+        supportTickets: { type: 'collection', query: query(collection(db, 'support_tickets'), limit(150)), sort: sortByIsoDesc },
+        platformLogs: { type: 'collection', query: query(collection(db, 'platform_activity_logs'), limit(150)), sort: sortByIsoDesc },
+        auditLogs: { type: 'collection', query: query(collection(db, 'audit_logs'), limit(100)), sort: sortByIsoDesc },
+        systemConfig: { type: 'doc', ref: doc(db, 'system_config', 'platform_policy') },
+      };
+    },
+    INITIAL_SUPER_ADMIN_DATA,
+    [user?.uid]
+  );
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const workspace = useMemo(() => {
+    const vendorMap = new Map();
+    for (const v of [...(rawWorkspace.vendors || []), ...(rawWorkspace.approvedVendors || [])]) {
+      vendorMap.set(v.vendorUid || v.ownerUid || v.id, v);
+    }
+    return {
+      ...rawWorkspace,
+      vendors: Array.from(vendorMap.values()),
+      activityLogs: sortByIsoDesc([...(rawWorkspace.platformLogs || []), ...(rawWorkspace.auditLogs || [])]),
+    };
+  }, [rawWorkspace]);
+
+  // No-op refresh hook retained for child component compatibility (data updates live via onSnapshot)
+  const loadData = useCallback(() => Promise.resolve(), []);
 
   const metrics = useMemo(() => {
     const cands = workspace.candidates;
@@ -160,7 +189,7 @@ export default function SuperAdminDashboard() {
     const activeCandidates = cands.filter((c) =>
       ['Approved', 'Training Active', 'Training Completed', 'Work Active'].includes(c.lifecycleState)
     ).length;
-    const assignedCandidates = cands.filter((c) => Boolean(c.assignedHrUid)).length;
+    const assignedCandidates = cands.filter((c) => Boolean(c.assignedStaffUid || c.assignedHrUid)).length;
     const unassignedCandidates = cands.length - assignedCandidates;
     const activeStaff = staff.filter((s) => s.status === 'ACTIVE').length;
     const hrPendingTasks = tasks.filter(
@@ -224,6 +253,7 @@ export default function SuperAdminDashboard() {
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       profileMenuItems={SUPER_ADMIN_PROFILE_MENU}
+      syncStatus={syncStatus}
       notifications={[]}
     >
       {toast && (
@@ -254,11 +284,8 @@ export default function SuperAdminDashboard() {
               <Button variant="cta" size="sm" onClick={() => setActiveTab('staff')}>
                 Manage Staff
               </Button>
-              <Button variant="primary" size="sm" onClick={() => setActiveTab('tasks')}>
-                Assign Tasks
-              </Button>
-              <Button variant="outlineLight" size="sm" onClick={loadData} disabled={loading}>
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+              <Button variant="primary" size="sm" onClick={() => setActiveTab('candidates')}>
+                Assign Candidates
               </Button>
             </div>
           </div>
@@ -356,14 +383,13 @@ export default function SuperAdminDashboard() {
         />
       )}
 
-      {/* 5. CANDIDATE MANAGEMENT */}
+      {/* 5. CANDIDATE MANAGEMENT & SIMPLIFIED ASSIGNMENT */}
       {activeTab === 'candidates' && (
         <CandidateAssignmentPanel
           candidates={workspace.candidates}
           staff={workspace.staff}
-          teams={workspace.teams}
+          vendors={workspace.vendors}
           candidateAssignments={workspace.candidateAssignments}
-          onRefresh={loadData}
           onNotify={notify}
         />
       )}

@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
+import { doc } from 'firebase/firestore';
 import { Bell, CheckCircle2, Lock, Send, Settings, ShieldAlert } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
+import { db } from '../../lib/firebase';
+import { subscribeTrackedDoc } from '../../lib/realtimeFirestore';
 import { callSendPlatformAnnouncement } from '../../services/notificationsSupportService';
-import { callReadSystemConfig, callUpdateSystemConfig } from '../../services/hrAndAdminService';
+import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import { useAuth } from '../../context/AuthContext';
 
 export function AdminNotificationsBroadcastPanel({ onNotify }) {
@@ -145,19 +148,16 @@ export function AdminSystemConfigPanel({ onNotify }) {
   const [reason, setReason] = useState('');
 
   useEffect(() => {
-    if (!user || !['admin', 'super_admin'].includes(role || '')) return;
-    let active = true;
-    callReadSystemConfig('platform_policy')
-      .then((cfg) => {
-        if (!active || !cfg) return;
+    if (!db || !user || !['admin', 'super_admin'].includes(role || '')) return undefined;
+    const unsub = subscribeTrackedDoc(doc(db, 'system_config', 'platform_policy'), {
+      onData: (cfg) => {
+        if (!cfg) return;
         if (cfg.minWithdrawalInr !== undefined) setMinWithdrawalInr(String(cfg.minWithdrawalInr));
         if (cfg.defaultTrainingDays !== undefined) setDefaultTrainingDays(String(cfg.defaultTrainingDays));
         if (cfg.defaultMinHours !== undefined) setDefaultMinHours(String(cfg.defaultMinHours));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+      },
+    });
+    return () => unsub();
   }, [user, role]);
 
   const handleSave = async (e) => {

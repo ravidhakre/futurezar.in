@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { doc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { subscribeTrackedDoc } from '../../lib/realtimeFirestore';
 import {
   AlertCircle,
   AlertTriangle,
@@ -74,7 +77,7 @@ export default function SuperAdminAccountPanel({
   onNotify,
 }) {
   const navigate = useNavigate();
-  const { logout, refreshSession } = useAuth();
+  const { user, logout, refreshSession } = useAuth();
 
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -146,7 +149,25 @@ export default function SuperAdminAccountPanel({
 
   useEffect(() => {
     loadProfile();
-  }, [loadProfile]);
+    if (!db || !user?.uid) return undefined;
+    const unsub = subscribeTrackedDoc(doc(db, 'users', user.uid), {
+      onData: (docData) => {
+        if (!docData) return;
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: docData.displayName || prev.displayName,
+                mobile: docData.mobile || prev.mobile,
+                title: docData.title || prev.title,
+                location: docData.location || prev.location,
+              }
+            : prev
+        );
+      },
+    });
+    return () => unsub();
+  }, [loadProfile, user?.uid]);
 
   const strength = evaluatePasswordStrength(pwForm.newPassword);
 

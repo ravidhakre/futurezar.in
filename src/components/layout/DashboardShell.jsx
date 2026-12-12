@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import Logo from '../common/Logo';
+import LiveStatusBadge from '../common/LiveStatusBadge';
 import { useAuth } from '../../context/AuthContext';
 
 const ROLE_SWITCHER_OPTIONS = [
@@ -34,6 +35,7 @@ export default function DashboardShell({
   onSelectTab,
   notifications = [],
   profileMenuItems = null,
+  syncStatus = null,
   children,
 }) {
   const navigate = useNavigate();
@@ -286,6 +288,7 @@ export default function DashboardShell({
 
           {/* Right Header Controls */}
           <div className="flex items-center gap-2 sm:gap-3">
+            {syncStatus && <LiveStatusBadge status={syncStatus} />}
             {/* Notifications Popover */}
             <div className="relative" ref={notifRef}>
               <button

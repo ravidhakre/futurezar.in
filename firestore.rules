@@ -160,9 +160,16 @@ service cloud.firestore {
         'approvedAt',
         'assignedHrUid',
         'assignedHrName',
+        'assignedStaffUid',
+        'assignedStaffName',
+        'assignedStaffRole',
         'assignedTeamLeaderUid',
         'assignedTeamLeaderName',
         'assignedTeamId',
+        'assignedVendorUid',
+        'assignedVendorName',
+        'assignedProjectName',
+        'workStatus',
         'assignedAt',
         'assignedBy'
       ];
@@ -238,6 +245,7 @@ service cloud.firestore {
       allow read: if isOwner(candidateId)
         || isInternalStaff()
         || isActiveHrManager()
+        || (resource != null && isActiveStaff() && resource.data.get('assignedStaffUid', null) == uid())
         || (resource != null && isActiveHrExecutive() && resource.data.get('assignedHrUid', null) == uid())
         || (resource != null && isActiveTeamLeader() && resource.data.get('assignedTeamLeaderUid', null) == uid());
 
@@ -283,10 +291,18 @@ service cloud.firestore {
             'updatedAt'
           ])
         ) || (
-          // HR (Custom Claim or active assigned HR Executive / HR Manager) can update screening notes only
-          (isHr() || isActiveHrManager() || (isActiveHrExecutive() && resource.data.get('assignedHrUid', null) == uid()))
-          && protectedKeysUnchanged()
-          && changedKeysOnly(['screeningNotes', 'onboardingStage', 'updatedAt'])
+          // Assigned Active Staff Member (or HR / Team Leader for assigned candidate) can update permitted workStatus & notes only
+          (
+            (isActiveStaff() && resource.data.get('assignedStaffUid', null) == uid())
+            || (isActiveTeamLeader() && resource.data.get('assignedTeamLeaderUid', null) == uid())
+          )
+          && changedKeysOnly(['workStatus', 'screeningNotes', 'onboardingStage', 'updatedAt'])
+          && request.resource.data.get('workStatus', 'Pending') in ['Pending', 'In Progress', 'Completed']
+        ) || (
+          // HR (Custom Claim or active assigned HR Executive / HR Manager) can update screening notes & permitted work status
+          (isHr() || isActiveHrManager() || (isActiveHrExecutive() && (resource.data.get('assignedHrUid', null) == uid() || resource.data.get('assignedStaffUid', null) == uid())))
+          && changedKeysOnly(['screeningNotes', 'onboardingStage', 'workStatus', 'updatedAt'])
+          && request.resource.data.get('workStatus', 'Pending') in ['Pending', 'In Progress', 'Completed']
         ) || (
           // Management can update operational allocation notes only (cannot alter role/KYC/financials)
           isManagement()
@@ -325,9 +341,15 @@ service cloud.firestore {
             'bankDetails',
             'assignedHrUid',
             'assignedHrName',
+            'assignedStaffUid',
+            'assignedStaffName',
+            'assignedStaffRole',
             'assignedTeamLeaderUid',
             'assignedTeamLeaderName',
             'assignedTeamId',
+            'assignedVendorUid',
+            'assignedVendorName',
+            'assignedProjectName',
             'assignedAt',
             'assignedBy'
           ])
@@ -1181,7 +1203,8 @@ service cloud.firestore {
         || isAdminOrAbove()
         || isManagement()
         || (isSignedIn() && (
-          resource.data.get('assignedHrUid', null) == uid()
+          resource.data.get('assignedToUid', null) == uid()
+          || resource.data.get('assignedHrUid', null) == uid()
           || resource.data.get('assignedTeamLeaderUid', null) == uid()
         ));
       allow create: if isSuperAdmin();

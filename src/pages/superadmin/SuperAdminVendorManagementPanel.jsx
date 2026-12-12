@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, limit, query } from 'firebase/firestore';
 import {
   AlertCircle,
   Building2,
@@ -8,7 +9,6 @@ import {
   Filter,
   Mail,
   Power,
-  RefreshCw,
   Search,
   ShieldCheck,
   Users,
@@ -18,27 +18,109 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
+import LiveStatusBadge from '../../components/common/LiveStatusBadge';
 import { FormInput } from '../../components/common/FormControls';
+import { db } from '../../lib/firebase';
+import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
   checkOfficialEmailConfigStatus,
   decideVendorApplication,
-  fetchSuperAdminVendorManagementData,
   toggleApprovedVendorStatus,
 } from '../../services/vendorApplicationService';
 
+const INITIAL_VENDOR_ADMIN_DATA = {
+  appsRaw: [],
+  approvedRaw: [],
+  vendorsRaw: [],
+  historyRaw: [],
+  emailLogsRaw: [],
+  teamMembersRaw: [],
+  tasksRaw: [],
+  workReportsRaw: [],
+};
+
 export default function SuperAdminVendorManagementPanel({ onNotify }) {
-  const [view, setView] = useState('applications'); // applications | approved | email-logs
-  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState('applications');
   const [emailStatus, setEmailStatus] = useState(null);
-  const [data, setData] = useState({
-    applications: [],
-    approvedVendors: [],
-    history: [],
-    emailLogs: [],
-    teamMembers: [],
-    tasks: [],
-    workReports: [],
-  });
+
+  const { data: raw, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db) return null;
+      return {
+        appsRaw: { type: 'collection', query: query(collection(db, 'vendor_applications'), limit(300)) },
+        approvedRaw: { type: 'collection', query: query(collection(db, 'approved_vendors'), limit(250)) },
+        vendorsRaw: { type: 'collection', query: query(collection(db, 'vendors'), limit(250)) },
+        historyRaw: { type: 'collection', query: query(collection(db, 'vendor_application_history'), limit(300)) },
+        emailLogsRaw: { type: 'collection', query: query(collection(db, 'vendor_email_logs'), limit(200)) },
+        teamMembersRaw: { type: 'collection', query: query(collection(db, 'vendor_team_members'), limit(300)) },
+        tasksRaw: { type: 'collection', query: query(collection(db, 'vendor_tasks'), limit(300)) },
+        workReportsRaw: { type: 'collection', query: query(collection(db, 'vendor_work_reports'), limit(300)) },
+      };
+    },
+    INITIAL_VENDOR_ADMIN_DATA,
+    []
+  );
+
+  useEffect(() => {
+    checkOfficialEmailConfigStatus().then(setEmailStatus).catch(() => {});
+  }, []);
+
+  const data = useMemo(() => {
+    const applications = (raw.appsRaw || [])
+      .map((a) => ({
+        ...a,
+        submittedAtIso: serializeSnapshotTimestamp(a.submittedAt) || a.createdAtIso || '',
+        approvedAtIso: serializeSnapshotTimestamp(a.approvedAt) || '',
+        rejectedAtIso: serializeSnapshotTimestamp(a.rejectedAt) || '',
+      }))
+      .sort((a, b) => String(b.submittedAtIso || '').localeCompare(String(a.submittedAtIso || '')));
+
+    const approvedMap = new Map();
+    for (const av of raw.approvedRaw || []) {
+      approvedMap.set(av.vendorUid || av.id, {
+        ...av,
+        vendorUid: av.vendorUid || av.id,
+        approvedAtIso: serializeSnapshotTimestamp(av.approvedAt) || av.createdAtIso || '',
+      });
+    }
+    for (const v of raw.vendorsRaw || []) {
+      const vUid = v.ownerUid || v.id;
+      const existing = approvedMap.get(vUid);
+      if (existing) {
+        approvedMap.set(vUid, { ...v, ...existing, vendorUid: vUid });
+      } else {
+        approvedMap.set(vUid, {
+          ...v,
+          vendorUid: vUid,
+          accountStatus: v.approvalStatus === 'suspended' ? 'SUSPENDED' : 'ACTIVE',
+          approvedAtIso: v.createdAtIso || '',
+        });
+      }
+    }
+
+    const approvedVendors = Array.from(approvedMap.values()).sort((a, b) =>
+      String(b.approvedAtIso || '').localeCompare(String(a.approvedAtIso || ''))
+    );
+
+    const history = [...(raw.historyRaw || [])].sort((a, b) =>
+      String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || ''))
+    );
+    const emailLogs = [...(raw.emailLogsRaw || [])].sort((a, b) =>
+      String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || ''))
+    );
+
+    return {
+      applications,
+      approvedVendors,
+      history,
+      emailLogs,
+      teamMembers: raw.teamMembersRaw || [],
+      tasks: raw.tasksRaw || [],
+      workReports: raw.workReportsRaw || [],
+    };
+  }, [raw]);
+
+  const loadAll = () => Promise.resolve();
 
   // Filters for Applications view
   const [statusFilter, setStatusFilter] = useState('Pending');
@@ -56,26 +138,6 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
   const [selectedVendorProfile, setSelectedVendorProfile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [vmData, emailCfg] = await Promise.all([
-        fetchSuperAdminVendorManagementData(),
-        checkOfficialEmailConfigStatus(),
-      ]);
-      setData(vmData);
-      setEmailStatus(emailCfg);
-    } catch (err) {
-      if (onNotify) onNotify(err?.message || 'Unable to load Vendor Management data.');
-    } finally {
-      setLoading(false);
-    }
-  }, [onNotify]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
 
   const counts = useMemo(() => {
     const pending = data.applications.filter((a) =>
@@ -241,9 +303,7 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
             Review Vendor applications, approve or reject with permanent audit logs, trigger official emails from <strong>admin@futurezar.ai</strong>, and oversee approved Vendor teams.
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={loadAll} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
-        </Button>
+        <LiveStatusBadge status={syncStatus} />
       </div>
 
       {/* KPI Row */}

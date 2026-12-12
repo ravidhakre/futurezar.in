@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowRight,
@@ -10,39 +11,78 @@ import {
   Loader2,
   LogOut,
   MailCheck,
-  RefreshCw,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
+import LiveStatusBadge from '../../components/common/LiveStatusBadge';
 import { FormInput, FormSelect } from '../../components/common/FormControls';
 import Logo from '../../components/common/Logo';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { serializeSnapshotTimestamp, sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
   activateApprovedVendorAccount,
-  fetchOwnVendorApplicationState,
   resubmitVendorApplicationAfterRejection,
   submitAdditionalInfoForVendorApp,
 } from '../../services/vendorApplicationService';
+
+const INITIAL_STATUS_DATA = {
+  applicationsRaw: [],
+  approvedVendor: null,
+  vendorProfile: null,
+  history: [],
+  activeLock: null,
+};
 
 export default function VendorStatusPage() {
   useDocumentTitle('Vendor Application Status');
   const navigate = useNavigate();
   const { user, emailVerified, isAuthenticated, loading: authLoading, refreshSession, resendVerification, logout } = useAuth();
 
-  const [state, setState] = useState({
-    applications: [],
-    latestApplication: null,
-    approvedVendor: null,
-    vendorProfile: null,
-    history: [],
-    hasActiveLock: false,
-  });
-  const [loading, setLoading] = useState(true);
+  const { data: raw, loading, syncStatus } = useRealtimeBundle(
+    () => {
+      if (!db || !user?.uid) return null;
+      return {
+        applicationsRaw: {
+          type: 'collection',
+          query: query(collection(db, 'vendor_applications'), where('applicantUid', '==', user.uid), limit(25)),
+        },
+        approvedVendor: { type: 'doc', ref: doc(db, 'approved_vendors', user.uid) },
+        vendorProfile: { type: 'doc', ref: doc(db, 'vendors', user.uid) },
+        history: {
+          type: 'collection',
+          query: query(collection(db, 'vendor_application_history'), where('applicantUid', '==', user.uid), limit(50)),
+          sort: sortByIsoDesc,
+        },
+        activeLock: { type: 'doc', ref: doc(db, 'vendor_application_locks', user.uid) },
+      };
+    },
+    INITIAL_STATUS_DATA,
+    [user?.uid]
+  );
+
+  const state = useMemo(() => {
+    const applications = (raw.applicationsRaw || [])
+      .map((a) => ({
+        ...a,
+        submittedAtIso: serializeSnapshotTimestamp(a.submittedAt) || a.createdAtIso || '',
+      }))
+      .sort((a, b) => String(b.submittedAtIso || '').localeCompare(String(a.submittedAtIso || '')));
+    return {
+      applications,
+      latestApplication: applications[0] || null,
+      approvedVendor: raw.approvedVendor,
+      vendorProfile: raw.vendorProfile,
+      history: raw.history || [],
+      hasActiveLock: Boolean(raw.activeLock),
+    };
+  }, [raw]);
+
   const [activating, setActivating] = useState(false);
   const [resending, setResending] = useState(false);
   const [infoResponse, setInfoResponse] = useState('');
@@ -61,44 +101,27 @@ export default function VendorStatusPage() {
   });
   const [feedback, setFeedback] = useState(null);
 
-  const loadState = useCallback(async () => {
-    if (!user?.uid) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetchOwnVendorApplicationState(user.uid);
-      setState(res);
-      if (res.latestApplication) {
-        setReapplyForm({
-          businessName: res.latestApplication.businessName || '',
-          ownerName: res.latestApplication.ownerName || '',
-          mobile: res.latestApplication.mobile || '',
-          businessType: res.latestApplication.businessType || '',
-          gstNumber: res.latestApplication.gstNumber || '',
-          state: res.latestApplication.state || '',
-          city: res.latestApplication.city || '',
-          teamSize: res.latestApplication.teamSize || '',
-          industryExperience: res.latestApplication.industryExperience || '',
-        });
-      }
-      // If approved and already active & verified, route directly to Vendor Dashboard
-      if (res.approvedVendor?.status === 'APPROVED' && res.approvedVendor?.accountStatus === 'ACTIVE' && emailVerified) {
-        navigate('/vendor/dashboard', { replace: true });
-      }
-    } catch (err) {
-      setFeedback({ type: 'error', text: err?.message || 'Unable to load your Vendor application status.' });
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.uid, emailVerified, navigate]);
-
   useEffect(() => {
-    if (!authLoading) {
-      loadState();
+    const latest = state.latestApplication;
+    if (latest) {
+      setReapplyForm({
+        businessName: latest.businessName || '',
+        ownerName: latest.ownerName || '',
+        mobile: latest.mobile || '',
+        businessType: latest.businessType || '',
+        gstNumber: latest.gstNumber || '',
+        state: latest.state || '',
+        city: latest.city || '',
+        teamSize: latest.teamSize || '',
+        industryExperience: latest.industryExperience || '',
+      });
     }
-  }, [authLoading, loadState]);
+    if (state.approvedVendor?.status === 'APPROVED' && state.approvedVendor?.accountStatus === 'ACTIVE' && emailVerified) {
+      navigate('/vendor/dashboard', { replace: true });
+    }
+  }, [state.latestApplication, state.approvedVendor, emailVerified, navigate]);
+
+  const loadState = () => Promise.resolve();
 
   const handleActivate = async () => {
     setFeedback(null);
@@ -180,6 +203,7 @@ export default function VendorStatusPage() {
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
           <Logo size="sm" />
           <div className="flex items-center gap-3">
+            {isAuthenticated && <LiveStatusBadge status={syncStatus} />}
             <Link to="/" className="text-xs font-semibold text-[#64748B] hover:text-[#159BD7]">
               Back to Website
             </Link>
@@ -288,9 +312,7 @@ export default function VendorStatusPage() {
                     Applicant: {app?.ownerName || approved?.ownerName} • {user?.email}
                   </p>
                 </div>
-                <Button size="sm" variant="outline" onClick={loadState}>
-                  <RefreshCw className="h-3.5 w-3.5" /> Refresh Status
-                </Button>
+                <LiveStatusBadge status={syncStatus} />
               </div>
 
               {/* Email Verification Banner if not verified */}
