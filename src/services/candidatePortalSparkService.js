@@ -149,18 +149,27 @@ export function normalizeWorkReport(snapOrObj) {
     toIsoDateString(raw.date) ||
     toIsoDateString(raw.createdAt);
 
-  const submittedHours = Number(raw.submittedHours ?? raw.totalHours ?? raw.workingHours ?? 0) || 0;
-  const workingHours = Number(raw.workingHours ?? raw.totalHours ?? submittedHours) || 0;
+  const submittedHours = Number(raw.submittedHours ?? raw.recordingHours ?? raw.totalHours ?? raw.workingHours ?? 0) || 0;
+  const workingHours = Number(raw.workingHours ?? raw.recordingHours ?? raw.totalHours ?? submittedHours) || 0;
   const approvedHours = Number(raw.approvedHours ?? raw.billableHours ?? 0) || 0;
+  const rejectedHours = Number(raw.rejectedHours ?? 0) || 0;
+  const pendingHours =
+    raw.pendingHours !== undefined && raw.pendingHours !== null
+      ? Number(raw.pendingHours) || 0
+      : Math.max(0, Math.round((submittedHours - approvedHours - rejectedHours) * 10000) / 10000);
   const ratePerHour = Number(raw.ratePerHour ?? raw.applicableHourlyRate ?? raw.hourlyRateInr ?? 0) || 0;
-  const calculatedAmount =
-    raw.calculatedAmount !== undefined && raw.calculatedAmount !== null
-      ? Number(raw.calculatedAmount) || 0
-      : Math.round(approvedHours * ratePerHour * 100) / 100;
 
   const approvalStatus = String(
     raw.approvalStatus || raw.status || (approvedHours > 0 ? 'Approved' : 'Pending')
   ).trim();
+  const isApproved = approvalStatus.toLowerCase() === 'approved';
+  const calculatedAmount = isApproved
+    ? raw.approvedAmount !== undefined && raw.approvedAmount !== null
+      ? Number(raw.approvedAmount) || 0
+      : raw.calculatedAmount !== undefined && raw.calculatedAmount !== null
+        ? Number(raw.calculatedAmount) || 0
+        : Math.round(approvedHours * ratePerHour * 100) / 100
+    : 0;
   const workStatus = String(raw.workStatus || raw.status || approvalStatus || 'Submitted').trim();
 
   return {
@@ -170,13 +179,19 @@ export function normalizeWorkReport(snapOrObj) {
     project: raw.projectName || raw.projectTitle || raw.project || raw.projectId || 'General Work',
     industry: raw.industry || 'General',
     workingHours,
+    recordingHours: workingHours,
     submittedHours,
     approvedHours,
+    rejectedHours,
+    pendingHours,
     ratePerHour,
     calculatedAmount,
+    approvedAmount: calculatedAmount,
     workStatus,
     approvalStatus,
     status: raw.status || approvalStatus,
+    walletCredited: Boolean(raw.walletCredited),
+    externalReportRef: raw.externalReportRef || '',
     remarks: raw.remarks || raw.reviewNotes || raw.notes || '',
     sourceCompany: raw.sourceCompany || '',
     batchId: raw.batchId || raw.sourceBatchId || '',
@@ -239,6 +254,7 @@ export function computeCandidateDashboardMetrics(
   let thisWeekWorkingHours = 0;
   let thisMonthWorkingHours = 0;
   let totalApprovedHours = 0;
+  let totalRejectedHours = 0;
   let pendingApprovalHours = 0;
   let reportsApprovedEarnings = 0;
   let reportsPendingEarnings = 0;
@@ -246,6 +262,7 @@ export function computeCandidateDashboardMetrics(
   for (const r of workReports) {
     const hrs = Number(r.workingHours || 0);
     const appHrs = Number(r.approvedHours || 0);
+    const rejHrs = Number(r.rejectedHours || 0);
     const subHrs = Number(r.submittedHours || hrs);
     const isApproved = String(r.approvalStatus || '').toLowerCase() === 'approved';
     const isRejected = String(r.approvalStatus || '').toLowerCase() === 'rejected';
@@ -262,8 +279,12 @@ export function computeCandidateDashboardMetrics(
     }
 
     totalApprovedHours += appHrs;
+    totalRejectedHours += rejHrs;
     if (!isApproved && !isRejected) {
-      const pendingHrs = Math.max(0, subHrs - appHrs);
+      const pendingHrs =
+        r.pendingHours !== undefined && r.pendingHours !== null
+          ? Number(r.pendingHours) || 0
+          : Math.max(0, subHrs - appHrs - rejHrs);
       pendingApprovalHours += pendingHrs;
       reportsPendingEarnings += pendingHrs * Number(r.ratePerHour || 0);
     }
@@ -323,6 +344,7 @@ export function computeCandidateDashboardMetrics(
     thisWeekWorkingHours: round2(thisWeekWorkingHours),
     thisMonthWorkingHours: round2(thisMonthWorkingHours),
     totalApprovedHours: round2(totalApprovedHours),
+    totalRejectedHours: round2(totalRejectedHours),
     pendingApprovalHours: round2(pendingApprovalHours),
     totalApprovedEarnings: round2(totalApprovedEarnings),
     pendingEarnings: round2(pendingEarnings),

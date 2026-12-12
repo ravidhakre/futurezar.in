@@ -5,6 +5,7 @@ import {
   FileBarChart2,
   LayoutDashboard,
   Loader2,
+  Smartphone,
   User,
   Wallet,
 } from 'lucide-react';
@@ -22,16 +23,18 @@ import {
 } from '../../services/candidatePortalSparkService';
 
 import CandidateSimplifiedOverview from './sections/CandidateSimplifiedOverview';
+import CandidateRecordingAppPage from './sections/CandidateRecordingAppPage';
 import CandidateReportsPage from './sections/CandidateReportsPage';
 import CandidateWalletPage from './sections/CandidateWalletPage';
 import CandidateSimplifiedProfile from './sections/CandidateSimplifiedProfile';
 
 /**
- * Simplified Candidate Portal Navigation (4 Core Sections)
+ * Candidate Portal Navigation (5 Core Sections)
  * Live Firestore `onSnapshot()` powered — zero manual refresh required.
  */
 export const CANDIDATE_PRIMARY_NAV = [
   { id: 'overview', path: '/candidate/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'recording-app', path: '/candidate/recording-app', label: 'Recording App & Instructions', icon: Smartphone },
   { id: 'reports', path: '/candidate/reports', label: 'Reports', icon: FileBarChart2 },
   { id: 'wallet', path: '/candidate/wallet', label: 'Wallet', icon: Wallet },
   { id: 'profile', path: '/candidate/profile', label: 'My Profile', icon: User },
@@ -39,6 +42,9 @@ export const CANDIDATE_PRIMARY_NAV = [
 
 export const CANDIDATE_ROUTE_MAP = {
   '/candidate/dashboard': 'overview',
+  '/candidate/recording-app': 'recording-app',
+  '/candidate/tutorials': 'recording-app',
+  '/candidate/app-download': 'recording-app',
   '/candidate/reports': 'reports',
   '/candidate/wallet': 'wallet',
   '/candidate/profile': 'profile',
@@ -51,15 +57,13 @@ export const CANDIDATE_ROUTE_MAP = {
   '/candidate/agreement': 'overview',
   '/candidate/training': 'overview',
   '/candidate/projects': 'overview',
-  '/candidate/recording-app': 'overview',
-  '/candidate/tutorials': 'overview',
   '/candidate/notifications': 'overview',
   '/candidate/support': 'overview',
-  '/candidate/app-download': 'overview',
 };
 
 const TAB_TO_ROUTE = {
   overview: '/candidate/dashboard',
+  'recording-app': '/candidate/recording-app',
   reports: '/candidate/reports',
   wallet: '/candidate/wallet',
   profile: '/candidate/profile',
@@ -67,6 +71,7 @@ const TAB_TO_ROUTE = {
 
 const CANDIDATE_PROFILE_MENU = [
   { label: 'My Profile', icon: User, tabId: 'profile' },
+  { label: 'Recording App & Guides', icon: Smartphone, tabId: 'recording-app' },
   { label: 'Wallet & Withdrawals', icon: Wallet, tabId: 'wallet' },
   { label: 'Work Reports', icon: FileBarChart2, tabId: 'reports' },
 ];
@@ -79,6 +84,8 @@ const INITIAL_CANDIDATE_DATA = {
   walletTransactionsRaw: [],
   withdrawalRequestsRaw: [],
   withdrawalLock: null,
+  recordingAppConfig: null,
+  publishedInstructions: [],
 };
 
 export default function CandidatePortal() {
@@ -110,6 +117,12 @@ export default function CandidatePortal() {
           query: query(collection(db, 'withdrawal_requests'), where('candidateUid', '==', uid), limit(150)),
         },
         withdrawalLock: { type: 'doc', ref: doc(db, 'withdrawal_locks', uid) },
+        recordingAppConfig: { type: 'doc', ref: doc(db, 'recording_app_config', 'current') },
+        publishedInstructions: {
+          type: 'collection',
+          query: query(collection(db, 'recording_instructions'), where('status', '==', 'PUBLISHED'), limit(100)),
+          sort: (items) => [...items].sort((a, b) => Number(a.orderIndex || 999) - Number(b.orderIndex || 999)),
+        },
       };
     },
     INITIAL_CANDIDATE_DATA,
@@ -203,6 +216,7 @@ export default function CandidatePortal() {
       education: p.education || '',
       workPreference: p.workPreference || '',
       preferredIndustry: p.preferredIndustry || '',
+      preferredLanguage: p.preferredLanguage || '',
       recordingDevice: p.recordingDevice || null,
       lifecycleState: p.lifecycleState || 'Active',
       accountStatus: p.workStatus || p.accountStatus || p.lifecycleState || 'Active',
@@ -282,6 +296,16 @@ export default function CandidatePortal() {
           payoutProfile={payoutProfile}
           loading={loading}
           onRefresh={noopRefresh}
+          onNavigate={navigate}
+        />
+      )}
+
+      {activeTab === 'recording-app' && (
+        <CandidateRecordingAppPage
+          authUid={user?.uid || null}
+          profile={activeProfile}
+          appConfig={raw.recordingAppConfig}
+          instructions={raw.publishedInstructions || []}
           onNavigate={navigate}
         />
       )}

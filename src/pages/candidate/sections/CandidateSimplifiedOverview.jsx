@@ -9,9 +9,11 @@ import {
   Hourglass,
   IndianRupee,
   RefreshCw,
+  Smartphone,
   Timer,
   User,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { Card, KpiCard } from '../../../components/common/Card';
 import Badge from '../../../components/common/Badge';
@@ -87,14 +89,14 @@ export default function CandidateSimplifiedOverview({
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <Button variant="cta" size="sm" onClick={() => onNavigate('/candidate/wallet')}>
-              <Wallet className="h-4 w-4" /> Open Wallet
+            <Button variant="cta" size="sm" onClick={() => onNavigate('/candidate/recording-app')}>
+              <Smartphone className="h-4 w-4" /> Recording App &amp; Guides
             </Button>
             <Button variant="primary" size="sm" onClick={() => onNavigate('/candidate/reports')}>
-              <FileBarChart2 className="h-4 w-4" /> View Reports
+              <FileBarChart2 className="h-4 w-4" /> My Reports
             </Button>
-            <Button variant="outlineLight" size="sm" onClick={onRefresh} disabled={loading}>
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            <Button variant="outlineLight" size="sm" onClick={() => onNavigate('/candidate/wallet')}>
+              <Wallet className="h-4 w-4" /> Wallet
             </Button>
           </div>
         </div>
@@ -160,6 +162,13 @@ export default function CandidateSimplifiedOverview({
             subtitle="Awaiting review"
             tone="orange"
             icon={Hourglass}
+          />
+          <KpiCard
+            label="Rejected Hours"
+            value={formatHours(metrics.totalRejectedHours)}
+            subtitle="Did not pass quality check"
+            tone="orange"
+            icon={XCircle}
           />
         </div>
       </div>

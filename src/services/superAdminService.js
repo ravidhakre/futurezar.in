@@ -39,6 +39,10 @@ export const DEFAULT_PERMISSION_CATALOG = [
   { key: 'teams.manage', label: 'Create & Manage Teams (Super Admin)' },
   { key: 'staff.manage', label: 'Create, Activate & Configure Staff (Super Admin)' },
   { key: 'roles.manage', label: 'Create Custom Roles & Permissions (Super Admin)' },
+  { key: 'reports.upload', label: 'Upload & Import Excel/CSV Work Reports' },
+  { key: 'reports.view', label: 'View Candidate Work Reports & Upload History' },
+  { key: 'reports.correct', label: 'Correct Eligible Work Reports (Audit Trail)' },
+  { key: 'instructions.manage', label: 'Manage Recording App Instructions & Tutorials' },
   { key: 'settings.manage', label: 'Modify Platform Settings (Super Admin)' },
 ];
 

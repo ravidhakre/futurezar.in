@@ -117,6 +117,10 @@ service cloud.firestore {
       return isActiveStaff() && activeStaffRole() == 'finance_executive';
     }
 
+    function hasStaffPermission(perm) {
+      return isActiveStaff() && perm in staffProfileData().get('permissions', []);
+    }
+
     // -------------------------------------------------------------------------
     // Protected & Immutable Field Guards
     // -------------------------------------------------------------------------
@@ -287,6 +291,7 @@ service cloud.firestore {
             'education',
             'workPreference',
             'preferredIndustry',
+            'preferredLanguage',
             'recordingDevice',
             'updatedAt'
           ])
@@ -539,24 +544,79 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 8. Reporting, Daily Payment Ledger & Reconciliation (Server-Write-Only)
-    //    All financial & reporting writes MUST flow through trusted Cloud Functions.
+    // 8. Reporting, Excel Upload Center, Revisions, Recording App & Instructions
+    //    Spark-Compatible Controls:
+    //    - Only Super Admin or explicitly permissioned staff (`reports.upload` / `reports.correct`)
+    //      may import/correct work reports. Candidates and vendors strictly denied.
+    //    - Report creation MUST have `walletCredited == false` (never auto-credits wallet).
+    //    - Once `walletCredited == true`, report is permanently locked against modification.
+    //    - Financial ledgers (`daily_payment_ledger`, `period_reconciliations`, etc.) remain server-only.
     // -------------------------------------------------------------------------
     match /work_report_batches/{batchId} {
-      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
-      allow write: if false;
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin'])
+        || hasStaffPermission('reports.view')
+        || hasStaffPermission('reports.upload');
+      allow create: if isSuperAdmin() || hasStaffPermission('reports.upload');
+      allow update, delete: if false;
     }
 
     match /work_reports/{reportId} {
       allow read: if (isSignedIn() && resource.data.candidateUid == uid())
         || hasAnyRole(['management', 'admin', 'super_admin'])
-        || isActiveFinanceStaff();
-      allow write: if false;
+        || isActiveFinanceStaff()
+        || hasStaffPermission('reports.view')
+        || hasStaffPermission('reports.upload');
+
+      allow create: if (isSuperAdmin() || hasStaffPermission('reports.upload'))
+        && request.resource.data.candidateUid is string
+        && request.resource.data.get('walletCredited', false) == false;
+
+      allow update: if resource != null && (
+        (
+          isSuperAdmin()
+          && resource.data.get('walletCredited', false) != true
+          && request.resource.data.candidateUid == resource.data.candidateUid
+        ) || (
+          hasStaffPermission('reports.correct')
+          && resource.data.get('walletCredited', false) != true
+          && resource.data.get('lockedApproved', false) != true
+          && request.resource.data.get('walletCredited', false) == false
+          && request.resource.data.candidateUid == resource.data.candidateUid
+        )
+      );
+
+      allow delete: if false;
     }
 
     match /work_report_revisions/{revisionId} {
-      allow read: if hasAnyRole(['management', 'admin', 'super_admin']);
-      allow write: if false;
+      allow read: if hasAnyRole(['management', 'admin', 'super_admin'])
+        || hasStaffPermission('reports.view')
+        || hasStaffPermission('reports.correct');
+      allow create: if (isSuperAdmin() || hasStaffPermission('reports.correct'))
+        && request.resource.data.actorUid == uid();
+      allow update, delete: if false;
+    }
+
+    match /unmatched_work_reports/{recordId} {
+      allow read: if isSuperAdmin()
+        || hasStaffPermission('reports.upload')
+        || hasStaffPermission('reports.view');
+      allow create, update: if isSuperAdmin() || hasStaffPermission('reports.upload');
+      allow delete: if false;
+    }
+
+    match /recording_app_config/{configId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /recording_instructions/{instructionId} {
+      allow read: if (isSignedIn() && resource.data.get('status', '') == 'PUBLISHED')
+        || isSuperAdmin()
+        || hasStaffPermission('instructions.manage');
+      allow create, update: if isSuperAdmin() || hasStaffPermission('instructions.manage');
+      allow delete: if false;
     }
 
     match /daily_payment_ledger/{entryId} {

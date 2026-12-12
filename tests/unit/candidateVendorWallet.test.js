@@ -20,9 +20,10 @@ import {
 } from '../../src/services/vendorPortalService';
 
 describe('FutureZar Candidate & Vendor Portal Simplification — Unit Tests', () => {
-  it('exposes exactly 4 main sections in Candidate Portal and 6 main sections in Vendor Portal', () => {
+  it('exposes the 5 core sections in Candidate Portal (including Recording App & Instructions) and 6 sections in Vendor Portal', () => {
     expect(CANDIDATE_PRIMARY_NAV.map((n) => n.label)).toEqual([
       'Dashboard',
+      'Recording App & Instructions',
       'Reports',
       'Wallet',
       'My Profile',

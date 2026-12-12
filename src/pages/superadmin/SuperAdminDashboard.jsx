@@ -2,15 +2,19 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { collection, doc, limit, query } from 'firebase/firestore';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
+  BookOpen,
   Briefcase,
   Building2,
   CheckCircle2,
-  ClipboardList,
   Clock,
   CreditCard,
   Eye,
+  FileBarChart2,
+  FileSpreadsheet,
   HelpCircle,
+  History,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -20,6 +24,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   User,
   UserCheck,
   UserCog,
@@ -41,11 +46,20 @@ import {
   StaffManagementPanel,
   TeamManagementPanel,
 } from './StaffAndRolesPanel';
-import TaskAssignmentPanel from './TaskAssignmentPanel';
 import CandidateAssignmentPanel from './CandidateAssignmentPanel';
 import SuperAdminAccountPanel from './SuperAdminAccountPanel';
 import SuperAdminFinancePanel from './SuperAdminFinancePanel';
 import SuperAdminVendorManagementPanel from './SuperAdminVendorManagementPanel';
+import {
+  CandidateReportOverviewPanel,
+  UnmatchedReportsPanel,
+  UploadHistoryPanel,
+  WorkReportUploadCenterPanel,
+} from './WorkReportUploadCenterPanel';
+import {
+  InstructionManagementPanel,
+  RecordingAppSettingsPanel,
+} from './RecordingAppAndInstructionsPanel';
 import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
 
 const NAV_GROUPS = [
@@ -55,7 +69,17 @@ const NAV_GROUPS = [
       { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
       { id: 'staff', label: 'Staff Management', icon: Users },
       { id: 'roles', label: 'Role & Permission Management', icon: KeyRound },
-      { id: 'tasks', label: 'Task & Work Assignment', icon: ClipboardList },
+    ],
+  },
+  {
+    title: 'WORK REPORTS & RECORDING APP',
+    items: [
+      { id: 'report-upload', label: 'Work Report Upload Center', icon: FileSpreadsheet },
+      { id: 'upload-history', label: 'Upload History', icon: History },
+      { id: 'unmatched-reports', label: 'Unmatched Report Records', icon: AlertTriangle },
+      { id: 'candidate-reports', label: 'Candidate Report Overview', icon: FileBarChart2 },
+      { id: 'recording-app', label: 'Recording App Settings', icon: Smartphone },
+      { id: 'instructions', label: 'Instruction & Tutorial Management', icon: BookOpen },
     ],
   },
   {
@@ -121,6 +145,12 @@ const INITIAL_SUPER_ADMIN_DATA = {
   platformLogs: [],
   auditLogs: [],
   systemConfig: null,
+  workReports: [],
+  workReportBatches: [],
+  unmatchedReports: [],
+  workReportRevisions: [],
+  recordingAppConfig: null,
+  recordingInstructions: [],
 };
 
 export default function SuperAdminDashboard() {
@@ -158,6 +188,16 @@ export default function SuperAdminDashboard() {
         platformLogs: { type: 'collection', query: query(collection(db, 'platform_activity_logs'), limit(150)), sort: sortByIsoDesc },
         auditLogs: { type: 'collection', query: query(collection(db, 'audit_logs'), limit(100)), sort: sortByIsoDesc },
         systemConfig: { type: 'doc', ref: doc(db, 'system_config', 'platform_policy') },
+        workReports: { type: 'collection', query: query(collection(db, 'work_reports'), limit(500)), sort: sortByIsoDesc },
+        workReportBatches: { type: 'collection', query: query(collection(db, 'work_report_batches'), limit(150)), sort: sortByIsoDesc },
+        unmatchedReports: { type: 'collection', query: query(collection(db, 'unmatched_work_reports'), limit(300)), sort: sortByIsoDesc },
+        workReportRevisions: { type: 'collection', query: query(collection(db, 'work_report_revisions'), limit(200)), sort: sortByIsoDesc },
+        recordingAppConfig: { type: 'doc', ref: doc(db, 'recording_app_config', 'current') },
+        recordingInstructions: {
+          type: 'collection',
+          query: query(collection(db, 'recording_instructions'), limit(150)),
+          sort: (items) => [...items].sort((a, b) => Number(a.orderIndex || 999) - Number(b.orderIndex || 999)),
+        },
       };
     },
     INITIAL_SUPER_ADMIN_DATA,
@@ -287,11 +327,14 @@ export default function SuperAdminDashboard() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="cta" size="sm" onClick={() => setActiveTab('staff')}>
-                Manage Staff
+              <Button variant="cta" size="sm" onClick={() => setActiveTab('report-upload')}>
+                Upload Excel Report
               </Button>
-              <Button variant="primary" size="sm" onClick={() => setActiveTab('candidates')}>
-                Assign Candidates
+              <Button variant="primary" size="sm" onClick={() => setActiveTab('recording-app')}>
+                Recording App &amp; Guides
+              </Button>
+              <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('candidates')}>
+                Candidates
               </Button>
             </div>
           </div>
@@ -333,20 +376,20 @@ export default function SuperAdminDashboard() {
 
             <Card>
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Task Activity</h2>
-                <Button size="sm" variant="ghost" onClick={() => setActiveTab('tasks')}>Open Tasks</Button>
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Excel Report Uploads</h2>
+                <Button size="sm" variant="ghost" onClick={() => setActiveTab('report-upload')}>Upload Center</Button>
               </div>
               <div className="mt-4 space-y-2.5">
-                {workspace.tasks.length === 0 ? (
-                  <p className="text-xs text-[#64748B]">No tasks assigned yet. Create a task from Task &amp; Work Assignment.</p>
+                {workspace.workReportBatches.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">No Excel reports uploaded yet. Open Work Report Upload Center to import and auto-distribute candidate reports.</p>
                 ) : (
-                  workspace.tasks.slice(0, 5).map((t) => (
-                    <div key={t.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
+                  workspace.workReportBatches.slice(0, 5).map((b) => (
+                    <div key={b.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
                       <div>
-                        <div className="font-bold text-[#16324F]">{t.title}</div>
-                        <div className="text-[#64748B]">Assignee: {t.assigneeName || t.teamName || '—'} • Due: {t.deadline || 'None'}</div>
+                        <div className="font-bold text-[#16324F]">{b.fileName || b.uploadId || b.id}</div>
+                        <div className="text-[#64748B]">Imported: {b.importedCount ?? 0} • Unmatched/Conflict: {(b.unmatchedCount ?? 0) + (b.conflictCount ?? 0)}</div>
                       </div>
-                      <Badge autoStatus>{t.status}</Badge>
+                      <Badge autoStatus>{b.batchStatus || 'COMPLETED'}</Badge>
                     </div>
                   ))
                 )}
@@ -378,14 +421,48 @@ export default function SuperAdminDashboard() {
         />
       )}
 
-      {/* 4. TASK & WORK ASSIGNMENT */}
-      {activeTab === 'tasks' && (
-        <TaskAssignmentPanel
-          tasks={workspace.tasks}
-          taskHistory={workspace.taskHistory}
-          staff={workspace.staff}
-          teams={workspace.teams}
-          onRefresh={loadData}
+      {/* 4A-4F. WORK REPORTS UPLOAD CENTER, HISTORY, UNMATCHED, OVERVIEW, RECORDING APP & INSTRUCTIONS */}
+      {activeTab === 'report-upload' && (
+        <WorkReportUploadCenterPanel
+          candidates={workspace.candidates}
+          existingReports={workspace.workReports}
+          onNotify={notify}
+          onOpenHistory={() => setActiveTab('upload-history')}
+          onOpenUnmatched={() => setActiveTab('unmatched-reports')}
+        />
+      )}
+
+      {activeTab === 'upload-history' && (
+        <UploadHistoryPanel batches={workspace.workReportBatches} />
+      )}
+
+      {activeTab === 'unmatched-reports' && (
+        <UnmatchedReportsPanel
+          unmatchedRecords={workspace.unmatchedReports}
+          candidates={workspace.candidates}
+          onNotify={notify}
+        />
+      )}
+
+      {activeTab === 'candidate-reports' && (
+        <CandidateReportOverviewPanel
+          workReports={workspace.workReports}
+          revisions={workspace.workReportRevisions}
+          isSuperAdmin
+          onNotify={notify}
+        />
+      )}
+
+      {activeTab === 'recording-app' && (
+        <RecordingAppSettingsPanel
+          appConfig={workspace.recordingAppConfig}
+          onNotify={notify}
+        />
+      )}
+
+      {activeTab === 'instructions' && (
+        <InstructionManagementPanel
+          instructions={workspace.recordingInstructions}
           onNotify={notify}
         />
       )}

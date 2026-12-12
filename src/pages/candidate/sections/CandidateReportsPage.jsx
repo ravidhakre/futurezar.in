@@ -65,9 +65,10 @@ export default function CandidateReportsPage({
         workingHours: acc.workingHours + Number(r.workingHours || 0),
         submittedHours: acc.submittedHours + Number(r.submittedHours || 0),
         approvedHours: acc.approvedHours + Number(r.approvedHours || 0),
+        rejectedHours: acc.rejectedHours + Number(r.rejectedHours || 0),
         amount: acc.amount + Number(r.calculatedAmount || 0),
       }),
-      { workingHours: 0, submittedHours: 0, approvedHours: 0, amount: 0 }
+      { workingHours: 0, submittedHours: 0, approvedHours: 0, rejectedHours: 0, amount: 0 }
     );
   }, [filteredReports]);
 
@@ -255,7 +256,7 @@ export default function CandidateReportsPage({
       </Card>
 
       {/* Filtered Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
           <div className="text-xs font-semibold text-[#64748B]">Filtered Reports</div>
           <div className="mt-1 font-display text-xl font-extrabold text-[#16324F]">{filteredReports.length}</div>
@@ -273,7 +274,13 @@ export default function CandidateReportsPage({
           </div>
         </div>
         <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
-          <div className="text-xs font-semibold text-[#64748B]">Calculated Amount</div>
+          <div className="text-xs font-semibold text-[#64748B]">Rejected Hours</div>
+          <div className="mt-1 font-display text-xl font-extrabold text-rose-600">
+            {summary.rejectedHours.toFixed(1)} hrs
+          </div>
+        </div>
+        <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
+          <div className="text-xs font-semibold text-[#64748B]">Approved Earnings</div>
           <div className="mt-1 font-display text-xl font-extrabold text-emerald-700">
             {formatCurrency(summary.amount)}
           </div>
@@ -289,8 +296,7 @@ export default function CandidateReportsPage({
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3">Project / Work</th>
                 <th className="px-4 py-3">Working Hrs</th>
-                <th className="px-4 py-3">Submitted Hrs</th>
-                <th className="px-4 py-3">Approved Hrs</th>
+                <th className="px-4 py-3">Approved / Rej</th>
                 <th className="px-4 py-3">Rate / Hr</th>
                 <th className="px-4 py-3">Calculated Amt</th>
                 <th className="px-4 py-3">Status</th>
@@ -301,7 +307,7 @@ export default function CandidateReportsPage({
             <tbody className="divide-y divide-[#E5EAF0] bg-white">
               {filteredReports.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-10 text-center text-sm text-[#64748B]">
+                  <td colSpan={9} className="px-4 py-10 text-center text-sm text-[#64748B]">
                     {workReports.length === 0
                       ? 'No work reports found in Firestore for your account yet.'
                       : 'No reports match your selected filter criteria.'}
@@ -316,8 +322,11 @@ export default function CandidateReportsPage({
                       <div className="text-[11px] text-[#64748B]">{r.industry}</div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-medium text-[#16324F]">{r.workingHours}h</td>
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-[#16324F]">{r.submittedHours}h</td>
-                    <td className="whitespace-nowrap px-4 py-3 font-bold text-[#159BD7]">{r.approvedHours}h</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <span className="font-bold text-[#159BD7]">{r.approvedHours}h</span>
+                      <span className="text-[#94A3B8]"> / </span>
+                      <span className="font-semibold text-rose-600">{r.rejectedHours || 0}h</span>
+                    </td>
                     <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
                       {r.ratePerHour > 0 ? `${formatCurrency(r.ratePerHour)}/hr` : '—'}
                     </td>
@@ -380,8 +389,10 @@ export default function CandidateReportsPage({
                 </div>
               </div>
               <div>
-                <div className="text-[#64748B]">Approved Hours</div>
-                <div className="mt-0.5 font-bold text-[#159BD7]">{selectedReport.approvedHours} hrs</div>
+                <div className="text-[#64748B]">Approved / Rejected / Pending</div>
+                <div className="mt-0.5 font-bold text-[#159BD7]">
+                  {selectedReport.approvedHours}h / <span className="text-rose-600">{selectedReport.rejectedHours || 0}h</span> / <span className="text-amber-600">{selectedReport.pendingHours || 0}h</span>
+                </div>
               </div>
               <div>
                 <div className="text-[#64748B]">Applicable Hourly Rate</div>
