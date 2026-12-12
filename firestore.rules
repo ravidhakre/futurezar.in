@@ -105,6 +105,10 @@ service cloud.firestore {
       return hasRole('team_leader') || (isActiveStaff() && activeStaffRole() == 'team_leader');
     }
 
+    function isActiveFinanceStaff() {
+      return isActiveStaff() && activeStaffRole() == 'finance_executive';
+    }
+
     // -------------------------------------------------------------------------
     // Protected & Immutable Field Guards
     // -------------------------------------------------------------------------
@@ -386,7 +390,7 @@ service cloud.firestore {
     // 4. vendors/{vendorId} — Vendor Partner Records (Isolated per Vendor)
     // -------------------------------------------------------------------------
     match /vendors/{vendorId} {
-      allow read: if (isVendor() && resource.data.ownerUid == uid())
+      allow read: if (isVendor() && (vendorId == uid() || (resource != null && resource.data.ownerUid == uid())))
         || hasAnyRole(['management', 'admin', 'super_admin']);
 
       allow create: if isVendor()
@@ -515,7 +519,8 @@ service cloud.firestore {
 
     match /work_reports/{reportId} {
       allow read: if (isSignedIn() && resource.data.candidateUid == uid())
-        || hasAnyRole(['management', 'admin', 'super_admin']);
+        || hasAnyRole(['management', 'admin', 'super_admin'])
+        || isActiveFinanceStaff();
       allow write: if false;
     }
 
@@ -673,27 +678,265 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 13. Phase 2E — Wallet, Transactions, Withdrawals & Company Receivables (Server-Write-Only)
-    //     HR, Management, Vendor, Corporate denied financial ledgers; zero direct balance mutations.
+    // 13. Wallet, Transactions, Withdrawals, Payout Profiles & Receivables
+    //     HR, Management, Vendor, Corporate denied financial ledgers; zero candidate balance edits.
+    //     Spark-compatible controls:
+    //     - `candidate_payout_profiles/{uid}`: Owner write/read + Finance/Super Admin read only.
+    //     - `withdrawal_locks/{uid}`: Atomic single-pending-request lock (prevent duplicates/double-spend).
+    //     - `withdrawal_requests/{id}`: Candidate create `Requested` >= ₹1,000 <= balance + bankReady;
+    //       only Super Admin may update statuses; delete permanently blocked.
+    //     - `wallet_accounts` & append-only `wallet_transactions`: Super Admin write only.
     // -------------------------------------------------------------------------
+    match /candidate_payout_profiles/{candidateUid} {
+      allow read: if isOwner(candidateUid) || isSuperAdmin() || isActiveFinanceStaff();
+
+      allow create, update: if isOwner(candidateUid)
+        && (isCandidate() || tokenRole() == null)
+        && request.resource.data.candidateUid == uid()
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'candidateUid',
+          'panNumber',
+          'panMasked',
+          'panConsentAccepted',
+          'panUpdatedAt',
+          'accountHolderName',
+          'bankName',
+          'accountNumber',
+          'maskedAccountNumber',
+          'ifscCode',
+          'accountType',
+          'bankConsentAccepted',
+          'bankReady',
+          'bankUpdatedAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /withdrawal_locks/{candidateUid} {
+      allow read: if isOwner(candidateUid) || isSuperAdmin() || isActiveFinanceStaff();
+
+      allow create: if isOwner(candidateUid)
+        && (isCandidate() || tokenRole() == null)
+        && request.resource.data.candidateUid == uid()
+        && request.resource.data.withdrawalId is string
+        && existsAfter(/databases/$(database)/documents/withdrawal_requests/$(request.resource.data.withdrawalId))
+        && hasOnlyKeys(['candidateUid', 'withdrawalId', 'amountInr', 'createdAt']);
+
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
     match /wallet_accounts/{candidateUid} {
-      allow read: if isOwner(candidateUid) || isAdminOrAbove();
-      allow write: if false;
+      allow read: if isOwner(candidateUid) || isAdminOrAbove() || isActiveFinanceStaff();
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
     }
 
     match /wallet_transactions/{txId} {
-      allow read: if (isSignedIn() && resource.data.candidateUid == uid()) || isAdminOrAbove();
-      allow write: if false;
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove()
+        || isActiveFinanceStaff();
+      allow create: if isSuperAdmin();
+      allow update, delete: if false;
     }
 
     match /withdrawal_requests/{withdrawalId} {
-      allow read: if (isSignedIn() && resource.data.candidateUid == uid()) || isAdminOrAbove();
-      allow write: if false;
+      allow read: if (isSignedIn() && resource.data.candidateUid == uid())
+        || isAdminOrAbove()
+        || isActiveFinanceStaff();
+
+      allow create: if isSignedIn()
+        && (isCandidate() || tokenRole() == null)
+        && request.resource.data.candidateUid == uid()
+        && request.resource.data.status == 'Requested'
+        && request.resource.data.amountInr is number
+        && request.resource.data.amountInr >= 1000
+        && request.resource.data.amountPaise is number
+        && request.resource.data.amountPaise == request.resource.data.amountInr * 100
+        && !exists(/databases/$(database)/documents/withdrawal_locks/$(uid()))
+        && existsAfter(/databases/$(database)/documents/withdrawal_locks/$(uid()))
+        && exists(/databases/$(database)/documents/candidate_payout_profiles/$(uid()))
+        && get(/databases/$(database)/documents/candidate_payout_profiles/$(uid())).data.get('bankReady', false) == true
+        && exists(/databases/$(database)/documents/wallet_accounts/$(uid()))
+        && request.resource.data.amountPaise <= get(/databases/$(database)/documents/wallet_accounts/$(uid())).data.get('availableBalancePaise', 0)
+        && hasOnlyKeys([
+          'candidateUid',
+          'candidateId',
+          'candidateName',
+          'amountInr',
+          'amountPaise',
+          'bankName',
+          'maskedAccountNumber',
+          'ifscCode',
+          'status',
+          'remarks',
+          'requestedAt',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if isSuperAdmin()
+        && resource != null
+        && request.resource.data.candidateUid == resource.data.candidateUid
+        && request.resource.data.amountPaise == resource.data.amountPaise
+        && request.resource.data.amountInr == resource.data.amountInr
+        && request.resource.data.status in [
+          'Requested',
+          'Under Review',
+          'Approved',
+          'Rejected',
+          'Processing',
+          'Paid'
+        ];
+
+      allow delete: if false;
     }
 
     match /company_receivables/{receivableId} {
       allow read: if isAdminOrAbove();
       allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 13b. Vendor Team Management, Work Assignment & Team Earnings (Tenant Isolated)
+    //      - Strict vendorUid == uid() isolation.
+    //      - Permanent deletion strictly blocked (historical work & earnings preserved).
+    //      - Verified email & verified mobile are immutable to Vendor.
+    //      - Disabled team members cannot receive new assignments or submit work.
+    // -------------------------------------------------------------------------
+    match /vendor_team_members/{memberId} {
+      allow read: if isSuperAdmin()
+        || (isVendor() && resource.data.vendorUid == uid())
+        || (isSignedIn() && (
+          resource.data.get('linkedUid', null) == uid()
+          || (request.auth.token.email != null && resource.data.email == request.auth.token.email)
+        ));
+
+      allow create: if isSuperAdmin() || (
+        isVendor()
+        && request.resource.data.vendorUid == uid()
+        && request.resource.data.status == 'ACTIVE'
+        && request.resource.data.inviteStatus == 'INVITED'
+        && request.resource.data.get('emailVerified', false) == false
+        && request.resource.data.get('phoneVerified', false) == false
+        && request.resource.data.get('linkedUid', null) == null
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'vendorUid',
+          'fullName',
+          'email',
+          'mobile',
+          'designation',
+          'city',
+          'skills',
+          'notes',
+          'status',
+          'inviteStatus',
+          'inviteCode',
+          'linkedUid',
+          'emailVerified',
+          'phoneVerified',
+          'createdAt',
+          'updatedAt'
+        ])
+      );
+
+      allow update: if resource != null && (
+        isSuperAdmin()
+        || (
+          isVendor()
+          && resource.data.vendorUid == uid()
+          && request.resource.data.vendorUid == resource.data.vendorUid
+          && hasNoProtectedKeys(request.resource.data)
+          && changedKeysOnly([
+            'fullName',
+            'email',
+            'mobile',
+            'designation',
+            'city',
+            'skills',
+            'notes',
+            'status',
+            'updatedAt'
+          ])
+          && request.resource.data.status in ['ACTIVE', 'DISABLED']
+          && (resource.data.get('emailVerified', false) != true || request.resource.data.email == resource.data.email)
+          && (resource.data.get('phoneVerified', false) != true || request.resource.data.mobile == resource.data.mobile)
+        )
+        || (
+          // Verified self-linking flow by the invited team member's own Firebase Auth account
+          isSignedIn()
+          && resource.data.get('inviteStatus', 'INVITED') == 'INVITED'
+          && resource.data.get('linkedUid', null) == null
+          && request.auth.token.email == resource.data.email
+          && request.auth.token.get('email_verified', false) == true
+          && changedKeysOnly(['linkedUid', 'emailVerified', 'inviteStatus', 'linkedAt', 'updatedAt'])
+          && request.resource.data.linkedUid == uid()
+          && request.resource.data.emailVerified == true
+          && request.resource.data.inviteStatus == 'LINKED'
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /vendor_tasks/{taskId} {
+      allow read: if isSuperAdmin()
+        || (isVendor() && resource.data.vendorUid == uid())
+        || (isSignedIn() && resource.data.get('assigneeUid', null) == uid());
+
+      allow create: if isSuperAdmin() || (
+        isVendor()
+        && request.resource.data.vendorUid == uid()
+        && request.resource.data.memberId is string
+        && exists(/databases/$(database)/documents/vendor_team_members/$(request.resource.data.memberId))
+        && get(/databases/$(database)/documents/vendor_team_members/$(request.resource.data.memberId)).data.vendorUid == uid()
+        && get(/databases/$(database)/documents/vendor_team_members/$(request.resource.data.memberId)).data.status == 'ACTIVE'
+        && hasNoProtectedKeys(request.resource.data)
+      );
+
+      allow update: if resource != null && (
+        isSuperAdmin()
+        || (
+          isVendor()
+          && resource.data.vendorUid == uid()
+          && request.resource.data.vendorUid == resource.data.vendorUid
+          && changedKeysOnly([
+            'title',
+            'description',
+            'projectName',
+            'industry',
+            'deadline',
+            'priority',
+            'status',
+            'reviewRemarks',
+            'updatedAt'
+          ])
+          && request.resource.data.status in ['Assigned', 'In Progress', 'Submitted', 'Reviewed', 'Completed']
+        )
+        || (
+          isSignedIn()
+          && resource.data.get('assigneeUid', null) == uid()
+          && exists(/databases/$(database)/documents/vendor_team_members/$(resource.data.memberId))
+          && get(/databases/$(database)/documents/vendor_team_members/$(resource.data.memberId)).data.status == 'ACTIVE'
+          && changedKeysOnly(['status', 'submissionNotes', 'submittedAt', 'updatedAt'])
+          && request.resource.data.status in ['In Progress', 'Submitted']
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /vendor_work_reports/{reportId} {
+      allow read: if isSuperAdmin()
+        || isActiveFinanceStaff()
+        || (isVendor() && resource.data.vendorUid == uid())
+        || (isSignedIn() && resource.data.get('memberUid', null) == uid());
+      allow create, update: if isSuperAdmin();
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------
@@ -804,7 +1047,7 @@ service cloud.firestore {
 
     match /platform_activity_logs/{logId} {
       allow read: if isSuperAdmin();
-      allow create: if (isSuperAdmin() || isInternalStaff() || isActiveStaff())
+      allow create: if (isSuperAdmin() || isInternalStaff() || isActiveStaff() || isVendor())
         && request.resource.data.actorUid == uid();
       allow update, delete: if false;
     }

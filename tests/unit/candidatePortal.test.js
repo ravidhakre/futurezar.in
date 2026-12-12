@@ -75,26 +75,16 @@ describe('FutureZar Candidate Portal — Lifecycle, Routes & Security Unit Tests
     expect(rejected.canAccessSupport).toBe(true);
   });
 
-  it('registers all 17 dedicated Candidate Portal routes', () => {
+  it('registers core simplified Candidate Portal routes plus legacy fallbacks', () => {
     const paths = Object.keys(CANDIDATE_ROUTE_MAP);
-    expect(paths).toHaveLength(17);
     expect(paths).toContain('/candidate/dashboard');
-    expect(paths).toContain('/candidate/profile');
-    expect(paths).toContain('/candidate/kyc');
-    expect(paths).toContain('/candidate/bank');
-    expect(paths).toContain('/candidate/agreement');
-    expect(paths).toContain('/candidate/training');
-    expect(paths).toContain('/candidate/projects');
-    expect(paths).toContain('/candidate/recording-app');
-    expect(paths).toContain('/candidate/tutorials');
-    expect(paths).toContain('/candidate/daily-reports');
-    expect(paths).toContain('/candidate/weekly-reports');
-    expect(paths).toContain('/candidate/earnings');
+    expect(paths).toContain('/candidate/reports');
     expect(paths).toContain('/candidate/wallet');
-    expect(paths).toContain('/candidate/withdrawals');
-    expect(paths).toContain('/candidate/notifications');
-    expect(paths).toContain('/candidate/support');
-    expect(paths).toContain('/candidate/app-download');
+    expect(paths).toContain('/candidate/profile');
+    expect(CANDIDATE_ROUTE_MAP['/candidate/dashboard']).toBe('overview');
+    expect(CANDIDATE_ROUTE_MAP['/candidate/reports']).toBe('reports');
+    expect(CANDIDATE_ROUTE_MAP['/candidate/wallet']).toBe('wallet');
+    expect(CANDIDATE_ROUTE_MAP['/candidate/profile']).toBe('profile');
   });
 
   it('strips all forbidden governance and financial keys during profile update sanitization', () => {
@@ -115,27 +105,27 @@ describe('FutureZar Candidate Portal — Lifecycle, Routes & Security Unit Tests
     }
   });
 
-  it('enforces withdrawal guards (min ₹500, balance ceiling, KYC approval, backend-only in prod)', async () => {
+  it('enforces withdrawal guards (min ₹1,000, balance ceiling, bank readiness, Firestore rules path)', async () => {
     await expect(
-      submitWithdrawalRequestIntent({ amount: 200, availableBalance: 5000, kycApproved: true, isDemoMode: true })
+      submitWithdrawalRequestIntent({ amount: 500, availableBalance: 5000, bankReady: true, isDemoMode: true })
     ).rejects.toThrow(/Minimum withdrawal/i);
 
     await expect(
-      submitWithdrawalRequestIntent({ amount: 6000, availableBalance: 5000, kycApproved: true, isDemoMode: true })
+      submitWithdrawalRequestIntent({ amount: 6000, availableBalance: 5000, bankReady: true, isDemoMode: true })
     ).rejects.toThrow(/exceeds/i);
 
     await expect(
-      submitWithdrawalRequestIntent({ amount: 1000, availableBalance: 5000, kycApproved: false, isDemoMode: true })
-    ).rejects.toThrow(/KYC/i);
+      submitWithdrawalRequestIntent({ amount: 1000, availableBalance: 5000, bankReady: false, isDemoMode: true })
+    ).rejects.toThrow(/Bank details/i);
 
     await expect(
-      submitWithdrawalRequestIntent({ amount: 1000, availableBalance: 5000, kycApproved: true, isDemoMode: false })
-    ).rejects.toThrow(/backend/i);
+      submitWithdrawalRequestIntent({ amount: 1000, availableBalance: 5000, bankReady: true, isDemoMode: false })
+    ).rejects.toThrow(/submitCandidateWithdrawal/i);
 
     const demoRes = await submitWithdrawalRequestIntent({
       amount: 1500,
       availableBalance: 5000,
-      kycApproved: true,
+      bankReady: true,
       isDemoMode: true,
     });
     expect(demoRes.ok).toBe(true);

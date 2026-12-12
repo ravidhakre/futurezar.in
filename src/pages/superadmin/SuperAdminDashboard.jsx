@@ -39,6 +39,7 @@ import {
 import TaskAssignmentPanel from './TaskAssignmentPanel';
 import CandidateAssignmentPanel from './CandidateAssignmentPanel';
 import SuperAdminAccountPanel from './SuperAdminAccountPanel';
+import SuperAdminFinancePanel from './SuperAdminFinancePanel';
 import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
 
 const NAV_GROUPS = [
@@ -461,24 +462,10 @@ export default function SuperAdminDashboard() {
 
       {/* 11. FINANCE & WITHDRAWALS */}
       {activeTab === 'finance' && (
-        <div className="space-y-4">
-          <div>
-            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Finance &amp; Withdrawals</h1>
-            <p className="mt-1 text-sm text-[#64748B]">
-              Live Firestore read view of `withdrawal_requests`. Server-side wallet credits, KMS bank vault decryption, and payout approvals remain securely locked to Cloud Functions v2 (Blaze plan).
-            </p>
-          </div>
-          <DataTable
-            columns={[
-              { key: 'id', label: 'Withdrawal ID' },
-              { key: 'candidateId', label: 'Candidate', render: (r) => r.candidateId || r.candidateUid },
-              { key: 'amountInr', label: 'Amount (₹)', render: (r) => `₹${Number(r.amountInr || 0).toLocaleString('en-IN')}` },
-              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status || 'REQUESTED'}</Badge> },
-            ]}
-            data={workspace.withdrawalRequests}
-            searchableKeys={['id', 'candidateId', 'status']}
-          />
-        </div>
+        <SuperAdminFinancePanel
+          candidates={workspace.candidates}
+          onNotify={notify}
+        />
       )}
 
       {/* 12. SUPPORT MANAGEMENT */}

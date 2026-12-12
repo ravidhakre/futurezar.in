@@ -715,20 +715,23 @@ export async function updateOwnCandidateProfile(uid, rawUpdates, { isDemoMode = 
  * Submits a withdrawal request intent (Backend-Only Ledger Enforcement).
  * Never mutates walletBalance or ledger entries from the client.
  */
-export async function submitWithdrawalRequestIntent({ amount, availableBalance, kycApproved, isDemoMode = false }) {
+export async function submitWithdrawalRequestIntent({ amount, availableBalance, kycApproved = true, bankReady = true, isDemoMode = false }) {
   const numericAmount = Number(amount);
-  if (!kycApproved) {
-    throw new Error('KYC and Bank/UPI verification must be approved before requesting withdrawals.');
+  if (bankReady === false) {
+    throw new Error('Bank details must be saved before requesting withdrawals.');
   }
-  if (!Number.isFinite(numericAmount) || numericAmount < 500) {
-    throw new Error('Minimum withdrawal request amount is ₹500.');
+  if (kycApproved === false) {
+    throw new Error('Account eligibility check must pass before requesting withdrawals.');
+  }
+  if (!Number.isFinite(numericAmount) || numericAmount < 1000) {
+    throw new Error('Minimum withdrawal request amount is ₹1,000.');
   }
   if (numericAmount > availableBalance) {
     throw new Error('Requested amount exceeds your read-only available wallet balance.');
   }
 
   if (!isDemoMode) {
-    throw new Error('Real withdrawal processing requires the Phase 2 backend payout service (not deployed yet).');
+    throw new Error('Use submitCandidateWithdrawal() with Cloud Firestore rules enforcement for live requests.');
   }
 
   return {
@@ -739,7 +742,7 @@ export async function submitWithdrawalRequestIntent({ amount, availableBalance, 
       requestedOn: 'Today (DEMO)',
       amount: numericAmount,
       destination: DEMO_CANDIDATE_DATA.bankUpi.bankName + ' (' + DEMO_CANDIDATE_DATA.bankUpi.maskedAccountNumber + ')',
-      status: 'Pending Backend Review (DEMO)',
+      status: 'Requested',
       reference: 'DEMO-ONLY-NO-PAYOUT',
     },
   };
