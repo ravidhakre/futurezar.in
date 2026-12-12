@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Building2, CheckCircle2, UserCheck, Users } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, Building2, CheckCircle2, MailCheck, UserCheck, Users } from 'lucide-react';
 import Button from '../../components/common/Button';
 import { FormInput, FormSelect } from '../../components/common/FormControls';
 import CandidateRegistrationForm from '../../components/forms/CandidateRegistrationForm';
@@ -13,6 +13,8 @@ import {
   validateRequired,
 } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { mapAuthError } from '../../lib/firebaseAuth';
+import { submitVendorApplication } from '../../services/vendorApplicationService';
 
 const PUBLIC_ROLES = ['candidate', 'vendor', 'corporate'];
 
@@ -49,6 +51,9 @@ export default function RegisterPage() {
   const [role, setRole] = useState(initialRole);
   const [errors, setErrors] = useState({});
   const [submittedRole, setSubmittedRole] = useState(null);
+  const [vendorSubmitting, setVendorSubmitting] = useState(false);
+  const [vendorSubmitError, setVendorSubmitError] = useState('');
+  const [vendorConfirmation, setVendorConfirmation] = useState(null);
 
   // Vendor Form State
   const [vendor, setVendor] = useState({
@@ -104,8 +109,9 @@ export default function RegisterPage() {
     setSubmittedRole(null);
   };
 
-  const submitVendor = (e) => {
+  const submitVendor = async (e) => {
     e.preventDefault();
+    setVendorSubmitError('');
     const errs = runValidators({
       businessName: validateRequired(vendor.businessName, 'Business / Company Name'),
       ownerName: validateRequired(vendor.ownerName, 'Owner Name'),
@@ -119,7 +125,25 @@ export default function RegisterPage() {
       password: validatePassword(vendor.password),
     });
     setErrors(errs);
-    if (Object.keys(errs).length === 0) setSubmittedRole('vendor');
+    if (Object.keys(errs).length > 0) return;
+
+    setVendorSubmitting(true);
+    try {
+      const result = await submitVendorApplication(vendor);
+      setVendorConfirmation({
+        applicationRef: result.applicationRef,
+        businessName: vendor.businessName.trim(),
+        email: vendor.email.trim().toLowerCase(),
+        verificationEmailSent: result.verificationEmailSent,
+        emailResult: result.emailResult,
+      });
+      setSubmittedRole('vendor');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setVendorSubmitError(mapAuthError(err));
+    } finally {
+      setVendorSubmitting(false);
+    }
   };
 
   const submitCorporate = (e) => {
@@ -212,27 +236,79 @@ export default function RegisterPage() {
             <CandidateRegistrationForm />
           ) : (
             <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
-              {submittedRole ? (
+              {submittedRole === 'vendor' && vendorConfirmation ? (
+                <div className="mx-auto max-w-xl py-8 text-center">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7] ring-8 ring-[#EAF7FF]/60">
+                    <MailCheck className="h-8 w-8" />
+                  </div>
+                  <span className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3.5 py-1 text-xs font-bold text-[#E67420]">
+                    Pending Admin Approval
+                  </span>
+                  <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
+                    Vendor Application Submitted
+                  </h2>
+                  <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
+                    Your Vendor Partner application for <strong className="text-[#16324F]">{vendorConfirmation.businessName}</strong> has been received and saved for Super Admin review. FutureZar will notify you by email at <strong className="text-[#16324F]">{vendorConfirmation.email}</strong> once your application is reviewed.
+                  </p>
+
+                  <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 text-left text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B]">Application Reference</span>
+                      <span className="font-mono font-extrabold text-[#16324F]">{vendorConfirmation.applicationRef}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B]">Application Status</span>
+                      <span className="font-bold text-[#E67420]">Pending Admin Approval</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#64748B]">Email Verification</span>
+                      <span className="font-semibold text-[#16324F]">
+                        {vendorConfirmation.verificationEmailSent
+                          ? 'Verification link sent — please check inbox & spam'
+                          : 'Sign in anytime to request verification link'}
+                      </span>
+                    </div>
+                    {vendorConfirmation.emailResult && (
+                      <div className="flex items-center justify-between pt-1 border-t border-[#E5EAF0]">
+                        <span className="text-[#64748B]">Official Confirmation Email</span>
+                        <span className="font-semibold text-[#16324F]">
+                          {vendorConfirmation.emailResult.delivered
+                            ? 'Sent from admin@futurezar.ai'
+                            : 'Queued (Pending server email provider setup)'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-7 flex flex-wrap justify-center gap-3">
+                    <Button to="/" variant="outline" size="lg">
+                      <ArrowLeft className="h-4 w-4" /> Back to Website
+                    </Button>
+                    <Button to="/vendor/status" variant="primary" size="lg">
+                      View Application Status
+                    </Button>
+                    <Button to="/login" variant="cta" size="lg">
+                      Sign In <ArrowRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ) : submittedRole === 'corporate' ? (
                 <div className="py-10 text-center">
                   <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
                     <CheckCircle2 className="h-7 w-7" />
                   </div>
                   <h2 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-                    {activeMeta?.title} Onboarding Request Validated
+                    {activeMeta?.title} Request Received
                   </h2>
                   <p className="mx-auto mt-2 max-w-lg text-sm text-[#64748B]">
-                    Your details passed form validation. Partner &amp; enterprise account provisioning is completed by FutureZar Operations—please email{' '}
-                    <a href="mailto:partners@futurezar.ai" className="font-semibold text-[#159BD7] underline">
-                      partners@futurezar.ai
-                    </a>{' '}
-                    to finalize onboarding and receive portal credentials.
+                    Your enterprise request has been validated. Our enterprise operations team (<strong className="text-[#16324F]">admin@futurezar.ai</strong>) reviews every corporate onboarding request before activating account access.
                   </p>
                   <div className="mt-6 flex flex-wrap justify-center gap-3">
-                    <Button to="/login" variant="cta" size="lg">
-                      Sign In to Existing Account <ArrowRight className="h-4 w-4" />
+                    <Button to="/" variant="outline" size="lg">
+                      <ArrowLeft className="h-4 w-4" /> Back to Website
                     </Button>
-                    <Button variant="outline" size="lg" onClick={() => setSubmittedRole(null)}>
-                      Edit Form Again
+                    <Button to="/login" variant="cta" size="lg">
+                      Sign In <ArrowRight className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
@@ -241,9 +317,16 @@ export default function RegisterPage() {
             <div className="border-b border-[#E5EAF0] pb-4">
               <h2 className="font-display text-xl font-bold text-[#16324F]">Vendor Partner Registration Form</h2>
               <p className="mt-1 text-xs text-[#64748B]">
-                Apply to manage multi-worker teams across FutureZar’s industrial, logistics, retail, and enterprise AI projects.
+                Apply to manage multi-worker teams across FutureZar’s industrial, logistics, retail, and enterprise AI projects. Every application is reviewed by FutureZar Super Admin.
               </p>
             </div>
+
+            {vendorSubmitError && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{vendorSubmitError}</span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormInput
@@ -342,9 +425,9 @@ export default function RegisterPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <span className="text-xs text-[#64748B]">Our partner onboarding team reviews every vendor application.</span>
-              <Button type="submit" variant="cta" size="lg">
-                Submit Vendor Application <ArrowRight className="h-4 w-4" />
+              <span className="text-xs text-[#64748B]">FutureZar will notify you by email after reviewing your application.</span>
+              <Button type="submit" variant="cta" size="lg" disabled={vendorSubmitting}>
+                {vendorSubmitting ? 'Submitting Application...' : 'Submit Vendor Application'} <ArrowRight className="h-4 w-4" />
               </Button>
             </div>
           </form>

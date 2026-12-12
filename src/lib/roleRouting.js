@@ -80,6 +80,7 @@ export function resolveDefaultPortalForRole(role) {
   if (TEAM_LEADER_ROLES.has(norm)) return '/team-leader/dashboard';
   if (EMPLOYEE_ROLES.has(norm)) return '/employee/dashboard';
   if (norm === 'vendor') return '/vendor/dashboard';
+  if (norm === 'vendor_applicant') return '/vendor/status';
   if (norm === 'corporate') return '/corporate/dashboard';
   return '/candidate/dashboard';
 }
@@ -92,6 +93,7 @@ export function getPortalLabelForRole(role) {
   if (TEAM_LEADER_ROLES.has(norm)) return 'Team Leader Portal';
   if (EMPLOYEE_ROLES.has(norm)) return 'Employee Portal';
   if (norm === 'vendor') return 'Vendor Portal';
+  if (norm === 'vendor_applicant') return 'Vendor Application Status';
   if (norm === 'corporate') return 'Corporate Portal';
   return 'Candidate Portal';
 }
@@ -119,6 +121,9 @@ export function isRedirectAllowedForRole(redirectPath, role) {
   }
   if (redirectPath.startsWith('/employee')) {
     return norm === 'super_admin' || norm === 'admin' || EMPLOYEE_ROLES.has(norm) || HR_ROLES.has(norm) || TEAM_LEADER_ROLES.has(norm);
+  }
+  if (redirectPath.startsWith('/vendor/status') || redirectPath.startsWith('/vendor/activate')) {
+    return norm === 'super_admin' || norm === 'admin' || norm === 'vendor' || norm === 'vendor_applicant';
   }
   if (redirectPath.startsWith('/vendor')) {
     return norm === 'super_admin' || norm === 'admin' || norm === 'vendor';

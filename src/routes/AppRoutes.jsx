@@ -27,6 +27,7 @@ import VerifyEmailPage from '../pages/auth/VerifyEmailPage';
 
 import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/CandidatePortal';
 import VendorDashboard from '../pages/vendor/VendorDashboard';
+import VendorStatusPage from '../pages/vendor/VendorStatusPage';
 import CorporateDashboard from '../pages/corporate/CorporateDashboard';
 import HrDashboard from '../pages/hr/HrDashboard';
 import ManagementDashboard from '../pages/management/ManagementDashboard';
@@ -111,6 +112,8 @@ export default function AppRoutes() {
       />
 
       {/* Role-Protected Portals */}
+      <Route path="/vendor/status" element={<VendorStatusPage />} />
+      <Route path="/vendor/activate" element={<VendorStatusPage />} />
       <Route
         path="/vendor/dashboard"
         element={

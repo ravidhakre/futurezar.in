@@ -18,7 +18,7 @@ import {
   verifyBeforeUpdateEmail,
   verifyPasswordResetCode,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
 import { normalizeRole } from './roleRouting';
@@ -135,6 +135,7 @@ export async function resolveUserAuthIdentity(user, forceRefresh = true) {
   }
 
   let staffProfile = null;
+  let vendorResolvedRole = null;
   if (db) {
     try {
       const snap = await getDoc(doc(db, 'staff_profiles', user.uid));
@@ -147,10 +148,38 @@ export async function resolveUserAuthIdentity(user, forceRefresh = true) {
     } catch {
       staffProfile = null;
     }
+
+    if (!claimRole && !staffProfile) {
+      try {
+        const approvedSnap = await getDoc(doc(db, 'approved_vendors', user.uid));
+        if (approvedSnap.exists()) {
+          const av = approvedSnap.data();
+          if (av?.status === 'APPROVED' && av?.accountStatus === 'ACTIVE' && user.emailVerified) {
+            vendorResolvedRole = 'vendor';
+          } else {
+            vendorResolvedRole = 'vendor_applicant';
+          }
+        } else {
+          const appQuery = query(
+            collection(db, 'vendor_applications'),
+            where('applicantUid', '==', user.uid),
+            limit(1)
+          );
+          const appSnap = await getDocs(appQuery);
+          if (!appSnap.empty) {
+            vendorResolvedRole = 'vendor_applicant';
+          }
+        }
+      } catch {
+        vendorResolvedRole = null;
+      }
+    }
   }
 
   const effectiveRole =
-    claimRole || (staffProfile ? normalizeRole(staffProfile.staffRole) : null);
+    claimRole ||
+    (staffProfile ? normalizeRole(staffProfile.staffRole) : null) ||
+    vendorResolvedRole;
 
   return {
     role: effectiveRole,

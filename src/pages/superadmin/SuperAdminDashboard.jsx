@@ -40,6 +40,7 @@ import TaskAssignmentPanel from './TaskAssignmentPanel';
 import CandidateAssignmentPanel from './CandidateAssignmentPanel';
 import SuperAdminAccountPanel from './SuperAdminAccountPanel';
 import SuperAdminFinancePanel from './SuperAdminFinancePanel';
+import SuperAdminVendorManagementPanel from './SuperAdminVendorManagementPanel';
 import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
 
 const NAV_GROUPS = [
@@ -404,20 +405,7 @@ export default function SuperAdminDashboard() {
 
       {/* 8. VENDOR MANAGEMENT */}
       {activeTab === 'vendors' && (
-        <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Vendor Management</h1>
-          <DataTable
-            columns={[
-              { key: 'businessName', label: 'Vendor Business', render: (r) => <span className="font-bold text-[#16324F]">{r.businessName || r.id}</span> },
-              { key: 'ownerName', label: 'Owner' },
-              { key: 'email', label: 'Email' },
-              { key: 'city', label: 'Location', render: (r) => [r.city, r.state].filter(Boolean).join(', ') || '—' },
-              { key: 'teamSize', label: 'Team Size' },
-            ]}
-            data={workspace.vendors}
-            searchableKeys={['businessName', 'ownerName', 'email', 'city']}
-          />
-        </div>
+        <SuperAdminVendorManagementPanel onNotify={notify} />
       )}
 
       {/* 9. CORPORATE CLIENT MANAGEMENT */}

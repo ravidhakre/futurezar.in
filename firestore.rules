@@ -40,8 +40,16 @@ service cloud.firestore {
       return hasRole('candidate');
     }
 
+    function isApprovedActiveVendor() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && exists(/databases/$(database)/documents/approved_vendors/$(uid()))
+        && get(/databases/$(database)/documents/approved_vendors/$(uid())).data.get('status', '') == 'APPROVED'
+        && get(/databases/$(database)/documents/approved_vendors/$(uid())).data.get('accountStatus', '') == 'ACTIVE';
+    }
+
     function isVendor() {
-      return hasRole('vendor');
+      return hasRole('vendor') || isApprovedActiveVendor();
     }
 
     function isCorporate() {
@@ -937,6 +945,141 @@ service cloud.firestore {
         || (isSignedIn() && resource.data.get('memberUid', null) == uid());
       allow create, update: if isSuperAdmin();
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 13c. Vendor Applications, Approval Registry, History & Official Email Logs
+    //      - Applicants submit `Pending` applications bound to their own Firebase Auth UID.
+    //      - Only verified Super Admin (`role == 'super_admin'`) may approve, reject,
+    //        request additional info, or create `approved_vendors/{uid}` records.
+    //      - Approved vendors complete verified self-linking ONLY after email_verified == true.
+    // -------------------------------------------------------------------------
+    match /vendor_application_locks/{applicantUid} {
+      allow read: if isOwner(applicantUid) || isSuperAdmin();
+
+      allow create: if isOwner(applicantUid)
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.applicationId is string
+        && existsAfter(/databases/$(database)/documents/vendor_applications/$(request.resource.data.applicationId))
+        && hasOnlyKeys(['applicantUid', 'applicationId', 'applicationRef', 'createdAt']);
+
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /vendor_applications/{applicationId} {
+      allow read: if isSuperAdmin()
+        || (isSignedIn() && resource != null && resource.data.applicantUid == uid());
+
+      allow create: if isSignedIn()
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'Pending'
+        && !exists(/databases/$(database)/documents/vendor_application_locks/$(uid()))
+        && existsAfter(/databases/$(database)/documents/vendor_application_locks/$(uid()))
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'applicantUid',
+          'applicationRef',
+          'businessName',
+          'ownerName',
+          'email',
+          'mobile',
+          'businessType',
+          'gstNumber',
+          'state',
+          'city',
+          'teamSize',
+          'industryExperience',
+          'status',
+          'activationStatus',
+          'submittedAt',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          isSuperAdmin()
+          && request.resource.data.applicantUid == resource.data.applicantUid
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.applicationRef == resource.data.applicationRef
+          && request.resource.data.status in [
+            'Pending',
+            'Under Review',
+            'Approved',
+            'Rejected',
+            'Additional Information Required'
+          ]
+        ) || (
+          isOwner(resource.data.applicantUid)
+          && request.auth.token.get('email_verified', false) == true
+          && resource.data.status == 'Approved'
+          && resource.data.get('activationStatus', '') == 'AWAITING_VENDOR_LINK'
+          && resource.data.email == request.auth.token.email
+          && changedKeysOnly(['activationStatus', 'linkedUid', 'linkedAt', 'updatedAt'])
+          && request.resource.data.activationStatus == 'LINKED'
+          && request.resource.data.linkedUid == uid()
+        ) || (
+          isOwner(resource.data.applicantUid)
+          && resource.data.status == 'Additional Information Required'
+          && changedKeysOnly(['additionalInfoResponse', 'status', 'updatedAt'])
+          && request.resource.data.status == 'Pending'
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /vendor_application_history/{historyId} {
+      allow read: if isSuperAdmin()
+        || (isSignedIn() && resource != null && resource.data.applicantUid == uid());
+
+      allow create: if isSuperAdmin() || (
+        isSignedIn()
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.action in [
+          'APPLICATION_SUBMITTED',
+          'ADDITIONAL_INFO_SUBMITTED',
+          'VENDOR_ACCOUNT_LINKED'
+        ]
+      );
+
+      allow update, delete: if false;
+    }
+
+    match /approved_vendors/{vendorUid} {
+      allow read: if isOwner(vendorUid)
+        || isSuperAdmin()
+        || hasAnyRole(['admin', 'management']);
+
+      allow create: if isSuperAdmin();
+
+      allow update: if resource != null && (
+        isSuperAdmin()
+        || (
+          isOwner(vendorUid)
+          && request.auth.token.get('email_verified', false) == true
+          && resource.data.status == 'APPROVED'
+          && resource.data.accountStatus == 'PENDING_ACTIVATION'
+          && resource.data.email == request.auth.token.email
+          && changedKeysOnly(['accountStatus', 'activatedAt', 'updatedAt'])
+          && request.resource.data.accountStatus == 'ACTIVE'
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /vendor_email_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin() || (
+        isSignedIn()
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.template == 'application_received'
+      );
+      allow update, delete: if false;
     }
 
     // -------------------------------------------------------------------------
