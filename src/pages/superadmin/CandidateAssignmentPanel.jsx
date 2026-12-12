@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Eye,
   History,
+  Landmark,
+  Loader2,
+  Mail,
+  Phone,
   Search,
   Trash2,
   UserCheck,
@@ -17,6 +22,7 @@ import {
   assignCandidateToStaff,
   removeCandidateAssignment,
 } from '../../services/superAdminService';
+import { viewCandidatePayoutDetailsAudited } from '../../services/superAdminFinanceService';
 
 function getPrimaryStaffUid(c) {
   return c.assignedStaffUid || c.assignedHrUid || null;
@@ -35,6 +41,9 @@ export default function CandidateAssignmentPanel({
 }) {
   const [search, setSearch] = useState('');
   const [selectedCandidate, setSelectedCandidate] = useState(null);
+  const [detailCandidate, setDetailCandidate] = useState(null);
+  const [payoutDetails, setPayoutDetails] = useState(null);
+  const [loadingPayout, setLoadingPayout] = useState(false);
   const [staffUid, setStaffUid] = useState('');
   const [tlUid, setTlUid] = useState('');
   const [vendorUid, setVendorUid] = useState('');
@@ -73,6 +82,27 @@ export default function CandidateAssignmentPanel({
     () => filteredCandidates.filter((c) => Boolean(getPrimaryStaffUid(c))),
     [filteredCandidates]
   );
+
+  const openDetailModal = (cand) => {
+    setDetailCandidate(cand);
+    setPayoutDetails(null);
+  };
+
+  const handleLoadAuditedPayout = async () => {
+    if (!detailCandidate) return;
+    setLoadingPayout(true);
+    try {
+      const res = await viewCandidatePayoutDetailsAudited(
+        detailCandidate.uid || detailCandidate.id,
+        'Super Admin candidate full profile review'
+      );
+      setPayoutDetails(res);
+    } catch (err) {
+      onNotify?.(err?.message || 'Unable to load payout profile.');
+    } finally {
+      setLoadingPayout(false);
+    }
+  };
 
   const openAssignModal = (cand) => {
     setSelectedCandidate(cand);
@@ -188,7 +218,7 @@ export default function CandidateAssignmentPanel({
             <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
               <tr>
                 <th className="px-4 py-3">Candidate Name</th>
-                <th className="px-4 py-3">Mobile</th>
+                <th className="px-4 py-3">Email &amp; Mobile</th>
                 <th className="px-4 py-3">City</th>
                 <th className="px-4 py-3">Registration Date</th>
                 <th className="px-4 py-3">Current Status</th>
@@ -207,9 +237,18 @@ export default function CandidateAssignmentPanel({
                   <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
                     <td className="px-4 py-3">
                       <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
-                      <div className="text-[11px] text-[#64748B]">{c.email}</div>
+                      <div className="text-[11px] text-[#64748B]">{c.candidateId || (c.uid || c.id || '').slice(0, 12)}</div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">{c.mobile || '—'}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 font-medium text-[#16324F]">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+                        <span>{c.email || '—'}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]">
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
+                        <span>{c.mobile || '—'}</span>
+                      </div>
+                    </td>
                     <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
                       {[c.city, c.state].filter(Boolean).join(', ') || '—'}
                     </td>
@@ -220,9 +259,14 @@ export default function CandidateAssignmentPanel({
                       <Badge autoStatus>{c.workStatus || c.lifecycleState || 'Pending'}</Badge>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      <Button size="sm" variant="cta" onClick={() => openAssignModal(c)}>
-                        <UserPlus className="h-3.5 w-3.5" /> Assign
-                      </Button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => openDetailModal(c)}>
+                          <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
+                        </Button>
+                        <Button size="sm" variant="cta" onClick={() => openAssignModal(c)}>
+                          <UserPlus className="h-3.5 w-3.5" /> Assign
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -249,6 +293,7 @@ export default function CandidateAssignmentPanel({
             <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
               <tr>
                 <th className="px-4 py-3">Candidate Name</th>
+                <th className="px-4 py-3">Email &amp; Mobile</th>
                 <th className="px-4 py-3">Assigned Staff Member</th>
                 <th className="px-4 py-3">Team Leader</th>
                 <th className="px-4 py-3">Vendor / Project</th>
@@ -260,7 +305,7 @@ export default function CandidateAssignmentPanel({
             <tbody className="divide-y divide-[#E5EAF0] bg-white">
               {assignedCandidates.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#64748B]">
+                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#64748B]">
                     No assigned candidates yet. Click Assign on any unassigned candidate above.
                   </td>
                 </tr>
@@ -269,7 +314,17 @@ export default function CandidateAssignmentPanel({
                   <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
                     <td className="px-4 py-3">
                       <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
-                      <div className="text-[11px] text-[#64748B]">{c.mobile || c.email}</div>
+                      <div className="text-[11px] text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || '—'}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 font-medium text-[#16324F]">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+                        <span>{c.email || '—'}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]">
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
+                        <span>{c.mobile || '—'}</span>
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
                       <Badge variant="sky">{getPrimaryStaffName(c)}</Badge>
@@ -297,9 +352,14 @@ export default function CandidateAssignmentPanel({
                       </Badge>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      <Button size="sm" variant="outline" onClick={() => openAssignModal(c)}>
-                        Change Assignment
-                      </Button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => openDetailModal(c)}>
+                          <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
+                        </Button>
+                        <Button size="sm" variant="primary" onClick={() => openAssignModal(c)}>
+                          Change
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -341,6 +401,139 @@ export default function CandidateAssignmentPanel({
           )}
         </div>
       </Card>
+
+      {/* FULL CANDIDATE DETAILS MODAL (SUPER ADMIN) */}
+      <Modal
+        isOpen={Boolean(detailCandidate)}
+        onClose={() => {
+          setDetailCandidate(null);
+          setPayoutDetails(null);
+        }}
+        title={detailCandidate ? `Full Candidate Details — ${detailCandidate.fullName || detailCandidate.email}` : ''}
+        subtitle={detailCandidate ? `ID: ${detailCandidate.candidateId || detailCandidate.uid || detailCandidate.id}` : ''}
+      >
+        {detailCandidate && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
+              <div>
+                <span className="text-[#64748B]">Full Name</span>
+                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.fullName || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Email Address</span>
+                <strong className="mt-0.5 block text-[#16324F] break-all">{detailCandidate.email || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Mobile Number</span>
+                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.mobile || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Location (City / State / PIN)</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {[detailCandidate.city, detailCandidate.state, detailCandidate.pinCode].filter(Boolean).join(', ') || '—'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Education</span>
+                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.education || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Work Preference</span>
+                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.workPreference || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Preferred Industry</span>
+                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.preferredIndustry || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Registered Recording Device</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {detailCandidate.recordingDevice?.deviceType
+                    ? `${detailCandidate.recordingDevice.deviceType} — ${detailCandidate.recordingDevice.brand || ''} ${detailCandidate.recordingDevice.customModel || detailCandidate.recordingDevice.model || ''}`.trim()
+                    : '—'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Work Status / Lifecycle</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {detailCandidate.workStatus || 'Pending'} ({detailCandidate.lifecycleState || 'Registration Pending'})
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Registration Date</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {detailCandidate.createdAtIso ? new Date(detailCandidate.createdAtIso).toLocaleString('en-IN') : '—'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Assigned Staff Member</span>
+                <strong className="mt-0.5 block text-[#159BD7]">{getPrimaryStaffName(detailCandidate) || 'Unassigned'}</strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Team Leader / Vendor / Project</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {[detailCandidate.assignedTeamLeaderName, detailCandidate.assignedVendorName, detailCandidate.assignedProjectName]
+                    .filter(Boolean)
+                    .join(' • ') || '—'}
+                </strong>
+              </div>
+            </div>
+
+            {detailCandidate.screeningNotes && (
+              <div className="rounded-xl border border-[#E5EAF0] p-3.5">
+                <div className="font-bold text-[#16324F]">Staff / Screening Notes</div>
+                <p className="mt-1 text-[#64748B]">{detailCandidate.screeningNotes}</p>
+              </div>
+            )}
+
+            {/* Audited PAN & Bank Transfer Section */}
+            <div className="rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#16324F]">
+                  <Landmark className="h-4 w-4 text-[#159BD7]" /> PAN (TDS) &amp; Bank Transfer Details (Audited)
+                </span>
+                {!payoutDetails && (
+                  <Button size="sm" variant="outline" disabled={loadingPayout} onClick={handleLoadAuditedPayout}>
+                    {loadingPayout ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
+                    Log Audit &amp; View
+                  </Button>
+                )}
+              </div>
+              {payoutDetails && (
+                payoutDetails.exists ? (
+                  <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl border border-[#E5EAF0] bg-white p-3 sm:grid-cols-2">
+                    <div><span className="text-[#64748B]">Account Holder:</span> <strong>{payoutDetails.data.accountHolderName || '—'}</strong></div>
+                    <div><span className="text-[#64748B]">Bank Name:</span> <strong>{payoutDetails.data.bankName || '—'}</strong></div>
+                    <div><span className="text-[#64748B]">Account Number:</span> <strong className="font-mono">{payoutDetails.data.accountNumber || '—'}</strong></div>
+                    <div><span className="text-[#64748B]">IFSC / Type:</span> <strong className="font-mono">{payoutDetails.data.ifscCode || '—'} ({payoutDetails.data.accountType || '—'})</strong></div>
+                    <div className="sm:col-span-2"><span className="text-[#64748B]">PAN (TDS Only):</span> <strong className="font-mono">{payoutDetails.data.panNumber || 'Not Provided'}</strong></div>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[#64748B]">Candidate has not saved PAN or Bank details yet.</p>
+                )
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                size="sm"
+                variant="cta"
+                onClick={() => {
+                  const target = detailCandidate;
+                  setDetailCandidate(null);
+                  setPayoutDetails(null);
+                  openAssignModal(target);
+                }}
+              >
+                <UserPlus className="h-3.5 w-3.5" /> {getPrimaryStaffUid(detailCandidate) ? 'Change Assignment' : 'Assign Staff'}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => { setDetailCandidate(null); setPayoutDetails(null); }}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* SIMPLE ONE-STEP ASSIGNMENT MODAL */}
       <Modal

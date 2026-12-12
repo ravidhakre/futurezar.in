@@ -136,6 +136,7 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
   const [rejectModalApp, setRejectModalApp] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [selectedVendorProfile, setSelectedVendorProfile] = useState(null);
+  const [selectedVendorMember, setSelectedVendorMember] = useState(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
 
@@ -843,19 +844,24 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
       {/* APPROVED VENDOR FULL PROFILE + TEAM & WORK RECORDS MODAL */}
       <Modal
         isOpen={Boolean(selectedVendorProfile)}
-        onClose={() => setSelectedVendorProfile(null)}
+        onClose={() => {
+          setSelectedVendorProfile(null);
+          setSelectedVendorMember(null);
+        }}
         title={selectedVendorProfile ? selectedVendorProfile.businessName : 'Vendor Profile'}
         subtitle={selectedVendorProfile ? `Owner: ${selectedVendorProfile.ownerName} • Status: ${selectedVendorProfile.accountStatus}` : ''}
       >
         {selectedVendorProfile && vendorProfileContext && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-              <div><span className="text-[#64748B]">Email:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.email}</strong></div>
-              <div><span className="text-[#64748B]">Mobile:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.mobile || '—'}</strong></div>
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
+              <div><span className="text-[#64748B]">Business Name:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.businessName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Owner Name:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.ownerName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Email Address:</span> <strong className="block text-[#16324F] break-all">{selectedVendorProfile.email || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Mobile Number:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.mobile || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Business Type / GST:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.businessType || '—'} • {selectedVendorProfile.gstNumber || 'No GST'}</strong></div>
               <div><span className="text-[#64748B]">Location:</span> <strong className="block text-[#16324F]">{[selectedVendorProfile.city, selectedVendorProfile.state].filter(Boolean).join(', ') || '—'}</strong></div>
               <div><span className="text-[#64748B]">Team Size / Industry:</span> <strong className="block text-[#16324F]">{selectedVendorProfile.teamSize || '—'} • {selectedVendorProfile.industryExperience || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Registered Team Roster:</span> <strong className="block text-[#159BD7]">{vendorProfileContext.team.length} member(s)</strong></div>
-              <div><span className="text-[#64748B]">Assigned Tasks / Work Reports:</span> <strong className="block text-[#16324F]">{vendorProfileContext.tasks.length} tasks • {vendorProfileContext.reports.length} reports</strong></div>
+              <div><span className="text-[#64748B]">Roster / Tasks / Reports:</span> <strong className="block text-[#159BD7]">{vendorProfileContext.team.length} member(s) • {vendorProfileContext.tasks.length} tasks • {vendorProfileContext.reports.length} reports</strong></div>
             </div>
 
             <div>
@@ -863,14 +869,38 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
               {vendorProfileContext.team.length === 0 ? (
                 <p className="text-[#64748B]">This vendor has not added any team members yet.</p>
               ) : (
-                <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                <div className="max-h-48 space-y-2 overflow-y-auto">
                   {vendorProfileContext.team.map((m) => (
-                    <div key={m.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] px-3 py-2">
-                      <div>
-                        <span className="font-bold text-[#16324F]">{m.fullName}</span>
-                        <span className="ml-2 text-[#64748B]">{m.designation} • {m.email}</span>
+                    <div key={m.id} className="rounded-xl border border-[#E5EAF0] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-[#16324F]">{m.fullName} <span className="font-normal text-[#64748B]">({m.designation})</span></div>
+                          <div className="mt-0.5 text-[11px] text-[#64748B]">
+                            Email: <strong className="text-[#16324F]">{m.email || '—'}</strong> • Mobile: <strong className="text-[#16324F]">{m.mobile || '—'}</strong>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant={m.status === 'ACTIVE' ? 'success' : 'danger'}>{m.status}</Badge>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedVendorMember(selectedVendorMember?.id === m.id ? null : m)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5EAF0] px-2 py-1 text-[11px] font-semibold text-[#159BD7] hover:bg-[#EAF7FF]"
+                          >
+                            <Eye className="h-3 w-3" /> {selectedVendorMember?.id === m.id ? 'Hide' : 'Full Details'}
+                          </button>
+                        </div>
                       </div>
-                      <Badge variant={m.status === 'ACTIVE' ? 'success' : 'danger'}>{m.status}</Badge>
+
+                      {selectedVendorMember?.id === m.id && (
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-[11px]">
+                          <div><span className="text-[#64748B]">Email Verified:</span> <strong>{m.emailVerified ? 'Yes' : 'No'}</strong></div>
+                          <div><span className="text-[#64748B]">Phone Verified:</span> <strong>{m.phoneVerified ? 'Yes' : 'No'}</strong></div>
+                          <div><span className="text-[#64748B]">City:</span> <strong>{m.city || '—'}</strong></div>
+                          <div><span className="text-[#64748B]">Skills:</span> <strong>{m.skills || '—'}</strong></div>
+                          <div><span className="text-[#64748B]">Invite Code / Linking:</span> <strong>{m.inviteCode || '—'} ({m.inviteStatus || 'INVITED'})</strong></div>
+                          <div><span className="text-[#64748B]">Notes:</span> <strong>{m.notes || '—'}</strong></div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -878,7 +908,7 @@ export default function SuperAdminVendorManagementPanel({ onNotify }) {
             </div>
 
             <div className="flex justify-end">
-              <Button size="sm" variant="primary" onClick={() => setSelectedVendorProfile(null)}>
+              <Button size="sm" variant="primary" onClick={() => { setSelectedVendorProfile(null); setSelectedVendorMember(null); }}>
                 Close
               </Button>
             </div>

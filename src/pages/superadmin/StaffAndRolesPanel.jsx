@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Eye,
   KeyRound,
+  Mail,
+  Phone,
   Plus,
   Shield,
   Trash2,
@@ -183,7 +186,23 @@ export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks
       render: (r) => (
         <div>
           <div className="font-semibold text-[#16324F]">{r.fullName || 'Unnamed Staff'}</div>
-          <div className="text-xs text-[#64748B]">{r.email}</div>
+          <div className="text-[11px] text-[#64748B]">{r.staffRole || 'staff'}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'contact',
+      label: 'Email & Mobile',
+      render: (r) => (
+        <div className="text-xs">
+          <div className="flex items-center gap-1.5 font-medium text-[#16324F]">
+            <Mail className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+            <span>{r.email || '—'}</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]">
+            <Phone className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
+            <span>{r.mobile || '—'}</span>
+          </div>
         </div>
       ),
     },
@@ -213,7 +232,9 @@ export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks
       align: 'right',
       render: (r) => (
         <div className="inline-flex flex-wrap justify-end gap-1.5">
-          <Button size="sm" variant="ghost" onClick={() => setSelectedProfile(r)}>Profile</Button>
+          <Button size="sm" variant="outline" onClick={() => setSelectedProfile(r)}>
+            <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
+          </Button>
           <Button size="sm" variant="outline" onClick={() => openEditModal(r)}>Edit</Button>
           <Button size="sm" variant={r.status === 'ACTIVE' ? 'outline' : 'primary'} onClick={() => handleToggle(r)}>
             {r.status === 'ACTIVE' ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
@@ -241,66 +262,82 @@ export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks
       <DataTable
         columns={columns}
         data={staff}
-        searchableKeys={['fullName', 'email', 'designation', 'department', 'teamName']}
+        searchableKeys={['fullName', 'email', 'mobile', 'designation', 'department', 'teamName']}
         filterKey="status"
       />
 
-      {selectedProfile && (
-        <Card>
-          <div className="flex items-start justify-between gap-4 border-b border-[#E5EAF0] pb-4">
+      <Modal
+        isOpen={Boolean(selectedProfile)}
+        onClose={() => setSelectedProfile(null)}
+        title={selectedProfile ? `Full Staff Details — ${selectedProfile.fullName || selectedProfile.email}` : ''}
+        subtitle={selectedProfile ? `UID: ${selectedProfile.uid || selectedProfile.id}` : ''}
+      >
+        {selectedProfile && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
+              <div><span className="text-[#64748B]">Full Name</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.fullName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Email Address</span><strong className="mt-0.5 block text-[#16324F] break-all">{selectedProfile.email || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Mobile Number</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.mobile || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Account Status</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.status || 'INACTIVE'}</strong></div>
+              <div><span className="text-[#64748B]">Designation</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.designation || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Role / Department</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.staffRole} • {selectedProfile.department || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Team / Team Leader</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.teamName || 'Unassigned'} • {selectedProfile.teamLeaderName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Reporting Manager</span><strong className="mt-0.5 block text-[#16324F]">{selectedProfile.reportingManagerName || 'Super Admin'}</strong></div>
+            </div>
+
             <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">
-                Staff Profile &amp; Work History — {selectedProfile.fullName || selectedProfile.email}
-              </h2>
-              <p className="text-xs text-[#64748B]">
-                UID: {selectedProfile.uid || selectedProfile.id} • Role: {selectedProfile.staffRole} • Reporting Manager:{' '}
-                {selectedProfile.reportingManagerName || 'Super Admin'}
-              </p>
-            </div>
-            <Button size="sm" variant="outline" onClick={() => setSelectedProfile(null)}>Close</Button>
-          </div>
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-              <div className="text-xs font-semibold text-[#64748B]">Department &amp; Designation</div>
-              <div className="mt-1 font-bold text-[#16324F]">
-                {selectedProfile.designation} ({selectedProfile.department})
+              <div className="mb-1.5 font-bold text-[#16324F]">
+                Assigned Permissions ({(selectedProfile.permissions || []).length})
               </div>
-            </div>
-            <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-              <div className="text-xs font-semibold text-[#64748B]">Team &amp; Team Leader</div>
-              <div className="mt-1 font-bold text-[#16324F]">
-                {selectedProfile.teamName || 'Unassigned'} • {selectedProfile.teamLeaderName || '—'}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-              <div className="text-xs font-semibold text-[#64748B]">Assigned Permissions</div>
-              <div className="mt-1 text-xs font-semibold text-[#159BD7]">
-                {(selectedProfile.permissions || []).length} active permission(s)
-              </div>
-            </div>
-          </div>
-          <div className="mt-5">
-            <h3 className="text-sm font-bold text-[#16324F]">Assigned Tasks &amp; Work History</h3>
-            <div className="mt-2 space-y-2">
-              {tasks.filter((t) => t.assigneeUid === (selectedProfile.uid || selectedProfile.id)).length === 0 ? (
-                <p className="text-xs text-[#64748B]">No tasks assigned to this staff member yet.</p>
-              ) : (
-                tasks
-                  .filter((t) => t.assigneeUid === (selectedProfile.uid || selectedProfile.id))
-                  .map((t) => (
-                    <div key={t.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] p-3 text-xs">
-                      <div>
-                        <div className="font-bold text-[#16324F]">{t.title}</div>
-                        <div className="text-[#64748B]">Deadline: {t.deadline || 'None'} • Priority: {t.priority}</div>
-                      </div>
-                      <Badge autoStatus>{t.status}</Badge>
-                    </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(selectedProfile.permissions || []).length === 0 ? (
+                  <span className="text-[#64748B]">Default role permissions</span>
+                ) : (
+                  selectedProfile.permissions.map((p) => (
+                    <Badge key={p} variant="sky">{p}</Badge>
                   ))
-              )}
+                )}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 font-bold text-[#16324F]">Assigned Tasks &amp; Work History</div>
+              <div className="max-h-40 space-y-2 overflow-y-auto">
+                {tasks.filter((t) => t.assigneeUid === (selectedProfile.uid || selectedProfile.id)).length === 0 ? (
+                  <p className="text-[#64748B]">No tasks assigned to this staff member yet.</p>
+                ) : (
+                  tasks
+                    .filter((t) => t.assigneeUid === (selectedProfile.uid || selectedProfile.id))
+                    .map((t) => (
+                      <div key={t.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] p-2.5">
+                        <div>
+                          <div className="font-bold text-[#16324F]">{t.title}</div>
+                          <div className="text-[11px] text-[#64748B]">Deadline: {t.deadline || 'None'} • Priority: {t.priority}</div>
+                        </div>
+                        <Badge autoStatus>{t.status}</Badge>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const target = selectedProfile;
+                  setSelectedProfile(null);
+                  openEditModal(target);
+                }}
+              >
+                Edit Staff Profile
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setSelectedProfile(null)}>Close</Button>
             </div>
           </div>
-        </Card>
-      )}
+        )}
+      </Modal>
 
       <Modal
         isOpen={modalOpen}

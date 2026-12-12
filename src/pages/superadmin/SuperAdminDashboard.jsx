@@ -9,10 +9,13 @@ import {
   ClipboardList,
   Clock,
   CreditCard,
+  Eye,
   HelpCircle,
   KeyRound,
   LayoutDashboard,
   Lock,
+  Mail,
+  Phone,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -28,6 +31,7 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
+import Modal from '../../components/common/Modal';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
@@ -125,6 +129,8 @@ export default function SuperAdminDashboard() {
   const [activeTab, setActiveTab] = useState('overview');
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
+  const [detailHr, setDetailHr] = useState(null);
+  const [detailCorporate, setDetailCorporate] = useState(null);
 
   const notify = useCallback((msg) => {
     setToast(msg);
@@ -315,7 +321,8 @@ export default function SuperAdminDashboard() {
                     <div key={c.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
                       <div>
                         <div className="font-bold text-[#16324F]">{c.fullName || c.email}</div>
-                        <div className="text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • HR: {c.assignedHrName || 'Unassigned'}</div>
+                        <div className="text-[#64748B]">{c.email || '—'} • {c.mobile || '—'}</div>
+                        <div className="text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • Staff: {c.assignedStaffName || c.assignedHrName || 'Unassigned'}</div>
                       </div>
                       <Badge autoStatus>{c.lifecycleState || 'Registration Pending'}</Badge>
                     </div>
@@ -407,14 +414,33 @@ export default function SuperAdminDashboard() {
           <DataTable
             columns={[
               { key: 'fullName', label: 'HR Staff', render: (r) => <span className="font-bold text-[#16324F]">{r.fullName || r.email}</span> },
+              {
+                key: 'contact',
+                label: 'Email & Mobile',
+                render: (r) => (
+                  <div className="text-xs">
+                    <div className="flex items-center gap-1.5 font-medium text-[#16324F]"><Mail className="h-3.5 w-3.5 text-[#159BD7]" /> {r.email || '—'}</div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]"><Phone className="h-3.5 w-3.5" /> {r.mobile || '—'}</div>
+                  </div>
+                ),
+              },
               { key: 'designation', label: 'Designation', render: (r) => <Badge variant="sky">{r.designation}</Badge> },
               { key: 'assignedCount', label: 'Assigned Candidates' },
-              { key: 'screenedCount', label: 'Screened (With Notes)' },
-              { key: 'openTasks', label: 'Open HR Tasks' },
+              { key: 'openTasks', label: 'Open Tasks' },
               { key: 'status', label: 'Status', render: (r) => <Badge variant={r.status === 'ACTIVE' ? 'success' : 'danger'}>{r.status}</Badge> },
+              {
+                key: 'actions',
+                label: 'Details',
+                align: 'right',
+                render: (r) => (
+                  <Button size="sm" variant="outline" onClick={() => setDetailHr(r)}>
+                    <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
+                  </Button>
+                ),
+              },
             ]}
             data={hrStaffSummary}
-            searchableKeys={['fullName', 'email', 'designation']}
+            searchableKeys={['fullName', 'email', 'mobile', 'designation']}
           />
         </div>
       )}
@@ -441,13 +467,32 @@ export default function SuperAdminDashboard() {
           <DataTable
             columns={[
               { key: 'companyName', label: 'Company', render: (r) => <span className="font-bold text-[#16324F]">{r.companyName || r.id}</span> },
-              { key: 'contactPerson', label: 'Contact' },
-              { key: 'businessEmail', label: 'Email' },
+              { key: 'contactPerson', label: 'Contact Person' },
+              {
+                key: 'contact',
+                label: 'Email & Mobile',
+                render: (r) => (
+                  <div className="text-xs">
+                    <div className="flex items-center gap-1.5 font-medium text-[#16324F]"><Mail className="h-3.5 w-3.5 text-[#159BD7]" /> {r.businessEmail || r.email || '—'}</div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]"><Phone className="h-3.5 w-3.5" /> {r.mobile || '—'}</div>
+                  </div>
+                ),
+              },
               { key: 'industry', label: 'Industry', render: (r) => <Badge variant="sky">{r.industry || '—'}</Badge> },
               { key: 'location', label: 'Location' },
+              {
+                key: 'actions',
+                label: 'Details',
+                align: 'right',
+                render: (r) => (
+                  <Button size="sm" variant="outline" onClick={() => setDetailCorporate(r)}>
+                    <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
+                  </Button>
+                ),
+              },
             ]}
             data={workspace.corporateClients}
-            searchableKeys={['companyName', 'contactPerson', 'businessEmail', 'industry']}
+            searchableKeys={['companyName', 'contactPerson', 'businessEmail', 'mobile', 'industry']}
           />
         </div>
       )}
@@ -569,6 +614,57 @@ export default function SuperAdminDashboard() {
           onNotify={notify}
         />
       )}
+
+      {/* FULL HR STAFF DETAILS MODAL */}
+      <Modal
+        isOpen={Boolean(detailHr)}
+        onClose={() => setDetailHr(null)}
+        title={detailHr ? `HR Staff Details — ${detailHr.fullName || detailHr.email}` : ''}
+        subtitle={detailHr ? `UID: ${detailHr.uid || detailHr.id}` : ''}
+      >
+        {detailHr && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
+              <div><span className="text-[#64748B]">Full Name</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.fullName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Email Address</span><strong className="mt-0.5 block text-[#16324F] break-all">{detailHr.email || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Mobile Number</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.mobile || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Designation / Role</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.designation} ({detailHr.staffRole})</strong></div>
+              <div><span className="text-[#64748B]">Department</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.department || 'Human Resources'}</strong></div>
+              <div><span className="text-[#64748B]">Status</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.status}</strong></div>
+              <div><span className="text-[#64748B]">Assigned Candidates</span><strong className="mt-0.5 block text-[#159BD7]">{detailHr.assignedCount} ({detailHr.screenedCount} screened)</strong></div>
+              <div><span className="text-[#64748B]">Open Tasks</span><strong className="mt-0.5 block text-[#16324F]">{detailHr.openTasks}</strong></div>
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" variant="primary" onClick={() => setDetailHr(null)}>Close</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* FULL CORPORATE CLIENT DETAILS MODAL */}
+      <Modal
+        isOpen={Boolean(detailCorporate)}
+        onClose={() => setDetailCorporate(null)}
+        title={detailCorporate ? `Corporate Client Details — ${detailCorporate.companyName || detailCorporate.id}` : ''}
+      >
+        {detailCorporate && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
+              <div><span className="text-[#64748B]">Company Name</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.companyName || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Contact Person</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.contactPerson || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Business Email</span><strong className="mt-0.5 block text-[#16324F] break-all">{detailCorporate.businessEmail || detailCorporate.email || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Mobile Number</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.mobile || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Industry</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.industry || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Company Size</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.companySize || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Location</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.location || '—'}</strong></div>
+              <div><span className="text-[#64748B]">Account Manager</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.accountManager || '—'}</strong></div>
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" variant="primary" onClick={() => setDetailCorporate(null)}>Close</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </DashboardShell>
   );
 }
