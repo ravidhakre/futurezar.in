@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
+  ExternalLink,
   FileBarChart2,
+  Globe,
   Hourglass,
   IndianRupee,
-  RefreshCw,
+  PlayCircle,
   Smartphone,
   Timer,
   User,
@@ -19,6 +24,17 @@ import { Card, KpiCard } from '../../../components/common/Card';
 import Badge from '../../../components/common/Badge';
 import Button from '../../../components/common/Button';
 import { formatCurrency } from '../../../utils/formatters';
+import {
+  SUPPORTED_LANGUAGES,
+  isValidLanguageCode,
+} from '../../../data/indianLanguages';
+import {
+  DEFAULT_RECORDING_APP_CONFIG,
+  getDeviceDownloadOptions,
+  getSavedLocalLanguagePreference,
+  resolveInstructionForLanguage,
+  saveCandidateLanguagePreference,
+} from '../../../services/recordingAppAndInstructionsService';
 
 function formatHours(val) {
   const n = Number(val || 0);
@@ -32,17 +48,55 @@ function formatAccountStatus(rawStatus) {
 }
 
 export default function CandidateSimplifiedOverview({
+  authUid = null,
   profile,
   metrics,
   workReports = [],
   walletTransactions = [],
   withdrawalRequests = [],
   payoutProfile = null,
+  appConfig = null,
+  instructions = [],
   loading = false,
-  onRefresh,
   onNavigate,
 }) {
   const accountStatus = formatAccountStatus(profile?.accountStatus || profile?.lifecycleState);
+  const initialLang =
+    profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)
+      ? profile.preferredLanguage
+      : getSavedLocalLanguagePreference();
+  const [selectedLang, setSelectedLang] = useState(initialLang);
+
+  useEffect(() => {
+    if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
+      setSelectedLang(profile.preferredLanguage);
+    }
+  }, [profile?.preferredLanguage]);
+
+  const cfg = useMemo(
+    () => ({ ...DEFAULT_RECORDING_APP_CONFIG, ...(appConfig || {}) }),
+    [appConfig]
+  );
+  const deviceDownload = useMemo(
+    () => getDeviceDownloadOptions(cfg, profile?.recordingDevice),
+    [cfg, profile?.recordingDevice]
+  );
+  const publishedGuides = useMemo(
+    () =>
+      (instructions || [])
+        .filter((i) => String(i.status || '').toUpperCase() === 'PUBLISHED')
+        .sort((a, b) => Number(a.orderIndex || 999) - Number(b.orderIndex || 999)),
+    [instructions]
+  );
+
+  const handleLangChange = async (code) => {
+    setSelectedLang(code);
+    try {
+      await saveCandidateLanguagePreference(authUid, code);
+    } catch {
+      // LocalStorage fallback already saved
+    }
+  };
   const recentWork = workReports.slice(0, 6);
   const recentPayments = [
     ...walletTransactions.map((tx) => ({
@@ -100,6 +154,187 @@ export default function CandidateSimplifiedOverview({
             </Button>
           </div>
         </div>
+      </div>
+
+      {/* Recording App Download + Tutorials, Notes & Guides (Direct on Dashboard) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Smartphone className="h-4 w-4 text-[#159BD7]" />
+                <h2 className="font-display text-lg font-bold text-[#16324F]">{cfg.appName}</h2>
+                <Badge
+                  variant={
+                    cfg.availabilityStatus === 'AVAILABLE'
+                      ? 'success'
+                      : cfg.availabilityStatus === 'MAINTENANCE'
+                        ? 'danger'
+                        : 'warning'
+                  }
+                >
+                  {cfg.availabilityStatus === 'AVAILABLE'
+                    ? 'Available'
+                    : cfg.availabilityStatus === 'MAINTENANCE'
+                      ? 'Maintenance'
+                      : 'Coming Soon'}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs text-[#64748B]">
+                Download the external recording app for your registered{' '}
+                <strong className="text-[#16324F]">
+                  {deviceDownload.platform === 'ANDROID'
+                    ? 'Android phone'
+                    : deviceDownload.platform === 'IOS'
+                      ? 'iPhone (iOS)'
+                      : 'phone'}
+                </strong>
+                .
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('/candidate/recording-app')}>
+              Open Full Page <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+
+          <div className="mt-4">
+            {deviceDownload.options.length > 0 ? (
+              <div className="flex flex-wrap gap-2.5">
+                {deviceDownload.options.map((opt) => (
+                  <a
+                    key={opt.id}
+                    href={opt.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-all ${
+                      opt.primary
+                        ? 'bg-[#FF8A35] text-white shadow-sm hover:bg-[#e57623]'
+                        : 'border border-[#159BD7] bg-[#EAF7FF] text-[#16324F] hover:bg-[#d8f1ff]'
+                    }`}
+                  >
+                    <Download className="h-4 w-4" />
+                    {opt.label}
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <div className="font-bold">{deviceDownload.message || 'Download link coming soon'}</div>
+                  {deviceDownload.needsDeviceProfile && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/candidate/profile')}
+                      className="mt-1 font-semibold text-[#159BD7] underline"
+                    >
+                      Set your Android / iPhone in My Profile
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {cfg.downloadInstructions && (
+            <div className="mt-4 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs">
+              <div className="font-bold text-[#16324F]">Notes &amp; Instructions</div>
+              <p className="mt-1 whitespace-pre-line text-[#475569]">{cfg.downloadInstructions}</p>
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[#159BD7]" />
+                <h2 className="font-display text-lg font-bold text-[#16324F]">Tutorials &amp; Guides</h2>
+              </div>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Step-by-step recording instructions &amp; video tutorials
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5 text-[#159BD7]" />
+              <select
+                aria-label="Guide language"
+                value={selectedLang}
+                onChange={(e) => handleLangChange(e.target.value)}
+                className="rounded-lg border border-[#E5EAF0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#16324F]"
+              >
+                {SUPPORTED_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.name} ({l.nativeName})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="mt-4 space-y-2.5">
+            {publishedGuides.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#E5EAF0] bg-[#F5F8FA] p-5 text-center text-xs text-[#64748B]">
+                No tutorials published yet. Guides published by FutureZar will appear here automatically.
+              </div>
+            ) : (
+              publishedGuides.slice(0, 3).map((guide) => {
+                const resolved = resolveInstructionForLanguage(guide, selectedLang);
+                return (
+                  <div
+                    key={guide.id}
+                    className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs"
+                    dir={resolved.isAvailable ? resolved.dir : 'ltr'}
+                  >
+                    <div className="flex items-center justify-between gap-2" dir="ltr">
+                      <span className="text-[11px] font-bold text-[#159BD7]">{guide.category}</span>
+                      {!resolved.isAvailable && (
+                        <Badge variant="warning">Translation pending</Badge>
+                      )}
+                    </div>
+                    {resolved.isAvailable ? (
+                      <>
+                        <div className="mt-1 font-bold text-[#16324F]">{resolved.content.title}</div>
+                        {resolved.content.steps.length > 0 && (
+                          <ul className="mt-1.5 list-disc space-y-0.5 ps-4 text-[#475569]">
+                            {resolved.content.steps.slice(0, 2).map((s, i) => (
+                              <li key={i}>{s}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    ) : (
+                      <p className="mt-1 text-amber-800">{resolved.unavailableMessage}</p>
+                    )}
+                    {guide.videoTutorialLinks?.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5" dir="ltr">
+                        {guide.videoTutorialLinks.slice(0, 2).map((vid, idx) => (
+                          <a
+                            key={idx}
+                            href={vid.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#EAF7FF] px-2.5 py-1 text-[11px] font-semibold text-[#16324F] hover:bg-[#d8f1ff]"
+                          >
+                            <PlayCircle className="h-3.5 w-3.5 text-[#159BD7]" />
+                            {vid.title || 'Watch Tutorial'}
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="mt-3 flex justify-end">
+            <Button size="sm" variant="outline" onClick={() => onNavigate('/candidate/recording-app')}>
+              View All Tutorials &amp; Guides <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </Card>
       </div>
 
       {/* Bank Setup Reminder (non-blocking — Aadhaar/KYC not required) */}

@@ -78,11 +78,11 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
     <div className="space-y-6">
       <div className="rounded-3xl bg-[#16324F] p-6 text-white shadow-card">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-          <Smartphone className="h-3.5 w-3.5 text-[#159BD7]" /> External Recording App Distribution
+          <Smartphone className="h-3.5 w-3.5 text-[#159BD7]" /> Simple External Recording App Setup
         </span>
         <h1 className="mt-2 font-display text-2xl font-extrabold">Recording App Settings</h1>
         <p className="mt-1 max-w-2xl text-xs text-slate-300">
-          Configure official HTTPS download links, app version, minimum supported version, and release notes. Candidates only see links matching their registered device (Android vs iPhone). Never upload APK files to Firestore.
+          Add the official download links and simple notes for candidates. Candidates see this immediately on their <strong>Candidate Dashboard</strong> and in the <strong>Recording App &amp; Instructions</strong> sidebar menu (Android candidates see Android links; iPhone candidates see App Store link).
         </p>
       </div>
 
@@ -97,9 +97,10 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
           <form onSubmit={handleSave} className="space-y-4 text-xs">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block font-semibold text-[#16324F]">App Display Name</label>
+                <label className="mb-1 block font-semibold text-[#16324F]">App Name</label>
                 <input
                   type="text"
+                  placeholder="e.g., FutureZar Recording App"
                   value={form.appName}
                   onChange={(e) => setForm((f) => ({ ...f, appName: e.target.value }))}
                   className="w-full rounded-xl border border-[#E5EAF0] px-3 py-2.5 text-xs text-[#16324F]"
@@ -121,33 +122,10 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block font-semibold text-[#16324F]">Current App Version</label>
-                <input
-                  type="text"
-                  placeholder="e.g., 2.4.1"
-                  value={form.appVersion}
-                  onChange={(e) => setForm((f) => ({ ...f, appVersion: e.target.value }))}
-                  className="w-full rounded-xl border border-[#E5EAF0] px-3 py-2.5 text-xs text-[#16324F]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-semibold text-[#16324F]">Minimum Supported Version</label>
-                <input
-                  type="text"
-                  placeholder="e.g., 2.2.0"
-                  value={form.minSupportedVersion}
-                  onChange={(e) => setForm((f) => ({ ...f, minSupportedVersion: e.target.value }))}
-                  className="w-full rounded-xl border border-[#E5EAF0] px-3 py-2.5 text-xs text-[#16324F]"
-                />
-              </div>
-            </div>
-
             <div className="space-y-3 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
-              <div className="font-bold text-[#16324F]">Official HTTPS Download Links (Leave Blank If Not Live Yet)</div>
+              <div className="font-bold text-[#16324F]">Download Links (HTTPS — Leave Blank If Coming Soon)</div>
               <div>
-                <label className="mb-1 block font-semibold text-[#475569]">Android Download URL / Official APK Link (HTTPS)</label>
+                <label className="mb-1 block font-semibold text-[#475569]">Android Download Link / APK URL</label>
                 <input
                   type="url"
                   placeholder="https://..."
@@ -157,7 +135,7 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
                 />
               </div>
               <div>
-                <label className="mb-1 block font-semibold text-[#475569]">Google Play Store URL (Optional, HTTPS)</label>
+                <label className="mb-1 block font-semibold text-[#475569]">Google Play Store Link (Optional)</label>
                 <input
                   type="url"
                   placeholder="https://play.google.com/store/apps/details?id=..."
@@ -167,7 +145,7 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
                 />
               </div>
               <div>
-                <label className="mb-1 block font-semibold text-[#475569]">Apple App Store URL (iPhone / iOS, HTTPS)</label>
+                <label className="mb-1 block font-semibold text-[#475569]">iPhone / Apple App Store Link</label>
                 <input
                   type="url"
                   placeholder="https://apps.apple.com/..."
@@ -179,23 +157,12 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-[#16324F]">Download &amp; Installation Instructions</label>
+              <label className="mb-1 block font-semibold text-[#16324F]">Notes &amp; Download Instructions for Candidates</label>
               <textarea
-                rows={3}
+                rows={4}
                 value={form.downloadInstructions}
                 onChange={(e) => setForm((f) => ({ ...f, downloadInstructions: e.target.value }))}
-                placeholder="Provide official installation instructions shown alongside the download button..."
-                className="w-full rounded-xl border border-[#E5EAF0] px-3 py-2 text-xs text-[#16324F]"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block font-semibold text-[#16324F]">Release Notes</label>
-              <textarea
-                rows={3}
-                value={form.releaseNotes}
-                onChange={(e) => setForm((f) => ({ ...f, releaseNotes: e.target.value }))}
-                placeholder="What changed in this version..."
+                placeholder="Write simple notes or download instructions shown directly on the Candidate Dashboard..."
                 className="w-full rounded-xl border border-[#E5EAF0] px-3 py-2 text-xs text-[#16324F]"
               />
             </div>
@@ -203,7 +170,7 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
             <div className="flex justify-end">
               <Button type="submit" variant="cta" disabled={saving}>
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                Save &amp; Sync Recording App Settings
+                Save Recording App Settings
               </Button>
             </div>
           </form>
@@ -212,9 +179,9 @@ export function RecordingAppSettingsPanel({ appConfig = null, onNotify }) {
         {/* Live Device-Aware Candidate Preview */}
         <Card className="space-y-4">
           <div>
-            <h2 className="font-display text-base font-bold text-[#16324F]">Candidate Device Preview</h2>
-            <p className="text-xs text-[#64748B]">
-              Exactly what candidates see based on their registered phone.
+            <h2 className="font-display text-base font-bold text-[#16324F]">Where Candidates See This</h2>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Visible live on <strong>Candidate Dashboard</strong> (<code>/candidate/dashboard</code>) and in the sidebar menu under <strong>Recording App &amp; Instructions</strong> (<code>/candidate/recording-app</code>).
             </p>
           </div>
 

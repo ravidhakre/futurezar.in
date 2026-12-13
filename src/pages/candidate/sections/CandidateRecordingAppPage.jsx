@@ -160,15 +160,7 @@ export default function CandidateRecordingAppPage({
             </div>
             <div className="mt-1 flex flex-wrap gap-3 text-xs text-[#64748B]">
               <span>
-                Latest Version: <strong className="text-[#16324F]">{cfg.appVersion || 'Not published yet'}</strong>
-              </span>
-              {cfg.minSupportedVersion && (
-                <span>
-                  Minimum Supported: <strong className="text-[#16324F]">{cfg.minSupportedVersion}</strong>
-                </span>
-              )}
-              <span>
-                Showing links for:{' '}
+                Showing download link for:{' '}
                 <strong className="text-[#16324F]">
                   {deviceDownload.platform === 'ANDROID'
                     ? 'Android Device'
@@ -222,20 +214,10 @@ export default function CandidateRecordingAppPage({
           )}
         </div>
 
-        {(cfg.downloadInstructions || cfg.releaseNotes) && (
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
-            {cfg.downloadInstructions && (
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 text-xs">
-                <div className="font-bold text-[#16324F]">Download &amp; Installation Instructions</div>
-                <p className="mt-1.5 whitespace-pre-line text-[#475569]">{cfg.downloadInstructions}</p>
-              </div>
-            )}
-            {cfg.releaseNotes && (
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 text-xs">
-                <div className="font-bold text-[#16324F]">Release Notes</div>
-                <p className="mt-1.5 whitespace-pre-line text-[#475569]">{cfg.releaseNotes}</p>
-              </div>
-            )}
+        {cfg.downloadInstructions && (
+          <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 text-xs">
+            <div className="font-bold text-[#16324F]">Notes &amp; Download Instructions</div>
+            <p className="mt-1.5 whitespace-pre-line text-[#475569]">{cfg.downloadInstructions}</p>
           </div>
         )}
       </Card>

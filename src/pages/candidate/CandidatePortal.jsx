@@ -288,12 +288,15 @@ export default function CandidatePortal() {
 
       {activeTab === 'overview' && (
         <CandidateSimplifiedOverview
+          authUid={user?.uid || null}
           profile={activeProfile}
           metrics={metrics}
           workReports={raw.workReports || []}
           walletTransactions={walletTransactions}
           withdrawalRequests={withdrawalRequests}
           payoutProfile={payoutProfile}
+          appConfig={raw.recordingAppConfig}
+          instructions={raw.publishedInstructions || []}
           loading={loading}
           onRefresh={noopRefresh}
           onNavigate={navigate}
