@@ -40,21 +40,28 @@ import { db } from '../../../lib/firebase';
 import { useDemoCandidate } from '../../../context/DemoCandidateContext';
 import {
   OWNERSHIP_TYPE_META,
+  formatConfiguredDurationLabel,
   markCandidateTaskInProgress,
   resolveProjectOwnershipType,
+  resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
 import {
   DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+  LOCKED_ASSIGNMENT_STATUSES,
   RECORDABLE_ASSIGNMENT_STATUSES,
   buildMediaConstraints,
   checkRecordingCapabilities,
+  createActiveRecordingTimer,
+  createRecordingAttemptTracker,
   formatFileSize,
   formatRecordingDuration,
+  inspectRecordedVideoMetadata,
   listAvailableCameras,
   mapMediaError,
   parseVideoMimeDetails,
   selectBestRecordingMimeType,
   stopMediaStream,
+  supportsMediaRecorderPauseResume,
   validateRecordedVideo,
 } from '../../../services/videoRecordingEngine';
 import { createBackblazeB2StorageAdapter } from '../../../services/videoStorageAdapter';
@@ -63,6 +70,7 @@ import {
   submitTaskVideoRecording,
 } from '../../../services/videoSubmissionService';
 import { QC_STATUS_META, fetchAuthorizedPlaybackUrl } from '../../../services/videoQcService';
+import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 
 const DEV_DEMO_ASSIGNMENT_ID = 'demo-recording-task';
 
@@ -108,9 +116,12 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const navigate = useNavigate();
   const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
 
-  const isDevDemoTask =
-    Boolean(import.meta.env.DEV && isDevDemoAllowed && isDemoActive && !authUid) &&
-    assignmentId === DEV_DEMO_ASSIGNMENT_ID;
+  const devDemoTask = useMemo(() => {
+    if (!import.meta.env.DEV || !isDevDemoAllowed || !isDemoActive || authUid) return null;
+    return getDevDemoAssignmentById(assignmentId);
+  }, [assignmentId, authUid, isDevDemoAllowed, isDemoActive]);
+
+  const isDevDemoTask = Boolean(devDemoTask);
 
   const effectiveUid = authUid || (isDevDemoTask ? 'dev-demo-candidate' : null);
 
@@ -139,9 +150,12 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [activeDeviceIndex, setActiveDeviceIndex] = useState(0);
   const [streamMeta, setStreamMeta] = useState({ width: 0, height: 0, hasAudio: false, label: '' });
 
-  const [recordingState, setRecordingState] = useState('idle'); // idle | recording | paused | recorded
+  const [recordingState, setRecordingState] = useState('idle'); // idle | recording | paused | inspecting | recorded
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [recordedClip, setRecordedClip] = useState(null); // { blob, url, mimeType, codec, sizeBytes, durationSec, width, height, hasAudio, cameraFacingMode, recordedAtClientIso }
+  const [pauseSec, setPauseSec] = useState(0);
+  const [pauseError, setPauseError] = useState('');
+  const [attemptMeta, setAttemptMeta] = useState({ attemptNumber: 0, retakeCount: 0 });
+  const [recordedClip, setRecordedClip] = useState(null); // { blob, url, mimeType, codec, sizeBytes, durationSec, metadataDurationSec, width, height, hasAudio, cameraFacingMode, recordedAtClientIso, attemptSummary }
 
   // UI & submission state
   const [instructionsOpenMobile, setInstructionsOpenMobile] = useState(false);
@@ -159,21 +173,22 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const mediaRecorderRef = useRef(null);
   const chunksRef = useRef([]);
   const timerIntervalRef = useRef(null);
-  const elapsedMsRef = useRef(0);
-  const lastResumeTsRef = useRef(0);
+  const activeTimerRef = useRef(createActiveRecordingTimer());
+  const attemptTrackerRef = useRef(createRecordingAttemptTracker());
+  const attemptTokenRef = useRef(0);
+  const submittingRef = useRef(false);
   const recordedUrlRef = useRef('');
   const abortControllerRef = useRef(null);
 
   const req = assignment?.recordingRequirements || {};
-  const minDurationSec =
-    Number.isFinite(Number(req.minDurationSec)) && Number(req.minDurationSec) >= 0
-      ? Number(req.minDurationSec)
-      : 60;
+  const durationMeta = useMemo(() => resolveTaskRequiredDuration(assignment || {}), [assignment]);
+  const minDurationSec = durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0;
   const maxDurationSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
-      : 600;
+      : 0;
   const audioRequired = req.audioRequired !== false;
+  const pauseResumeSupported = capabilities.supportsPauseResume !== false;
 
   // Check B2 storage backend status honestly ONLY once an authorized task assignment is loaded
   useEffect(() => {
@@ -203,10 +218,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       setAssignment(null);
       setExistingSubmission(null);
 
-      if (isDevDemoTask) {
-        const demo = buildDevDemoAssignment();
+      if (devDemoTask) {
         if (!active) return;
-        setAssignment(demo);
+        setAssignment(devDemoTask);
         setCandidateNotes('');
         setLoadingTask(false);
         return;
@@ -430,10 +444,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     clearTimer();
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
-      if (recorder.state === 'recording' && lastResumeTsRef.current > 0) {
-        elapsedMsRef.current += Date.now() - lastResumeTsRef.current;
-        lastResumeTsRef.current = 0;
-      }
+      activeTimerRef.current.stop();
       try {
         recorder.stop();
       } catch {
@@ -442,10 +453,19 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
   }, [clearTimer]);
 
-  // Start MediaRecorder
+  // Start MediaRecorder with monotonic performance.now() timer & attempt audit tracking
   const handleStartRecording = async () => {
     if (!streamRef.current || recordingState !== 'idle') return;
+    if (!durationMeta.isConfigured) {
+      setMediaError({
+        code: 'DURATION_UNCONFIGURED',
+        title: 'Task Duration Not Configured',
+        message: durationMeta.warning,
+      });
+      return;
+    }
     setSubmitBanner(null);
+    setPauseError('');
 
     const bestMime = selectBestRecordingMimeType(assignment?.recordingRequirements || {});
     const options = bestMime.mimeType ? { mimeType: bestMime.mimeType } : undefined;
@@ -467,9 +487,16 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
 
     chunksRef.current = [];
-    elapsedMsRef.current = 0;
-    lastResumeTsRef.current = Date.now();
+    attemptTokenRef.current += 1;
+    const thisAttemptToken = attemptTokenRef.current;
+    activeTimerRef.current.start();
+    const startedAttempt = attemptTrackerRef.current.startAttempt();
+    setAttemptMeta({
+      attemptNumber: startedAttempt.attemptNumber,
+      retakeCount: attemptTrackerRef.current.getAuditSummary().retakeCount,
+    });
     setElapsedSec(0);
+    setPauseSec(0);
 
     recorder.ondataavailable = (event) => {
       if (event.data && event.data.size > 0) {
@@ -479,6 +506,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
     recorder.onerror = (event) => {
       clearTimer();
+      activeTimerRef.current.stop();
       setRecordingState('idle');
       setMediaError({
         code: 'RECORDER_ERROR',
@@ -487,9 +515,11 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       });
     };
 
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       clearTimer();
-      const finalDurationSec = Math.max(1, Math.round(elapsedMsRef.current / 1000));
+      const timerSnap = activeTimerRef.current.stop();
+      const activeDurationSec = Math.max(1, timerSnap.activeDurationSec);
+      const pauseDurationSec = timerSnap.pauseDurationSec;
       const actualMime = recorder.mimeType || bestMime.mimeType || 'video/webm';
       const blob = new Blob(chunksRef.current, { type: actualMime });
       const { codec } = parseVideoMimeDetails(actualMime);
@@ -500,24 +530,59 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       const objectUrl = URL.createObjectURL(blob);
       recordedUrlRef.current = objectUrl;
 
+      setRecordingState('inspecting');
+      const inspected = await inspectRecordedVideoMetadata(blob);
+      // Guard against stale async completion if candidate already retaken or exited studio
+      if (attemptTokenRef.current !== thisAttemptToken) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      const metadataDurationSec = inspected.ok ? inspected.metadataDurationSec : null;
+      const verifiedDurationSec = metadataDurationSec || activeDurationSec;
+
+      attemptTrackerRef.current.completeAttempt({
+        activeDurationSec,
+        pauseDurationSec,
+        metadataDurationSec,
+      });
+      const auditSummary = attemptTrackerRef.current.getAuditSummary();
+
       const audioTracks = streamRef.current?.getAudioTracks?.() || [];
       const hasAudio = audioTracks.length > 0;
       const videoTrack = streamRef.current?.getVideoTracks?.()[0];
       const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
 
-      setElapsedSec(finalDurationSec);
+      setElapsedSec(activeDurationSec);
+      setPauseSec(pauseDurationSec);
+      setAttemptMeta({
+        attemptNumber: auditSummary.attemptNumber,
+        retakeCount: auditSummary.retakeCount,
+      });
       setRecordedClip({
         blob,
         url: objectUrl,
         mimeType: actualMime,
         codec,
         sizeBytes: blob.size,
-        durationSec: finalDurationSec,
-        width: vSettings.width || streamMeta.width || 0,
-        height: vSettings.height || streamMeta.height || 0,
+        durationSec: Math.round(verifiedDurationSec),
+        activeDurationSec,
+        pauseDurationSec,
+        metadataDurationSec,
+        metadataInspectError: inspected.ok ? '' : inspected.error,
+        width: inspected.videoWidth || vSettings.width || streamMeta.width || 0,
+        height: inspected.videoHeight || vSettings.height || streamMeta.height || 0,
         hasAudio,
         cameraFacingMode: facingMode,
         recordedAtClientIso: new Date().toISOString(),
+        attemptSummary: {
+          attemptNumber: auditSummary.attemptNumber,
+          retakeCount: auditSummary.retakeCount,
+          startedAtIso: auditSummary.startedAtIso,
+          endedAtIso: auditSummary.endedAtIso,
+          activeDurationSec,
+          pauseDurationSec,
+          metadataDurationSec,
+        },
       });
       setRecordingState('recorded');
     };
@@ -537,52 +602,61 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
     clearTimer();
     timerIntervalRef.current = setInterval(() => {
-      const runningMs =
-        elapsedMsRef.current + (lastResumeTsRef.current > 0 ? Date.now() - lastResumeTsRef.current : 0);
-      const sec = Math.floor(runningMs / 1000);
-      setElapsedSec(sec);
+      const snap = activeTimerRef.current.getSnapshot(minDurationSec);
+      setElapsedSec(snap.activeDurationSec);
+      setPauseSec(snap.pauseDurationSec);
 
-      if (sec >= maxDurationSec) {
+      if (maxDurationSec > 0 && snap.activeDurationSec >= maxDurationSec) {
         handleStopRecording();
       }
-    }, 250);
+    }, 200);
   };
 
-  // Pause MediaRecorder
+  // Pause MediaRecorder (honest support verification — never silently pretends pause succeeded!)
   const handlePauseRecording = () => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== 'recording') return;
-    if (typeof recorder.pause !== 'function') return;
-
-    if (lastResumeTsRef.current > 0) {
-      elapsedMsRef.current += Date.now() - lastResumeTsRef.current;
-      lastResumeTsRef.current = 0;
+    if (!supportsMediaRecorderPauseResume(recorder)) {
+      setPauseError(
+        'Your current browser/codec does not support pausing MediaRecorder mid-clip. Record continuously or switch to Chrome/Edge/Firefox.'
+      );
+      return;
     }
-    clearTimer();
-    recorder.pause();
-    setRecordingState('paused');
+
+    try {
+      recorder.pause();
+      const snap = activeTimerRef.current.pause();
+      setElapsedSec(snap.activeDurationSec);
+      setPauseSec(snap.pauseDurationSec);
+      setPauseError('');
+      setRecordingState('paused');
+    } catch (err) {
+      setPauseError(
+        err?.message ||
+          'Browser rejected MediaRecorder.pause() for this codec. Continuing active recording without resetting your timer.'
+      );
+    }
   };
 
-  // Resume MediaRecorder
+  // Resume MediaRecorder from exact previous active elapsed time (paused time never counts!)
   const handleResumeRecording = () => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== 'paused') return;
-    if (typeof recorder.resume !== 'function') return;
+    if (!supportsMediaRecorderPauseResume(recorder)) {
+      setPauseError('Browser does not support MediaRecorder.resume().');
+      return;
+    }
 
-    lastResumeTsRef.current = Date.now();
-    recorder.resume();
-    setRecordingState('recording');
-
-    clearTimer();
-    timerIntervalRef.current = setInterval(() => {
-      const runningMs =
-        elapsedMsRef.current + (lastResumeTsRef.current > 0 ? Date.now() - lastResumeTsRef.current : 0);
-      const sec = Math.floor(runningMs / 1000);
-      setElapsedSec(sec);
-      if (sec >= maxDurationSec) {
-        handleStopRecording();
-      }
-    }, 250);
+    try {
+      recorder.resume();
+      const snap = activeTimerRef.current.resume();
+      setElapsedSec(snap.activeDurationSec);
+      setPauseSec(snap.pauseDurationSec);
+      setPauseError('');
+      setRecordingState('recording');
+    } catch (err) {
+      setPauseError(err?.message || 'Unable to resume recording cleanly.');
+    }
   };
 
   // Safe discard / retake — NEVER silently discards an existing recording!
@@ -590,7 +664,11 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     if (recordedClip || recordingState === 'recording' || recordingState === 'paused') {
       setConfirmDiscardModal({ open: true, action });
     } else if (action === 'back') {
-      navigate('/candidate/tasks');
+      navigate(
+        assignment?.id
+          ? `/candidate/tasks/${encodeURIComponent(assignment.id)}`
+          : '/candidate/tasks'
+      );
     }
   };
 
@@ -598,6 +676,8 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     const action = confirmDiscardModal.action;
     setConfirmDiscardModal({ open: false, action: null });
     clearTimer();
+    attemptTokenRef.current += 1;
+    chunksRef.current = [];
 
     try {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -612,9 +692,20 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       URL.revokeObjectURL(recordedUrlRef.current);
       recordedUrlRef.current = '';
     }
+
+    if (action === 'retake' || action === 'back') {
+      const nextAudit = attemptTrackerRef.current.discardCurrentAndPrepareRetake();
+      setAttemptMeta({
+        attemptNumber: nextAudit.attemptNumber,
+        retakeCount: nextAudit.retakeCount,
+      });
+    }
+
+    activeTimerRef.current.reset();
     setRecordedClip(null);
     setElapsedSec(0);
-    elapsedMsRef.current = 0;
+    setPauseSec(0);
+    setPauseError('');
     setSubmitBanner(null);
     setUploadStage('ready');
     setUploadProgress(0);
@@ -622,7 +713,11 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
     if (action === 'back') {
       releaseCamera();
-      navigate('/candidate/tasks');
+      navigate(
+        assignment?.id
+          ? `/candidate/tasks/${encodeURIComponent(assignment.id)}`
+          : '/candidate/tasks'
+      );
     } else if (streamRef.current) {
       attachStreamToPreview(streamRef.current);
     } else {
@@ -683,21 +778,47 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
   };
 
-  // Submit recording through Cloudflare Worker -> Direct Backblaze B2 -> Worker HEAD Verification & Firestore Commit
+  // Submit recording ONLY after candidate explicitly clicks "Confirm & Submit Video"
+  // Ref-guarded against duplicate clicks or accidental double submission.
   const handleSubmitRecording = async () => {
+    if (submittingRef.current || submitting) return;
     if (!recordedClip || !assignment || !validation?.valid) return;
+    if (LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status)) return;
 
     if (isDevDemoTask) {
       setUploadStage('failed');
       setSubmitBanner({
         type: 'warning',
         title: 'DEV Demo Mode — Upload Disabled',
-        text: 'All local recording and validation checks passed! Sign in with a real candidate account and configure Cloudflare Worker (VITE_VIDEO_API_BASE_URL) + Backblaze B2 secrets to upload permanently.',
+        text: 'All local recording, metadata duration inspection, and validation checks passed! Sign in with a real candidate account and configure Cloudflare Worker (VITE_VIDEO_API_BASE_URL) + Backblaze B2 secrets to upload permanently.',
         missingInfrastructure: storageStatus.missingInfrastructure,
       });
       return;
     }
 
+    let finalAttemptSummary = recordedClip.attemptSummary;
+    try {
+      const selectedAudit = attemptTrackerRef.current.markSelectedForSubmission();
+      finalAttemptSummary = {
+        attemptNumber: selectedAudit.attemptNumber,
+        retakeCount: selectedAudit.retakeCount,
+        startedAtIso: selectedAudit.startedAtIso,
+        endedAtIso: selectedAudit.endedAtIso,
+        activeDurationSec: selectedAudit.activeDurationSec,
+        pauseDurationSec: selectedAudit.pauseDurationSec,
+        metadataDurationSec: selectedAudit.metadataDurationSec,
+        selectedAttemptNumber: selectedAudit.selectedAttemptNumber,
+      };
+    } catch (err) {
+      setSubmitBanner({
+        type: 'error',
+        title: 'Attempt Selection Error',
+        text: err?.message || 'Unable to confirm this recording attempt. Please record a fresh video.',
+      });
+      return;
+    }
+
+    submittingRef.current = true;
     setSubmitting(true);
     setUploadStage('preparing');
     setUploadProgress(0);
@@ -707,7 +828,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     try {
       const result = await submitTaskVideoRecording({
         assignment,
-        recording: recordedClip,
+        recording: { ...recordedClip, attemptSummary: finalAttemptSummary },
         candidateNotes,
         storageAdapter,
         onUploadProgress: ({ percent }) => setUploadProgress(percent),
@@ -721,7 +842,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         setAssignment((prev) => (prev ? { ...prev, status: 'Submitted', qcStatus: 'PENDING_QC' } : prev));
         setSubmitBanner({
           type: 'success',
-          title: 'Submission Completed — Pending QC',
+          title: 'Submitted — Awaiting QC',
           text: result.message,
         });
       } else {
@@ -746,6 +867,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         text: err?.message || 'Unexpected error while submitting your recording. Your recorded video has been preserved.',
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
       abortControllerRef.current = null;
     }
@@ -808,9 +930,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                 ? { label: 'Ready to Upload', variant: 'success' }
                 : { label: 'Action Needed', variant: 'danger' };
 
-  const timerPct = Math.min(100, Math.round((elapsedSec / Math.max(1, maxDurationSec)) * 100));
-  const minMarkerPct = Math.min(100, Math.round((minDurationSec / Math.max(1, maxDurationSec)) * 100));
-  const minDurationReached = elapsedSec >= minDurationSec;
+  const progressDenominator = minDurationSec > 0 ? minDurationSec : maxDurationSec || 1;
+  const timerPct = Math.min(100, Math.round((elapsedSec / Math.max(1, progressDenominator)) * 100));
+  const remainingSec = minDurationSec > 0 ? Math.max(0, minDurationSec - elapsedSec) : 0;
+  const minDurationReached = minDurationSec > 0 && elapsedSec >= minDurationSec;
 
   return (
     <div className="space-y-5">
@@ -837,8 +960,13 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               {assignment.taskTitle}
             </h1>
             <p className="mt-0.5 text-xs text-slate-200/90">
-              {assignment.projectName} • {assignment.language || 'English'} • Required clip:{' '}
-              {formatRecordingDuration(minDurationSec)} – {formatRecordingDuration(maxDurationSec)}
+              {assignment.projectName} • {assignment.language || 'English'} • Required duration:{' '}
+              <strong>
+                {durationMeta.isConfigured
+                  ? formatConfiguredDurationLabel(minDurationSec)
+                  : 'Not Configured'}
+              </strong>
+              {maxDurationSec > 0 ? ` (max ${formatRecordingDuration(maxDurationSec)})` : ''}
             </p>
           </div>
 
@@ -1071,7 +1199,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                         <div className="rounded-full bg-slate-900/80 px-3 py-1 font-mono text-sm font-bold text-white backdrop-blur-sm">
                           {formatRecordingDuration(elapsedSec)}{' '}
                           <span className="text-xs font-normal text-slate-300">
-                            / {formatRecordingDuration(maxDurationSec)}
+                            / {formatRecordingDuration(minDurationSec)}
                           </span>
                         </div>
                       </div>
@@ -1144,11 +1272,23 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#475569]">
                   <span className="inline-flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5 text-[#159BD7]" />
-                    Elapsed: <strong className="font-mono text-[#16324F]">{formatRecordingDuration(elapsedSec)}</strong>
+                    Active: <strong className="font-mono text-[#16324F]">{formatRecordingDuration(elapsedSec)}</strong>
+                    {pauseSec > 0 && (
+                      <span className="text-amber-700">
+                        (Paused: <strong className="font-mono">{formatRecordingDuration(pauseSec)}</strong> — excluded)
+                      </span>
+                    )}
                   </span>
                   <span>
-                    Min: <strong>{formatRecordingDuration(minDurationSec)}</strong> • Max:{' '}
-                    <strong>{formatRecordingDuration(maxDurationSec)}</strong>
+                    Required: <strong>{formatRecordingDuration(minDurationSec)}</strong> • Remaining:{' '}
+                    <strong className={minDurationReached ? 'text-emerald-700' : 'text-[#FF8A35]'}>
+                      {formatRecordingDuration(remainingSec)}
+                    </strong>
+                    {attemptMeta.attemptNumber > 0 && (
+                      <span className="ml-2 text-[#64748B]">
+                        • Attempt #{attemptMeta.attemptNumber}
+                      </span>
+                    )}
                   </span>
                 </div>
                 <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
@@ -1158,14 +1298,18 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     }`}
                     style={{ width: `${timerPct}%` }}
                   />
-                  {minMarkerPct > 0 && minMarkerPct < 100 && (
-                    <div
-                      title={`Minimum required duration (${formatRecordingDuration(minDurationSec)})`}
-                      className="absolute inset-y-0 w-0.5 bg-[#FF8A35]"
-                      style={{ left: `${minMarkerPct}%` }}
-                    />
-                  )}
                 </div>
+                {pauseError && (
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
+                    {pauseError}
+                  </div>
+                )}
+                {recordingState === 'inspecting' && (
+                  <div className="mt-2 flex items-center gap-2 text-[11px] font-semibold text-[#159BD7]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Inspecting recorded video metadata duration...</span>
+                  </div>
+                )}
               </div>
 
               {/* Control Bar */}
@@ -1214,7 +1358,17 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                   <>
                     <div className="flex flex-wrap items-center gap-2">
                       {recordingState === 'recording' ? (
-                        <Button variant="outline" size="sm" onClick={handlePauseRecording}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={!pauseResumeSupported}
+                          onClick={handlePauseRecording}
+                          title={
+                            pauseResumeSupported
+                              ? 'Pause recording (paused time does not count toward duration)'
+                              : 'Pause is not supported by this browser codec'
+                          }
+                        >
                           <Pause className="h-4 w-4" /> Pause
                         </Button>
                       ) : (
@@ -1274,11 +1428,19 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-base font-bold text-[#16324F]">
-                      Pre-Submission Validation &amp; Upload
+                      Mandatory Video Review &amp; Final Confirmation
                     </h2>
                     <p className="text-xs text-[#64748B]">
-                      Review your recorded video above before submitting. Your recording is preserved locally until upload completes.
+                      Play, pause, and seek through your full video above to check picture and audio. Nothing is uploaded to Backblaze B2 until you click <strong>Confirm &amp; Submit Video</strong>.
                     </p>
+                    <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] font-semibold text-[#16324F]">
+                      <span className="rounded-lg bg-[#EAF7FF] px-2 py-0.5 text-[#0E76A8]">
+                        Actual Video Duration: {formatRecordingDuration(Math.round(recordedClip.metadataDurationSec || recordedClip.durationSec))}
+                      </span>
+                      <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[#475569]">
+                        Attempt #{attemptMeta.attemptNumber || 1} ({attemptMeta.retakeCount || 0} retake{attemptMeta.retakeCount === 1 ? '' : 's'})
+                      </span>
+                    </div>
                   </div>
                   <Badge variant={uploadStageBadge.variant}>
                     {uploadStageBadge.label}
@@ -1396,7 +1558,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     disabled={submitting}
                     onClick={() => requestDiscardAction('retake')}
                   >
-                    <RotateCcw className="h-4 w-4" /> Retake Instead
+                    <RotateCcw className="h-4 w-4" /> Retake Video
                   </Button>
                   <Button
                     variant="cta"
@@ -1413,7 +1575,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                           : `Uploading ${uploadProgress}%...`
                       : uploadStage === 'failed'
                         ? 'Retry Upload & Submit'
-                        : 'Submit Recording'}
+                        : 'Confirm & Submit Video'}
                   </Button>
                 </div>
               </Card>

@@ -82,9 +82,169 @@ export const DEFAULT_RECORDING_REQUIREMENTS = {
   fps: '30 fps',
   audioRequired: true,
   minDurationSec: 60,
-  maxDurationSec: 600,
+  maxDurationSec: 0,
   notes: '',
 };
+
+export const DEFAULT_QUALITY_CHECKLIST = [
+  'Camera lens is clean and lighting clearly illuminates the workspace.',
+  'Camera framing matches the required orientation and keeps key actions centered.',
+  'Microphone captures clear audio without overpowering background noise (when required).',
+  'No personal identity documents, faces of unconsented bystanders, or copyrighted media appear.',
+];
+
+/**
+ * Resolves the authoritative required recording duration for a task or assignment.
+ * NEVER silently assumes 15 minutes for unconfigured legacy tasks — returns `isConfigured: false`
+ * with a clear warning so Super Admin can configure an explicit duration.
+ */
+export function resolveTaskRequiredDuration(record = {}) {
+  const explicitSeconds = Number(record?.requiredDurationSeconds);
+  if (Number.isFinite(explicitSeconds) && explicitSeconds > 0) {
+    const secs = Math.round(explicitSeconds);
+    return {
+      isConfigured: true,
+      requiredDurationSeconds: secs,
+      requiredDurationMinutes: Math.round((secs / 60) * 100) / 100,
+      source: 'requiredDurationSeconds',
+      warning: '',
+    };
+  }
+
+  const explicitMinutes = Number(record?.requiredDurationMinutes);
+  if (Number.isFinite(explicitMinutes) && explicitMinutes > 0) {
+    const secs = Math.round(explicitMinutes * 60);
+    return {
+      isConfigured: true,
+      requiredDurationSeconds: secs,
+      requiredDurationMinutes: explicitMinutes,
+      source: 'requiredDurationMinutes',
+      warning: '',
+    };
+  }
+
+  const reqMinSec = Number(record?.recordingRequirements?.minDurationSec);
+  if (Number.isFinite(reqMinSec) && reqMinSec > 0) {
+    const secs = Math.round(reqMinSec);
+    return {
+      isConfigured: true,
+      requiredDurationSeconds: secs,
+      requiredDurationMinutes: Math.round((secs / 60) * 100) / 100,
+      source: 'recordingRequirements.minDurationSec',
+      warning: '',
+    };
+  }
+
+  const legacyExpectedMin = Number(record?.expectedDurationMinutes);
+  if (Number.isFinite(legacyExpectedMin) && legacyExpectedMin > 0) {
+    const secs = Math.round(legacyExpectedMin * 60);
+    return {
+      isConfigured: true,
+      requiredDurationSeconds: secs,
+      requiredDurationMinutes: legacyExpectedMin,
+      source: 'expectedDurationMinutes',
+      warning: '',
+    };
+  }
+
+  return {
+    isConfigured: false,
+    requiredDurationSeconds: 0,
+    requiredDurationMinutes: 0,
+    source: 'unconfigured',
+    warning:
+      'Required recording duration is not configured for this task yet. Ask Super Admin to configure a required duration before recording.',
+  };
+}
+
+/**
+ * Parses newline-separated step-by-step instructions (or string array) into clean numbered steps.
+ */
+export function parseStepByStepInstructions(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((s) => String(s || '').trim()).filter(Boolean);
+  }
+  return String(raw || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:\d+[.)]|[-•*])\s*/, '').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Formats a configured duration cleanly for UI display (e.g., "5 Minutes", "15 Minutes", "1 Min 30 Sec").
+ */
+export function formatConfiguredDurationLabel(seconds = 0) {
+  const secs = Math.max(0, Math.round(Number(seconds) || 0));
+  if (secs <= 0) return 'Not Configured';
+  if (secs < 60) return `${secs} Second${secs === 1 ? '' : 's'}`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (rem === 0) return `${mins} Minute${mins === 1 ? '' : 's'}`;
+  return `${mins}m ${rem}s`;
+}
+
+/**
+ * Groups a candidate's assigned tasks into Project Cards for the Project → Task navigation flow.
+ * Strictly operates only on the logged-in candidate's own assignments.
+ */
+export function groupCandidateAssignmentsByProject(assignments = []) {
+  const map = new Map();
+  for (const a of assignments) {
+    if (!a?.projectId) continue;
+    if (!map.has(a.projectId)) {
+      map.set(a.projectId, {
+        projectId: a.projectId,
+        projectName: a.projectName || 'Dataset Recording Project',
+        projectCategory: a.projectCategory || 'General Real-World AI',
+        projectDescription: a.projectDescription || '',
+        projectInstructions: a.projectInstructions || '',
+        generalGuidelines: a.generalGuidelines || '',
+        ownershipType: resolveProjectOwnershipType(a),
+        language: a.language || 'English',
+        projectStatus: a.projectStatus || 'ACTIVE',
+        tasks: [],
+        totalTasks: 0,
+        availableTasks: 0,
+        inProgressTasks: 0,
+        submittedTasks: 0,
+        revisionTasks: 0,
+        rejectedTasks: 0,
+        completedTasks: 0,
+      });
+    }
+    const group = map.get(a.projectId);
+    group.tasks.push(a);
+    group.totalTasks += 1;
+
+    const st = String(a.status || 'Assigned');
+    if (st === 'Completed') {
+      group.completedTasks += 1;
+    } else if (st === 'Submitted') {
+      group.submittedTasks += 1;
+    } else if (st === 'Rejected') {
+      group.rejectedTasks += 1;
+    } else if (st === 'Revision Requested') {
+      group.revisionTasks += 1;
+      group.availableTasks += 1;
+    } else if (st === 'In Progress') {
+      group.inProgressTasks += 1;
+      group.availableTasks += 1;
+    } else {
+      group.availableTasks += 1;
+    }
+
+    if (!group.projectDescription && a.projectDescription) {
+      group.projectDescription = a.projectDescription;
+    }
+    if (!group.projectInstructions && a.projectInstructions) {
+      group.projectInstructions = a.projectInstructions;
+    }
+    if (!group.generalGuidelines && a.generalGuidelines) {
+      group.generalGuidelines = a.generalGuidelines;
+    }
+  }
+  return Array.from(map.values());
+}
 
 /**
  * Backward-compatible ownership resolver:
@@ -115,8 +275,8 @@ export function normalizeRecordingRequirements(raw = {}) {
     videoFormat: String(raw.videoFormat || DEFAULT_RECORDING_REQUIREMENTS.videoFormat).trim(),
     fps: String(raw.fps || DEFAULT_RECORDING_REQUIREMENTS.fps).trim(),
     audioRequired: Boolean(raw.audioRequired ?? DEFAULT_RECORDING_REQUIREMENTS.audioRequired),
-    minDurationSec: Number.isFinite(minDur) && minDur >= 0 ? Math.round(minDur) : 60,
-    maxDurationSec: Number.isFinite(maxDur) && maxDur > 0 ? Math.round(maxDur) : 600,
+    minDurationSec: Number.isFinite(minDur) && minDur >= 0 ? Math.round(minDur) : 0,
+    maxDurationSec: Number.isFinite(maxDur) && maxDur > 0 ? Math.round(maxDur) : 0,
     notes: String(raw.notes || '').trim().slice(0, 600),
   };
 }
@@ -162,15 +322,18 @@ export function validateDatasetTaskInput(input = {}) {
   const title = String(input.title || '').trim();
   const instructions = String(input.instructions || '').trim();
   const language = String(input.language || '').trim();
-  const expectedDurationMinutes = Number(input.expectedDurationMinutes);
+  const rawMinutes =
+    input.requiredDurationMinutes !== undefined && input.requiredDurationMinutes !== ''
+      ? Number(input.requiredDurationMinutes)
+      : Number(input.expectedDurationMinutes);
   const status = DATASET_TASK_STATUSES.includes(input.status) ? input.status : '';
   const deadline = String(input.deadline || '').trim();
 
   if (title.length < 3) errors.title = 'Task title must be at least 3 characters.';
   if (instructions.length < 10) errors.instructions = 'Task instructions must be at least 10 characters.';
   if (!language) errors.language = 'Task language is required.';
-  if (!Number.isFinite(expectedDurationMinutes) || expectedDurationMinutes <= 0 || expectedDurationMinutes > 1440) {
-    errors.expectedDurationMinutes = 'Expected duration must be between 1 and 1440 minutes.';
+  if (!Number.isFinite(rawMinutes) || rawMinutes <= 0 || rawMinutes > 1440) {
+    errors.expectedDurationMinutes = 'Required recording duration must be between 0.5 and 1440 minutes.';
   }
   if (!status) errors.status = 'Select a valid task status.';
   if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
@@ -199,20 +362,35 @@ export function buildCandidateSafeAssignmentPayload({
 }) {
   const ownershipType = resolveProjectOwnershipType(task || project);
   const safeStatus = ['Pending', 'Assigned'].includes(status) ? status : 'Assigned';
+  const durationMeta = resolveTaskRequiredDuration(task);
+  const normalizedReq = normalizeRecordingRequirements(
+    task.recordingRequirements || project.recordingRequirements || {}
+  );
+  if (durationMeta.isConfigured && durationMeta.requiredDurationSeconds > 0) {
+    normalizedReq.minDurationSec = durationMeta.requiredDurationSeconds;
+  }
 
   return {
     projectId: project.id,
     projectName: String(project.name || '').trim(),
     projectCategory: String(project.category || '').trim(),
+    projectDescription: String(project.description || '').trim().slice(0, 1200),
+    projectInstructions: String(project.instructions || '').trim().slice(0, 3000),
+    generalGuidelines: String(project.generalGuidelines || '').trim().slice(0, 2000),
+    projectStatus: String(project.status || 'ACTIVE').trim(),
     ownershipType,
     taskId: task.id,
     taskTitle: String(task.title || '').trim(),
+    taskDescription: String(task.description || '').trim().slice(0, 1200),
     taskInstructions: String(task.instructions || project.instructions || '').trim(),
+    stepByStepInstructions: String(task.stepByStepInstructions || '').trim().slice(0, 3000),
     language: String(task.language || project.language || 'English').trim(),
-    expectedDurationMinutes: Number(task.expectedDurationMinutes || 15),
-    recordingRequirements: normalizeRecordingRequirements(
-      task.recordingRequirements || project.recordingRequirements || {}
-    ),
+    expectedDurationMinutes: durationMeta.isConfigured
+      ? durationMeta.requiredDurationMinutes
+      : Number(task.expectedDurationMinutes || 0),
+    requiredDurationMinutes: durationMeta.isConfigured ? durationMeta.requiredDurationMinutes : 0,
+    requiredDurationSeconds: durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0,
+    recordingRequirements: normalizedReq,
     deadline: String(deadline || task.deadline || project.deadline || '').trim(),
     candidateUid: candidate.uid || candidate.id,
     candidateId: candidate.candidateId || `FZ-${String(candidate.uid || candidate.id || '').slice(0, 8).toUpperCase()}`,
@@ -241,6 +419,9 @@ export function computeDatasetSummaryMetrics({ projects = [], tasks = [], assign
   const activeProjects = projects.filter((p) => p.status === 'ACTIVE').length;
   const activeTasks = tasks.filter((t) => t.status === 'ACTIVE').length;
   const assignedCount = assignments.length;
+  const submittedAssignments = assignments.filter((a) => a.status === 'Submitted').length;
+  const revisionAssignments = assignments.filter((a) => a.status === 'Revision Requested').length;
+  const rejectedAssignments = assignments.filter((a) => a.status === 'Rejected').length;
   const completedAssignments = assignments.filter((a) => a.status === 'Completed').length;
 
   return {
@@ -251,6 +432,9 @@ export function computeDatasetSummaryMetrics({ projects = [], tasks = [], assign
     totalTasks: tasks.length,
     activeTasks,
     totalAssignments: assignedCount,
+    submittedAssignments,
+    revisionAssignments,
+    rejectedAssignments,
     completedAssignments,
   };
 }
@@ -293,6 +477,7 @@ export async function createDatasetProject(input) {
     category: String(input.category).trim(),
     language: String(input.language).trim(),
     instructions: String(input.instructions).trim(),
+    generalGuidelines: String(input.generalGuidelines || '').trim().slice(0, 2000),
     ownershipType,
     ownerName:
       ownershipType === 'FUTUREZAR_OWNED_DATASET'
@@ -342,6 +527,7 @@ export async function updateDatasetProject(projectId, input) {
     category: String(input.category).trim(),
     language: String(input.language).trim(),
     instructions: String(input.instructions).trim(),
+    generalGuidelines: String(input.generalGuidelines || '').trim().slice(0, 2000),
     ownershipType,
     ownerName:
       ownershipType === 'FUTUREZAR_OWNED_DATASET'
@@ -404,18 +590,31 @@ export async function createDatasetTask(project, input) {
   }
 
   const ownershipType = resolveProjectOwnershipType(project);
+  const rawMinutes =
+    input.requiredDurationMinutes !== undefined && input.requiredDurationMinutes !== ''
+      ? Number(input.requiredDurationMinutes)
+      : Number(input.expectedDurationMinutes);
+  const requiredDurationMinutes = Math.round(rawMinutes * 100) / 100;
+  const requiredDurationSeconds = Math.max(1, Math.round(requiredDurationMinutes * 60));
+  const normalizedReq = normalizeRecordingRequirements(
+    input.recordingRequirements || project.recordingRequirements
+  );
+  normalizedReq.minDurationSec = requiredDurationSeconds;
+
   const payload = {
     projectId: project.id,
     projectName: String(project.name || '').trim(),
     projectCategory: String(project.category || '').trim(),
     ownershipType,
     title: String(input.title).trim(),
+    description: String(input.description || '').trim().slice(0, 1200),
     instructions: String(input.instructions).trim(),
+    stepByStepInstructions: String(input.stepByStepInstructions || '').trim().slice(0, 3000),
     language: String(input.language).trim(),
-    expectedDurationMinutes: Math.round(Number(input.expectedDurationMinutes)),
-    recordingRequirements: normalizeRecordingRequirements(
-      input.recordingRequirements || project.recordingRequirements
-    ),
+    expectedDurationMinutes: requiredDurationMinutes,
+    requiredDurationMinutes,
+    requiredDurationSeconds,
+    recordingRequirements: normalizedReq,
     deadline: String(input.deadline || project.deadline || '').trim(),
     status: input.status || 'ACTIVE',
     createdByUid: actor.uid,
@@ -447,12 +646,25 @@ export async function updateDatasetTask(taskId, input) {
     throw new Error(Object.values(check.errors)[0] || 'Invalid task details.');
   }
 
+  const rawMinutes =
+    input.requiredDurationMinutes !== undefined && input.requiredDurationMinutes !== ''
+      ? Number(input.requiredDurationMinutes)
+      : Number(input.expectedDurationMinutes);
+  const requiredDurationMinutes = Math.round(rawMinutes * 100) / 100;
+  const requiredDurationSeconds = Math.max(1, Math.round(requiredDurationMinutes * 60));
+  const normalizedReq = normalizeRecordingRequirements(input.recordingRequirements);
+  normalizedReq.minDurationSec = requiredDurationSeconds;
+
   await updateDoc(doc(db, 'dataset_tasks', taskId), {
     title: String(input.title).trim(),
+    description: String(input.description || '').trim().slice(0, 1200),
     instructions: String(input.instructions).trim(),
+    stepByStepInstructions: String(input.stepByStepInstructions || '').trim().slice(0, 3000),
     language: String(input.language).trim(),
-    expectedDurationMinutes: Math.round(Number(input.expectedDurationMinutes)),
-    recordingRequirements: normalizeRecordingRequirements(input.recordingRequirements),
+    expectedDurationMinutes: requiredDurationMinutes,
+    requiredDurationMinutes,
+    requiredDurationSeconds,
+    recordingRequirements: normalizedReq,
     deadline: String(input.deadline || '').trim(),
     status: input.status,
     updatedByUid: actor.uid,

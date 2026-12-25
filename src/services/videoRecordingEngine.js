@@ -9,12 +9,18 @@
  * - Strict recording validation (min/max duration, audio, format, file size, status, ownership, duplicate)
  */
 
-import { resolveProjectOwnershipType } from './datasetProjectsService';
+import {
+  formatConfiguredDurationLabel,
+  resolveProjectOwnershipType,
+  resolveTaskRequiredDuration,
+} from './datasetProjectsService';
 
 export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB safe browser upload ceiling
 export const DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES = 1024; // 1 KB minimum non-empty clip
+export const METADATA_DURATION_TOLERANCE_SEC = 2; // Technical tolerance for container metadata rounding
 export const ALLOWED_VIDEO_MIME_PREFIXES = ['video/webm', 'video/mp4', 'video/quicktime'];
 export const RECORDABLE_ASSIGNMENT_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revision Requested'];
+export const LOCKED_ASSIGNMENT_STATUSES = ['Submitted', 'Completed'];
 
 const MP4_PREFERRED_MIME_CANDIDATES = [
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -98,6 +104,7 @@ export function checkRecordingCapabilities(env = globalThis) {
 
   const supportedMimeTypes = getSupportedVideoMimeTypes(MediaRecorderCtor);
   const preferredMimeType = supportedMimeTypes[0] || '';
+  const supportsPauseResume = supportsMediaRecorderPauseResume(MediaRecorderCtor);
 
   return {
     supported: true,
@@ -105,10 +112,541 @@ export function checkRecordingCapabilities(env = globalThis) {
     hasGetUserMedia: true,
     hasEnumerateDevices,
     hasMediaRecorder: true,
+    supportsPauseResume,
     supportedMimeTypes,
     preferredMimeType,
     reason: '',
   };
+}
+
+/**
+ * Checks whether MediaRecorder explicitly exposes pause() and resume().
+ * Never silently pretends pause/resume is supported when unavailable.
+ */
+export function supportsMediaRecorderPauseResume(recorderOrCtor = globalThis?.MediaRecorder) {
+  if (!recorderOrCtor) return false;
+  if (typeof recorderOrCtor === 'function') {
+    return (
+      typeof recorderOrCtor.prototype?.pause === 'function' &&
+      typeof recorderOrCtor.prototype?.resume === 'function'
+    );
+  }
+  return (
+    typeof recorderOrCtor.pause === 'function' &&
+    typeof recorderOrCtor.resume === 'function'
+  );
+}
+
+/**
+ * Runs live capability-based device compatibility checks for a task BEFORE entering the studio.
+ * IMPORTANT: NEVER blocks by Android OS version or User-Agent — allows ANY device whose
+ * browser & hardware pass actual recording capability checks and task requirements.
+ */
+export async function runDeviceCompatibilityCheck({
+  recordingRequirements = {},
+  facingMode = 'environment',
+  env = globalThis,
+} = {}) {
+  const checks = [];
+  const baseCaps = checkRecordingCapabilities(env);
+  const audioRequired = recordingRequirements?.audioRequired !== false;
+  const requiredResolution = String(recordingRequirements?.resolution || '1080p Full HD');
+  const requiredOrientation = String(recordingRequirements?.orientation || 'Any');
+
+  checks.push({
+    id: 'secureContext',
+    label: 'Secure HTTPS Context',
+    mandatory: true,
+    passed: baseCaps.isSecureContext,
+    detail: baseCaps.isSecureContext
+      ? 'Verified HTTPS / secure origin'
+      : 'Camera recording requires HTTPS (or localhost).',
+  });
+
+  checks.push({
+    id: 'mediaDevices',
+    label: 'MediaDevices API',
+    mandatory: true,
+    passed: baseCaps.hasGetUserMedia,
+    detail: baseCaps.hasGetUserMedia
+      ? 'Browser supports camera & microphone capture'
+      : 'Browser does not support MediaDevices.getUserMedia.',
+  });
+
+  checks.push({
+    id: 'mediaRecorder',
+    label: 'MediaRecorder API',
+    mandatory: true,
+    passed: baseCaps.hasMediaRecorder,
+    detail: baseCaps.hasMediaRecorder
+      ? baseCaps.supportsPauseResume
+        ? 'MediaRecorder ready (Pause/Resume supported)'
+        : 'MediaRecorder available (Pause/Resume may be limited on this browser)'
+      : 'Browser does not support MediaRecorder video encoding.',
+  });
+
+  const mimeSelection = selectBestRecordingMimeType(recordingRequirements, env?.MediaRecorder);
+  const hasSupportedMime = Boolean(mimeSelection.mimeType || baseCaps.hasMediaRecorder);
+  checks.push({
+    id: 'codecs',
+    label: 'Supported Video Format & Codec',
+    mandatory: true,
+    passed: hasSupportedMime,
+    detail: mimeSelection.mimeType
+      ? `Supported: ${mimeSelection.mimeType}`
+      : baseCaps.hasMediaRecorder
+        ? 'Browser default MediaRecorder codec will be used'
+        : 'No supported video MIME type detected.',
+  });
+
+  if (!baseCaps.supported) {
+    return {
+      passed: false,
+      checks,
+      detectedCamera: null,
+      supportsPauseResume: baseCaps.supportsPauseResume,
+      preferredMimeType: mimeSelection.mimeType,
+      summary: baseCaps.reason || 'Browser does not meet mandatory recording requirements.',
+    };
+  }
+
+  // Probe live camera/microphone permissions & actual hardware capabilities, then immediately release stream
+  let stream = null;
+  let cameraPermissionOk = false;
+  let micPermissionOk = !audioRequired;
+  let resolutionOk = true;
+  let resolutionDetail = `Requested ${requiredResolution}`;
+  let detectedCamera = null;
+  let permissionErrorMsg = '';
+
+  const mediaDevices = env.navigator.mediaDevices;
+  try {
+    const constraints = buildMediaConstraints({ recordingRequirements, facingMode });
+    try {
+      stream = await mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      if (err?.name === 'OverconstrainedError' || err?.name === 'ConstraintNotSatisfiedError') {
+        stream = await mediaDevices.getUserMedia(
+          buildMediaConstraints({ recordingRequirements, facingMode, fallbackSimple: true })
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const vTrack = stream.getVideoTracks?.()[0] || null;
+    const aTrack = stream.getAudioTracks?.()[0] || null;
+
+    cameraPermissionOk = Boolean(vTrack && vTrack.readyState !== 'ended');
+    micPermissionOk = !audioRequired || Boolean(aTrack && aTrack.readyState !== 'ended');
+
+    const vSettings = typeof vTrack?.getSettings === 'function' ? vTrack.getSettings() : {};
+    const vCaps = typeof vTrack?.getCapabilities === 'function' ? vTrack.getCapabilities() : {};
+    const actualW = Number(vSettings.width || 0);
+    const actualH = Number(vSettings.height || 0);
+    const maxCapW = Number(vCaps?.width?.max || actualW || 0);
+    const maxCapH = Number(vCaps?.height?.max || actualH || 0);
+
+    detectedCamera = {
+      label: vTrack?.label || 'Camera',
+      width: actualW,
+      height: actualH,
+      maxWidth: maxCapW,
+      maxHeight: maxCapH,
+      hasAudio: Boolean(aTrack),
+    };
+
+    // Check required resolution against actual/max camera capability (strictly only when numeric dimensions reported)
+    const preset = RESOLUTION_PRESETS[requiredResolution];
+    if (preset && (maxCapW > 0 || actualW > 0)) {
+      const reqLong = Math.max(preset.width, preset.height);
+      const reqShort = Math.min(preset.width, preset.height);
+      const availLong = Math.max(maxCapW, maxCapH, actualW, actualH);
+      const availShort = Math.min(
+        maxCapW > 0 && maxCapH > 0 ? Math.min(maxCapW, maxCapH) : Math.min(actualW, actualH),
+        availLong
+      );
+      // Allow reasonable sensor variance (e.g. 90% of nominal preset height) while catching truly incompatible hardware
+      resolutionOk = availLong >= Math.round(reqLong * 0.85) && availShort >= Math.round(reqShort * 0.85);
+      resolutionDetail = resolutionOk
+        ? `Camera ready (${actualW || maxCapW}×${actualH || maxCapH} meets ${requiredResolution})`
+        : `Camera max resolution (${availLong}×${availShort}) does not meet required ${requiredResolution} (${reqLong}×${reqShort}).`;
+    } else if (requiredResolution === 'Audio Only') {
+      resolutionOk = true;
+      resolutionDetail = 'Audio-only specification';
+    } else {
+      resolutionDetail = actualW && actualH ? `Active camera ${actualW}×${actualH}` : `Requested ${requiredResolution}`;
+    }
+  } catch (err) {
+    const mapped = mapMediaError(err);
+    permissionErrorMsg = mapped.message;
+    cameraPermissionOk = false;
+    if (audioRequired) micPermissionOk = false;
+    resolutionOk = false;
+    resolutionDetail = 'Camera access required to verify resolution capability.';
+  } finally {
+    stopMediaStream(stream);
+  }
+
+  checks.push({
+    id: 'camera',
+    label: 'Camera Availability & Permission',
+    mandatory: true,
+    passed: cameraPermissionOk,
+    detail: cameraPermissionOk
+      ? `${detectedCamera?.label || 'Camera'} authorized and ready`
+      : permissionErrorMsg || 'Camera permission denied or no camera detected.',
+  });
+
+  checks.push({
+    id: 'microphone',
+    label: audioRequired ? 'Microphone Availability & Permission' : 'Microphone (Optional)',
+    mandatory: audioRequired,
+    passed: micPermissionOk,
+    detail: !audioRequired
+      ? 'Audio is optional for this task'
+      : micPermissionOk
+        ? 'Microphone authorized and ready'
+        : permissionErrorMsg || 'Microphone permission denied or no microphone detected.',
+  });
+
+  checks.push({
+    id: 'resolution',
+    label: `Resolution Capability (${requiredResolution})`,
+    mandatory: true,
+    passed: resolutionOk,
+    detail: resolutionDetail,
+  });
+
+  const orientationLower = requiredOrientation.toLowerCase();
+  const isStrictOrientation = orientationLower.includes('portrait') || orientationLower.includes('landscape');
+  checks.push({
+    id: 'orientation',
+    label: `Orientation Guidance (${requiredOrientation})`,
+    mandatory: false,
+    passed: true,
+    detail: isStrictOrientation
+      ? `Hold your device in ${requiredOrientation} mode while recording.`
+      : 'Any stable camera orientation is accepted.',
+  });
+
+  const allMandatoryPassed = checks.filter((c) => c.mandatory).every((c) => c.passed);
+  const failedMandatory = checks.filter((c) => c.mandatory && !c.passed);
+
+  return {
+    passed: allMandatoryPassed,
+    checks,
+    detectedCamera,
+    supportsPauseResume: baseCaps.supportsPauseResume,
+    preferredMimeType: mimeSelection.mimeType,
+    summary: allMandatoryPassed
+      ? 'All mandatory device compatibility checks passed. You may start recording.'
+      : failedMandatory.map((f) => `${f.label}: ${f.detail}`).join(' '),
+  };
+}
+
+/**
+ * Monotonic active recording timer using `performance.now()` (injected clock for deterministic unit tests).
+ * - Pause stops active-time accumulation and tracks pause duration separately.
+ * - Resume continues cleanly from previous active duration (never resets elapsed time).
+ * - Paused time NEVER counts toward required recording duration.
+ */
+export function createActiveRecordingTimer({
+  nowMs = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now(),
+} = {}) {
+  let state = 'idle'; // 'idle' | 'recording' | 'paused' | 'stopped'
+  let activeAccumMs = 0;
+  let pauseAccumMs = 0;
+  let segmentStartMs = null;
+  let pauseStartMs = null;
+
+  const currentActiveMs = () => {
+    if (state === 'recording' && segmentStartMs !== null) {
+      return Math.max(0, activeAccumMs + Math.max(0, nowMs() - segmentStartMs));
+    }
+    return Math.max(0, activeAccumMs);
+  };
+
+  const currentPauseMs = () => {
+    if (state === 'paused' && pauseStartMs !== null) {
+      return Math.max(0, pauseAccumMs + Math.max(0, nowMs() - pauseStartMs));
+    }
+    return Math.max(0, pauseAccumMs);
+  };
+
+  return {
+    start() {
+      activeAccumMs = 0;
+      pauseAccumMs = 0;
+      pauseStartMs = null;
+      segmentStartMs = nowMs();
+      state = 'recording';
+      return this.getSnapshot();
+    },
+    pause() {
+      if (state !== 'recording') return this.getSnapshot();
+      const t = nowMs();
+      if (segmentStartMs !== null) {
+        activeAccumMs += Math.max(0, t - segmentStartMs);
+      }
+      segmentStartMs = null;
+      pauseStartMs = t;
+      state = 'paused';
+      return this.getSnapshot();
+    },
+    resume() {
+      if (state !== 'paused') return this.getSnapshot();
+      const t = nowMs();
+      if (pauseStartMs !== null) {
+        pauseAccumMs += Math.max(0, t - pauseStartMs);
+      }
+      pauseStartMs = null;
+      segmentStartMs = t;
+      state = 'recording';
+      return this.getSnapshot();
+    },
+    stop() {
+      const t = nowMs();
+      if (state === 'recording' && segmentStartMs !== null) {
+        activeAccumMs += Math.max(0, t - segmentStartMs);
+      } else if (state === 'paused' && pauseStartMs !== null) {
+        pauseAccumMs += Math.max(0, t - pauseStartMs);
+      }
+      segmentStartMs = null;
+      pauseStartMs = null;
+      state = 'stopped';
+      return this.getSnapshot();
+    },
+    reset() {
+      state = 'idle';
+      activeAccumMs = 0;
+      pauseAccumMs = 0;
+      segmentStartMs = null;
+      pauseStartMs = null;
+      return this.getSnapshot();
+    },
+    getSnapshot(requiredDurationSeconds = 0) {
+      const activeDurationMs = currentActiveMs();
+      const pauseDurationMs = currentPauseMs();
+      const activeDurationSec = Math.floor(activeDurationMs / 1000);
+      const pauseDurationSec = Math.floor(pauseDurationMs / 1000);
+      const reqSec = Math.max(0, Math.round(Number(requiredDurationSeconds) || 0));
+      const remainingSeconds = reqSec > 0 ? Math.max(0, reqSec - activeDurationSec) : 0;
+      const progressPct =
+        reqSec > 0 ? Math.min(100, Math.round((activeDurationMs / (reqSec * 1000)) * 100)) : 0;
+      return {
+        state,
+        activeDurationMs,
+        activeDurationSec,
+        pauseDurationMs,
+        pauseDurationSec,
+        requiredDurationSeconds: reqSec,
+        remainingSeconds,
+        progressPct,
+        meetsRequiredDuration: reqSec > 0 ? activeDurationSec >= reqSec : activeDurationSec > 0,
+      };
+    },
+  };
+}
+
+/**
+ * Tracks unlimited local recording attempts before final submission.
+ * Ensures discarded attempts can NEVER accidentally become the final submission,
+ * while preserving clean attempt audit metadata.
+ */
+export function createRecordingAttemptTracker({ clock = () => new Date().toISOString() } = {}) {
+  let attemptCounter = 0;
+  let retakeCount = 0;
+  let activeAttempt = null;
+  const attempts = [];
+
+  return {
+    startAttempt() {
+      if (activeAttempt && activeAttempt.status === 'active') {
+        activeAttempt.status = 'discarded';
+        activeAttempt.endedAtIso = activeAttempt.endedAtIso || clock();
+      }
+      attemptCounter += 1;
+      activeAttempt = {
+        attemptNumber: attemptCounter,
+        startedAtIso: clock(),
+        endedAtIso: '',
+        activeDurationSec: 0,
+        pauseDurationSec: 0,
+        metadataDurationSec: null,
+        status: 'active',
+      };
+      attempts.push(activeAttempt);
+      return { ...activeAttempt };
+    },
+    completeAttempt({ activeDurationSec = 0, pauseDurationSec = 0, metadataDurationSec = null } = {}) {
+      if (!activeAttempt) {
+        this.startAttempt();
+      }
+      activeAttempt.endedAtIso = clock();
+      activeAttempt.activeDurationSec = Math.max(0, Math.round(Number(activeDurationSec) || 0));
+      activeAttempt.pauseDurationSec = Math.max(0, Math.round(Number(pauseDurationSec) || 0));
+      activeAttempt.metadataDurationSec =
+        Number.isFinite(Number(metadataDurationSec)) && Number(metadataDurationSec) > 0
+          ? Math.round(Number(metadataDurationSec) * 10) / 10
+          : null;
+      activeAttempt.status = 'ready_for_review';
+      return { ...activeAttempt };
+    },
+    discardCurrentAndPrepareRetake() {
+      if (activeAttempt) {
+        activeAttempt.status = 'discarded';
+        activeAttempt.endedAtIso = activeAttempt.endedAtIso || clock();
+        activeAttempt = null;
+      }
+      retakeCount += 1;
+      return this.getAuditSummary();
+    },
+    markSelectedForSubmission() {
+      if (!activeAttempt || activeAttempt.status === 'discarded') {
+        throw new Error('Cannot submit a discarded or missing recording attempt.');
+      }
+      for (const a of attempts) {
+        if (a !== activeAttempt && a.status !== 'discarded') {
+          a.status = 'discarded';
+        }
+      }
+      activeAttempt.status = 'selected';
+      return this.getAuditSummary();
+    },
+    getCurrentAttempt() {
+      return activeAttempt ? { ...activeAttempt } : null;
+    },
+    getAuditSummary() {
+      const selected = attempts.find((a) => a.status === 'selected') || activeAttempt;
+      return {
+        attemptNumber: selected?.attemptNumber || attemptCounter,
+        totalAttempts: attempts.length,
+        retakeCount,
+        startedAtIso: selected?.startedAtIso || '',
+        endedAtIso: selected?.endedAtIso || '',
+        activeDurationSec: selected?.activeDurationSec || 0,
+        pauseDurationSec: selected?.pauseDurationSec || 0,
+        metadataDurationSec: selected?.metadataDurationSec ?? null,
+        selectedAttemptNumber: selected?.attemptNumber || null,
+        attempts: attempts.map((a) => ({ ...a })),
+      };
+    },
+  };
+}
+
+/**
+ * Inspects actual generated video Blob duration and dimensions using browser HTMLVideoElement metadata.
+ * Includes the Chromium WebM `Infinity` duration seek workaround so short videos cannot sneak past.
+ */
+export function inspectRecordedVideoMetadata(blob, { timeoutMs = 8000 } = {}) {
+  return new Promise((resolve) => {
+    if (!blob || typeof document === 'undefined' || typeof URL?.createObjectURL !== 'function') {
+      resolve({ ok: false, metadataDurationSec: null, videoWidth: 0, videoHeight: 0, error: 'Video metadata inspection unavailable in this environment.' });
+      return;
+    }
+
+    const tempUrl = URL.createObjectURL(blob);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.onloadedmetadata = null;
+      video.ondurationchange = null;
+      video.ontimeupdate = null;
+      video.onerror = null;
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+      URL.revokeObjectURL(tempUrl);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        ok: false,
+        metadataDurationSec: null,
+        videoWidth: video.videoWidth || 0,
+        videoHeight: video.videoHeight || 0,
+        error: 'Timed out inspecting video metadata.',
+      });
+    }, timeoutMs);
+
+    const resolveValidDuration = () => {
+      const dur = Number(video.duration);
+      if (Number.isFinite(dur) && dur > 0) {
+        finish({
+          ok: true,
+          metadataDurationSec: Math.round(dur * 10) / 10,
+          videoWidth: Number(video.videoWidth || 0),
+          videoHeight: Number(video.videoHeight || 0),
+          error: '',
+        });
+        return true;
+      }
+      return false;
+    };
+
+    video.onloadedmetadata = () => {
+      if (resolveValidDuration()) return;
+      // Known Chromium WebM MediaRecorder quirk: duration is Infinity until seeking near end
+      if (video.duration === Infinity) {
+        video.ontimeupdate = () => {
+          video.ontimeupdate = null;
+          video.currentTime = 0;
+          if (!resolveValidDuration()) {
+            finish({
+              ok: false,
+              metadataDurationSec: null,
+              videoWidth: Number(video.videoWidth || 0),
+              videoHeight: Number(video.videoHeight || 0),
+              error: 'Could not determine exact video metadata duration.',
+            });
+          }
+        };
+        try {
+          video.currentTime = 1e101;
+        } catch {
+          finish({
+            ok: false,
+            metadataDurationSec: null,
+            videoWidth: Number(video.videoWidth || 0),
+            videoHeight: Number(video.videoHeight || 0),
+            error: 'Could not seek video to inspect metadata duration.',
+          });
+        }
+      }
+    };
+
+    video.ondurationchange = () => {
+      resolveValidDuration();
+    };
+
+    video.onerror = () => {
+      finish({
+        ok: false,
+        metadataDurationSec: null,
+        videoWidth: 0,
+        videoHeight: 0,
+        error: 'Generated video file could not be decoded by browser playback engine.',
+      });
+    };
+
+    video.src = tempUrl;
+  });
 }
 
 /**
@@ -336,21 +874,31 @@ export function validateRecordedVideo({
   existingSubmission = null,
   recording = {},
   maxFileSizeBytes = DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+  durationToleranceSec = METADATA_DURATION_TOLERANCE_SEC,
 } = {}) {
   const errors = [];
   const warnings = [];
   const checks = [];
 
   const req = assignment?.recordingRequirements || {};
-  const minDurationSec =
-    Number.isFinite(Number(req.minDurationSec)) && Number(req.minDurationSec) >= 0
-      ? Number(req.minDurationSec)
-      : 60;
-  const maxDurationSec =
+  const durationConfig = resolveTaskRequiredDuration(assignment);
+  const minDurationSec = durationConfig.isConfigured ? durationConfig.requiredDurationSeconds : 0;
+  const configuredMaxDurationSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
-      : 600;
+      : 0;
   const audioRequired = req.audioRequired !== false;
+
+  // 0. Task configured duration check (never silently assume 15 minutes)
+  if (!durationConfig.isConfigured) {
+    checks.push({
+      id: 'durationConfig',
+      label: 'Task required duration configuration',
+      passed: false,
+      detail: durationConfig.warning,
+    });
+    errors.push(durationConfig.warning);
+  }
 
   // 1. Task ownership verification
   const ownerOk = Boolean(
@@ -367,22 +915,31 @@ export function validateRecordedVideo({
   }
 
   // 2. Duplicate submission prevention (allows re-recording ONLY when Super Admin explicitly sets REVISION_REQUESTED)
+  const isLockedStatus = Boolean(assignment && LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status));
   const hasBlockingExistingSubmission = Boolean(
-    existingSubmission && existingSubmission.qcStatus !== 'REVISION_REQUESTED'
+    existingSubmission &&
+      existingSubmission.qcStatus !== 'REVISION_REQUESTED' &&
+      assignment?.status !== 'Revision Requested'
   );
-  const duplicateOk = !hasBlockingExistingSubmission;
+  const duplicateOk = !isLockedStatus && !hasBlockingExistingSubmission;
   checks.push({
     id: 'duplicate',
-    label: 'Duplicate submission check',
+    label: 'Duplicate submission & task lock check',
     passed: duplicateOk,
     detail: duplicateOk
-      ? existingSubmission?.qcStatus === 'REVISION_REQUESTED'
+      ? assignment?.status === 'Revision Requested' || existingSubmission?.qcStatus === 'REVISION_REQUESTED'
         ? 'Authorized revision re-recording enabled'
         : 'No existing submission on file'
-      : 'A video submission already exists for this task assignment.',
+      : assignment?.status === 'Completed'
+        ? 'This task is already completed and locked.'
+        : 'This task has already been submitted and is locked awaiting QC.',
   });
   if (!duplicateOk) {
-    errors.push('A recording has already been submitted for this task assignment. Duplicate submissions are blocked.');
+    errors.push(
+      assignment?.status === 'Completed'
+        ? 'This task is already completed and locked against further recording.'
+        : 'A recording has already been submitted for this task assignment. Duplicate submissions are blocked.'
+    );
   }
 
   // 3. Task status eligibility
@@ -399,7 +956,7 @@ export function validateRecordedVideo({
   });
   if (!statusOk) {
     errors.push(
-      `Task status is "${assignment?.status || 'Unknown'}". Only Pending, Assigned, or In Progress tasks accept recordings.`
+      `Task status is "${assignment?.status || 'Unknown'}". Only Pending, Assigned, In Progress, or Revision Requested tasks accept recordings.`
     );
   }
 
@@ -441,37 +998,69 @@ export function validateRecordedVideo({
     );
   }
 
-  // 6. Minimum duration
-  const durationSec = Number(recording?.durationSec || 0);
-  const minDurOk = Number.isFinite(durationSec) && durationSec >= minDurationSec;
+  // 6. Minimum duration (prefer actual inspected video metadata duration; reject if metadata inspection explicitly errored)
+  const metadataInspectError = String(recording?.metadataInspectError || '').trim();
+  const hasMetadataDuration =
+    !metadataInspectError &&
+    Number.isFinite(Number(recording?.metadataDurationSec)) &&
+    Number(recording.metadataDurationSec) > 0;
+  const effectiveDurationSec = hasMetadataDuration
+    ? Number(recording.metadataDurationSec)
+    : Number(recording?.durationSec || 0);
+  const safeTolerance = hasMetadataDuration
+    ? Math.min(Math.max(0, Number(durationToleranceSec) || 0), Math.floor(minDurationSec * 0.1))
+    : 0;
+  const minDurOk =
+    !metadataInspectError &&
+    durationConfig.isConfigured &&
+    Number.isFinite(effectiveDurationSec) &&
+    effectiveDurationSec > 0 &&
+    effectiveDurationSec + safeTolerance >= minDurationSec;
+  const remainingShortfallSec = minDurationSec > 0
+    ? Math.max(0, Math.ceil(minDurationSec - effectiveDurationSec))
+    : 0;
+
   checks.push({
     id: 'minDuration',
-    label: `Minimum duration (${formatRecordingDuration(minDurationSec)})`,
+    label: `Required duration (${formatConfiguredDurationLabel(minDurationSec)})`,
     passed: minDurOk,
-    detail: minDurOk
-      ? `Recorded ${formatRecordingDuration(durationSec)}`
-      : `Recorded ${formatRecordingDuration(durationSec)} — minimum required is ${formatRecordingDuration(minDurationSec)}.`,
+    detail: metadataInspectError
+      ? `Video metadata could not be verified (${metadataInspectError}). Please retake the recording.`
+      : !durationConfig.isConfigured
+        ? 'Admin must configure a required duration'
+        : minDurOk
+          ? `Verified ${formatRecordingDuration(Math.round(effectiveDurationSec))}${hasMetadataDuration ? ' (from video metadata)' : ''}`
+          : `Recorded ${formatRecordingDuration(Math.floor(effectiveDurationSec))} — short by ${formatRecordingDuration(remainingShortfallSec)} (required ${formatRecordingDuration(minDurationSec)}).`,
   });
-  if (!minDurOk) {
+  if (metadataInspectError) {
     errors.push(
-      `Recording duration (${formatRecordingDuration(durationSec)}) is shorter than the required minimum of ${formatRecordingDuration(minDurationSec)}.`
+      `Actual video metadata duration could not be verified (${metadataInspectError}). Displayed timer alone is not accepted — please retake your recording.`
+    );
+  } else if (durationConfig.isConfigured && !minDurOk) {
+    errors.push(
+      `Recording duration (${formatRecordingDuration(Math.floor(effectiveDurationSec))}) is shorter than the required minimum of ${formatConfiguredDurationLabel(minDurationSec)} by ${formatRecordingDuration(remainingShortfallSec)}. Please record a longer video.`
     );
   }
 
-  // 7. Maximum duration
-  const maxDurOk = Number.isFinite(durationSec) && durationSec > 0 && durationSec <= maxDurationSec;
-  checks.push({
-    id: 'maxDuration',
-    label: `Maximum duration (${formatRecordingDuration(maxDurationSec)})`,
-    passed: maxDurOk,
-    detail: maxDurOk
-      ? `Within ${formatRecordingDuration(maxDurationSec)} limit`
-      : `Recorded ${formatRecordingDuration(durationSec)} exceeds maximum ${formatRecordingDuration(maxDurationSec)}.`,
-  });
-  if (!maxDurOk && durationSec > maxDurationSec) {
-    errors.push(
-      `Recording duration (${formatRecordingDuration(durationSec)}) exceeds the maximum allowed limit of ${formatRecordingDuration(maxDurationSec)}.`
-    );
+  // 7. Maximum duration (ONLY enforced when explicitly configured by Super Admin)
+  if (configuredMaxDurationSec > 0) {
+    const maxDurOk =
+      Number.isFinite(effectiveDurationSec) &&
+      effectiveDurationSec > 0 &&
+      effectiveDurationSec <= configuredMaxDurationSec;
+    checks.push({
+      id: 'maxDuration',
+      label: `Maximum duration (${formatRecordingDuration(configuredMaxDurationSec)})`,
+      passed: maxDurOk,
+      detail: maxDurOk
+        ? `Within ${formatRecordingDuration(configuredMaxDurationSec)} limit`
+        : `Recorded ${formatRecordingDuration(Math.round(effectiveDurationSec))} exceeds maximum ${formatRecordingDuration(configuredMaxDurationSec)}.`,
+    });
+    if (!maxDurOk && effectiveDurationSec > configuredMaxDurationSec) {
+      errors.push(
+        `Recording duration (${formatRecordingDuration(Math.round(effectiveDurationSec))}) exceeds the maximum allowed limit of ${formatRecordingDuration(configuredMaxDurationSec)}.`
+      );
+    }
   }
 
   // 8. Audio requirement
@@ -509,6 +1098,9 @@ export function validateRecordedVideo({
     errors,
     warnings,
     checks,
+    effectiveDurationSec,
+    requiredDurationSeconds: minDurationSec,
+    remainingShortfallSec,
   };
 }
 

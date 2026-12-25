@@ -7,11 +7,17 @@ import {
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  addDoc,
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 
 const PROJECT_ID = 'futurezar-b9ba2';
@@ -307,5 +313,79 @@ describe('FutureZar Phase 2 — Dataset Projects, Tasks & Assignments Security R
     );
     await assertFails(deleteDoc(doc(candA, 'dataset_task_assignments', 'task-2_cand-a')));
     await assertSucceeds(deleteDoc(doc(superAdmin, 'dataset_task_assignments', 'task-2_cand-a')));
+  });
+
+  it('allows exact CandidateRecordingTasksPage list queries (with or without candidate custom claim, empty or populated) and Super Admin addDoc project creation', async () => {
+    const superAdmin = authedDb('super-1', { role: 'super_admin' });
+    const candNoClaim = authedDb('cand-spark-1'); // Spark self-registered candidate has tokenRole() == null
+    const candWithClaim = authedDb('cand-claim-1', { role: 'candidate' });
+
+    // 1. Exact CandidateRecordingTasksPage list query on EMPTY collection (both no-claim Spark candidate & claimed candidate)
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(candNoClaim, 'dataset_task_assignments'),
+          where('candidateUid', '==', 'cand-spark-1'),
+          limit(150)
+        )
+      )
+    );
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(candWithClaim, 'dataset_task_assignments'),
+          where('candidateUid', '==', 'cand-claim-1'),
+          limit(150)
+        )
+      )
+    );
+
+    // 2. Unscoped list query (missing candidateUid == uid filter) MUST still fail for candidates
+    await assertFails(
+      getDocs(query(collection(candNoClaim, 'dataset_task_assignments'), limit(10)))
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(candNoClaim, 'dataset_task_assignments'),
+          where('candidateUid', '==', 'cand-claim-1'),
+          limit(10)
+        )
+      )
+    );
+
+    // 3. Exact Super Admin createDatasetProject addDoc payload + task + assignment
+    const projRef = await assertSucceeds(
+      addDoc(collection(superAdmin, 'dataset_projects'), buildValidProject('super-1', 'FUTUREZAR_OWNED_DATASET'))
+    );
+    const taskRef = await assertSucceeds(
+      addDoc(collection(superAdmin, 'dataset_tasks'), buildValidTask('super-1', projRef.id, 'FUTUREZAR_OWNED_DATASET'))
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(superAdmin, 'dataset_task_assignments', `${taskRef.id}_cand-spark-1`),
+        buildValidAssignment('super-1', projRef.id, taskRef.id, 'cand-spark-1', 'FUTUREZAR_OWNED_DATASET')
+      )
+    );
+
+    // 4. Exact CandidateRecordingTasksPage list query on POPULATED collection
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(candNoClaim, 'dataset_task_assignments'),
+          where('candidateUid', '==', 'cand-spark-1'),
+          limit(150)
+        )
+      )
+    );
+
+    // 5. Candidate reading own non-existent dataset_video_submissions doc (CandidateTaskRecorderPage pre-submission check)
+    await assertSucceeds(
+      getDoc(doc(candNoClaim, 'dataset_video_submissions', `${taskRef.id}_cand-spark-1`))
+    );
+    // Unrelated candidate MUST still be denied probing another candidate's non-existent submission (zero enumeration)
+    await assertFails(
+      getDoc(doc(candWithClaim, 'dataset_video_submissions', `${taskRef.id}_cand-spark-1`))
+    );
   });
 });

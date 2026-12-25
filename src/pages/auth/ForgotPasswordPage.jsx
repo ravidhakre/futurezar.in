@@ -42,7 +42,7 @@ export default function ForgotPasswordPage() {
 
   return (
     <div className="mx-auto max-w-md">
-      <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-9 shadow-card">
+      <div className="fz-auth-glass-card rounded-3xl p-6 sm:p-8">
         {sentMode ? (
           <div className="py-4 text-center">
             <div

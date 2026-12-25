@@ -85,6 +85,22 @@ export default function AppRoutes() {
         />
       ))}
       <Route
+        path="/candidate/tasks/project/:projectId"
+        element={
+          <ProtectedCandidateRoute>
+            <CandidatePortal />
+          </ProtectedCandidateRoute>
+        }
+      />
+      <Route
+        path="/candidate/tasks/:assignmentId"
+        element={
+          <ProtectedCandidateRoute>
+            <CandidatePortal />
+          </ProtectedCandidateRoute>
+        }
+      />
+      <Route
         path="/candidate/tasks/:assignmentId/record"
         element={
           <ProtectedCandidateRoute>

@@ -1,0 +1,609 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  BookOpen,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Film,
+  Globe,
+  Info,
+  ListChecks,
+  Loader2,
+  Lock,
+  Mic,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Video,
+  XCircle,
+} from 'lucide-react';
+import { Card } from '../../../components/common/Card';
+import Badge from '../../../components/common/Badge';
+import Button from '../../../components/common/Button';
+import { FormCheckbox } from '../../../components/common/FormControls';
+import { db } from '../../../lib/firebase';
+import { useDemoCandidate } from '../../../context/DemoCandidateContext';
+import {
+  DEFAULT_QUALITY_CHECKLIST,
+  OWNERSHIP_TYPE_META,
+  formatConfiguredDurationLabel,
+  parseStepByStepInstructions,
+  resolveProjectOwnershipType,
+  resolveTaskRequiredDuration,
+} from '../../../services/datasetProjectsService';
+import {
+  LOCKED_ASSIGNMENT_STATUSES,
+  RECORDABLE_ASSIGNMENT_STATUSES,
+  runDeviceCompatibilityCheck,
+} from '../../../services/videoRecordingEngine';
+import { getTaskVideoSubmission } from '../../../services/videoSubmissionService';
+import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
+
+export default function CandidateTaskInstructionsPage({ authUid }) {
+  const { assignmentId } = useParams();
+  const navigate = useNavigate();
+  const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
+
+  const devDemoTask = useMemo(() => {
+    if (!import.meta.env.DEV || !isDevDemoAllowed || !isDemoActive || authUid) return null;
+    return getDevDemoAssignmentById(assignmentId);
+  }, [assignmentId, authUid, isDevDemoAllowed, isDemoActive]);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [assignment, setAssignment] = useState(null);
+  const [existingSubmission, setExistingSubmission] = useState(null);
+
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [checkingDevice, setCheckingDevice] = useState(false);
+  const [deviceResult, setDeviceResult] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setError('');
+      setAssignment(null);
+      setExistingSubmission(null);
+      setAcknowledged(false);
+      setDeviceResult(null);
+
+      if (devDemoTask) {
+        if (!active) return;
+        setAssignment(devDemoTask);
+        setLoading(false);
+        return;
+      }
+
+      if (!db || !authUid || !assignmentId) {
+        if (!active) return;
+        setError('Sign in with your verified candidate account to view assigned task instructions.');
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const snap = await getDoc(doc(db, 'dataset_task_assignments', assignmentId));
+        if (!active) return;
+        if (!snap.exists()) {
+          setError('Task assignment not found or you do not have permission to view it.');
+          setLoading(false);
+          return;
+        }
+        const data = { id: snap.id, ...snap.data() };
+        if (data.candidateUid !== authUid) {
+          setError('Access denied: this recording task is not assigned to your account.');
+          setLoading(false);
+          return;
+        }
+
+        let sub = null;
+        try {
+          sub = await getTaskVideoSubmission(assignmentId, db);
+        } catch {
+          sub = null;
+        }
+        if (!active) return;
+        setAssignment(data);
+        setExistingSubmission(sub);
+      } catch (err) {
+        if (!active) return;
+        setError(
+          err?.code === 'permission-denied'
+            ? 'Access denied: you do not have permission to open this task.'
+            : err?.message || 'Unable to load task details.'
+        );
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    load();
+    return () => {
+      active = false;
+    };
+  }, [assignmentId, authUid, devDemoTask]);
+
+  const handleRunCompatibilityCheck = async () => {
+    if (!assignment) return;
+    setCheckingDevice(true);
+    try {
+      const res = await runDeviceCompatibilityCheck({
+        recordingRequirements: assignment.recordingRequirements || {},
+        facingMode: 'environment',
+      });
+      setDeviceResult(res);
+    } finally {
+      setCheckingDevice(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <Card className="py-14 text-center">
+        <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#159BD7]" />
+        <p className="mt-3 text-xs font-semibold text-[#64748B]">
+          Loading project &amp; task recording instructions...
+        </p>
+      </Card>
+    );
+  }
+
+  if (error || !assignment) {
+    return (
+      <Card className="mx-auto max-w-xl py-10 text-center">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+          <AlertCircle className="h-6 w-6" />
+        </div>
+        <h1 className="mt-4 font-display text-lg font-bold text-[#16324F]">Task Unavailable</h1>
+        <p className="mt-1.5 text-xs text-[#64748B]">{error || 'Unable to locate this task.'}</p>
+        <div className="mt-5 flex justify-center">
+          <Button size="sm" variant="primary" onClick={() => navigate('/candidate/tasks')}>
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to Assigned Projects
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  const ow = resolveProjectOwnershipType(assignment);
+  const req = assignment.recordingRequirements || {};
+  const durationMeta = resolveTaskRequiredDuration(assignment);
+  const steps = parseStepByStepInstructions(assignment.stepByStepInstructions);
+  const checklist =
+    Array.isArray(assignment.qualityChecklist) && assignment.qualityChecklist.length > 0
+      ? assignment.qualityChecklist
+      : DEFAULT_QUALITY_CHECKLIST;
+
+  const isRevisionRequested =
+    assignment.status === 'Revision Requested' ||
+    existingSubmission?.qcStatus === 'REVISION_REQUESTED';
+  const isLockedSubmitted =
+    !isRevisionRequested &&
+    (LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status) ||
+      Boolean(existingSubmission && existingSubmission.qcStatus !== 'REVISION_REQUESTED'));
+  const isRejectedLocked = assignment.status === 'Rejected' && !isRevisionRequested;
+  const isRecordableStatus =
+    !isLockedSubmitted &&
+    !isRejectedLocked &&
+    RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status);
+
+  const canEnterStudio =
+    isRecordableStatus &&
+    durationMeta.isConfigured &&
+    acknowledged &&
+    Boolean(deviceResult?.passed);
+
+  const backToProjectPath = assignment.projectId
+    ? `/candidate/tasks/project/${encodeURIComponent(assignment.projectId)}`
+    : '/candidate/tasks';
+
+  return (
+    <div className="space-y-5">
+      {/* Top Frosted Glass Header */}
+      <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate(backToProjectPath)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> {assignment.projectName || 'Back to Project'}
+              </button>
+              <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
+                {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Task'}
+              </Badge>
+              <Badge autoStatus>{assignment.status || 'Assigned'}</Badge>
+            </div>
+            <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
+              {assignment.taskTitle}
+            </h1>
+            <p className="mt-1 text-xs text-slate-200/90">
+              {assignment.projectName} • {assignment.language || 'English'}
+              {assignment.deadline ? ` • Due ${assignment.deadline}` : ''}
+            </p>
+          </div>
+
+          {/* Prominent Required Duration Pill */}
+          <div className="shrink-0 rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 backdrop-blur-md">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-sky-200">
+              Required Video Duration
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 font-display text-base font-bold text-white sm:text-lg">
+              <Clock className="h-4 w-4 text-[#FF8A35]" />
+              <span>
+                {durationMeta.isConfigured
+                  ? formatConfiguredDurationLabel(durationMeta.requiredDurationSeconds)
+                  : 'Not Configured'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Status Banners: Locked / Revision / Unconfigured Duration */}
+      {isLockedSubmitted && (
+        <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 p-4 text-xs text-emerald-950">
+          <Lock className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+          <div className="min-w-0 flex-1">
+            <div className="font-display text-sm font-bold">
+              {assignment.status === 'Completed'
+                ? 'Task Completed — Recording Locked'
+                : 'Submitted — Awaiting QC'}
+            </div>
+            <p className="mt-1 leading-relaxed text-emerald-900">
+              {assignment.status === 'Completed'
+                ? 'Your video submission was approved by QC. This task is permanently completed and locked against new recordings.'
+                : 'Your final video has been submitted and locked for Quality Control review. Recording will only re-open if a reviewer explicitly requests a revision.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {isRejectedLocked && (
+        <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50/90 p-4 text-xs text-rose-950">
+          <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+          <div>
+            <div className="font-display text-sm font-bold">Submission Rejected — Task Closed</div>
+            <p className="mt-1 leading-relaxed">
+              {assignment.qcNotes || 'This submission was rejected by QC. Contact your coordinator if you have questions.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {isRevisionRequested && (
+        <div className="flex items-start gap-3 rounded-2xl border border-orange-300 bg-orange-50/90 p-4 text-xs text-orange-950">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#FF8A35]" />
+          <div>
+            <div className="font-display text-sm font-bold">Revision Requested by QC — Recording Re-Enabled</div>
+            <p className="mt-1 leading-relaxed">
+              <strong>Reviewer Feedback:</strong>{' '}
+              {assignment.qcNotes || existingSubmission?.qcReason || 'Please record a fresh clip addressing QC guidelines.'}
+            </p>
+            <p className="mt-1 text-[11px] text-orange-800">
+              Your previous submission and QC history remain preserved. You have unlimited retakes before submitting the revised video.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!durationMeta.isConfigured && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          <div>
+            <div className="font-bold">Admin Duration Configuration Missing</div>
+            <p className="mt-0.5">{durationMeta.warning}</p>
+          </div>
+        </div>
+      )}
+
+      {/* 5 Separated Instruction Sections (A - E) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="space-y-4 lg:col-span-7">
+          {/* A. Project Instructions */}
+          <Card>
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#159BD7]/12 text-xs font-bold text-[#0E76A8]">
+                A
+              </span>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">
+                Project Instructions &amp; General Guidelines
+              </h2>
+            </div>
+            {assignment.projectDescription && (
+              <p className="mt-2.5 text-xs leading-relaxed text-[#475569]">
+                {assignment.projectDescription}
+              </p>
+            )}
+            <div className="mt-2.5 whitespace-pre-line rounded-xl border border-slate-200/75 bg-white/80 p-3 text-xs leading-relaxed text-[#16324F]">
+              {assignment.projectInstructions || 'Follow the task-specific instructions and FutureZar quality guidelines below.'}
+            </div>
+            {assignment.generalGuidelines && (
+              <div className="mt-2.5 rounded-xl border border-[#159BD7]/20 bg-[#EAF7FF]/60 p-3 text-xs text-[#16324F]">
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0E76A8]">
+                  <BookOpen className="h-3.5 w-3.5" /> General Recording Guidelines
+                </div>
+                <p className="whitespace-pre-line leading-relaxed">{assignment.generalGuidelines}</p>
+              </div>
+            )}
+          </Card>
+
+          {/* B. Task-Specific Instructions */}
+          <Card>
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FF8A35]/12 text-xs font-bold text-[#C85A0E]">
+                B
+              </span>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">
+                Task-Specific Instructions
+              </h2>
+            </div>
+            {assignment.taskDescription && (
+              <p className="mt-2.5 text-xs font-medium text-[#475569]">{assignment.taskDescription}</p>
+            )}
+            <div className="mt-2.5 whitespace-pre-line rounded-xl border border-slate-200/75 bg-white/80 p-3 text-xs leading-relaxed text-[#16324F]">
+              {assignment.taskInstructions}
+            </div>
+            {assignment.adminNotes && (
+              <div className="mt-2.5 rounded-xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 p-3 text-xs text-[#16324F]">
+                <strong>Coordinator Note:</strong> {assignment.adminNotes}
+              </div>
+            )}
+          </Card>
+
+          {/* C. Step-by-Step Recording Instructions */}
+          <Card>
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/12 text-xs font-bold text-emerald-700">
+                C
+              </span>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">
+                Step-by-Step Recording Instructions
+              </h2>
+            </div>
+            {steps.length > 0 ? (
+              <ol className="mt-3 space-y-2">
+                {steps.map((stepText, idx) => (
+                  <li
+                    key={`${idx}-${stepText.slice(0, 16)}`}
+                    className="flex items-start gap-2.5 rounded-xl border border-slate-200/70 bg-white/75 p-2.5 text-xs text-[#16324F]"
+                  >
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#159BD7] text-[10px] font-bold text-white">
+                      {idx + 1}
+                    </span>
+                    <span className="leading-relaxed">{stepText}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <ol className="mt-3 space-y-2 text-xs text-[#475569]">
+                <li className="flex items-start gap-2.5 rounded-xl border border-slate-200/70 bg-white/75 p-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#159BD7] text-[10px] font-bold text-white">1</span>
+                  <span>Verify lighting, camera angle, and required orientation before pressing Start Recording.</span>
+                </li>
+                <li className="flex items-start gap-2.5 rounded-xl border border-slate-200/70 bg-white/75 p-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#159BD7] text-[10px] font-bold text-white">2</span>
+                  <span>
+                    Record continuously until active recording time reaches at least{' '}
+                    <strong className="text-[#16324F]">
+                      {durationMeta.isConfigured
+                        ? formatConfiguredDurationLabel(durationMeta.requiredDurationSeconds)
+                        : 'the configured target duration'}
+                    </strong>{' '}
+                    (Pause/Resume is supported; paused time does not count).
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5 rounded-xl border border-slate-200/70 bg-white/75 p-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#159BD7] text-[10px] font-bold text-white">3</span>
+                  <span>Review your complete recorded video and audio, retake as many times as needed, then confirm final submission.</span>
+                </li>
+              </ol>
+            )}
+          </Card>
+        </div>
+
+        {/* Right Column: D. Technical Specs, E. Quality Checklist, Device Compatibility & Start Gate */}
+        <div className="space-y-4 lg:col-span-5">
+          {/* D. Technical Recording Requirements */}
+          <Card>
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#16324F]/10 text-xs font-bold text-[#16324F]">
+                D
+              </span>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">
+                Technical Recording Requirements
+              </h2>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+              <div className="col-span-2 rounded-xl border border-[#159BD7]/30 bg-[#EAF7FF]/75 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#0E76A8]">
+                  Required Video Duration
+                </div>
+                <div className="mt-0.5 font-display text-base font-bold text-[#16324F]">
+                  {durationMeta.isConfigured
+                    ? formatConfiguredDurationLabel(durationMeta.requiredDurationSeconds)
+                    : 'Not Configured (Admin Action Needed)'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Resolution</div>
+                <div className="mt-0.5 font-bold text-[#16324F]">{req.resolution || '1080p Full HD'}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Orientation</div>
+                <div className="mt-0.5 font-bold text-[#16324F]">{req.orientation || 'Landscape (16:9)'}</div>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Audio</div>
+                <div className="mt-0.5 font-bold text-[#16324F]">
+                  {req.audioRequired === false ? 'Optional' : 'Required (Clear Voice)'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Language / Format</div>
+                <div className="mt-0.5 font-bold text-[#16324F]">
+                  {assignment.language || 'English'} • {req.videoFormat || 'MP4/WebM'}
+                </div>
+              </div>
+            </div>
+            {req.notes && (
+              <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-slate-200/70 bg-slate-50/80 p-2.5 text-[11px] text-[#475569]">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+                <span>{req.notes}</span>
+              </div>
+            )}
+          </Card>
+
+          {/* E. Quality Checklist */}
+          <Card>
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/12 text-xs font-bold text-indigo-700">
+                E
+              </span>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">Quality Checklist</h2>
+            </div>
+            <ul className="mt-3 space-y-2 text-xs text-[#16324F]">
+              {checklist.map((item) => (
+                <li key={item} className="flex items-start gap-2">
+                  <ClipboardCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span className="leading-relaxed">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+
+          {/* Device Compatibility Check & Start Recording Gate */}
+          <Card className="border-[#159BD7]/30">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Camera className="h-4 w-4 text-[#159BD7]" />
+                <h2 className="font-display text-sm font-bold text-[#16324F]">
+                  Device Compatibility Check
+                </h2>
+              </div>
+              {deviceResult && (
+                <Badge variant={deviceResult.passed ? 'success' : 'danger'}>
+                  {deviceResult.passed ? 'Passed' : 'Action Needed'}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              Verifies your camera, microphone, browser MediaRecorder codecs, and task resolution directly—no OS version restrictions.
+            </p>
+
+            <div className="mt-3">
+              <Button
+                type="button"
+                size="sm"
+                variant={deviceResult?.passed ? 'outline' : 'primary'}
+                className="w-full"
+                disabled={checkingDevice || !isRecordableStatus}
+                onClick={handleRunCompatibilityCheck}
+              >
+                {checkingDevice ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking Camera, Mic &amp; Codecs...
+                  </>
+                ) : deviceResult ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5" /> Re-Run Compatibility Check
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5" /> Run Device Compatibility Check
+                  </>
+                )}
+              </Button>
+            </div>
+
+            {deviceResult && (
+              <div className="mt-3 space-y-1.5">
+                {deviceResult.checks.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`flex items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${
+                      c.passed
+                        ? 'border-emerald-200/80 bg-emerald-50/60 text-emerald-950'
+                        : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                    }`}
+                  >
+                    {c.passed ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold">{c.label}</div>
+                      <div className="text-[10px] opacity-85">{c.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Mandatory Instruction Acknowledgement */}
+            <div className="mt-4 border-t border-slate-200/75 pt-4">
+              <FormCheckbox
+                id="ack-instructions"
+                checked={acknowledged}
+                disabled={!isRecordableStatus}
+                onChange={(e) => setAcknowledged(e.target.checked)}
+                label="I have read and understood the project and task recording instructions."
+              />
+
+              <div className="mt-4">
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="cta"
+                  className="w-full"
+                  disabled={!canEnterStudio}
+                  onClick={() =>
+                    navigate(`/candidate/tasks/${encodeURIComponent(assignment.id)}/record`, {
+                      state: {
+                        instructionsAcknowledged: true,
+                        deviceCheckPassed: true,
+                        deviceCheckSummary: deviceResult,
+                      },
+                    })
+                  }
+                >
+                  {isLockedSubmitted ? (
+                    <>
+                      <Lock className="h-4 w-4" />{' '}
+                      {assignment.status === 'Completed' ? 'Completed — Locked' : 'Submitted — Awaiting QC'}
+                    </>
+                  ) : (
+                    <>
+                      <Video className="h-4 w-4" /> Start Recording
+                    </>
+                  )}
+                </Button>
+
+                {isRecordableStatus && !canEnterStudio && (
+                  <p className="mt-2 text-center text-[11px] text-[#64748B]">
+                    {!durationMeta.isConfigured
+                      ? 'Waiting for Super Admin to configure task recording duration.'
+                      : !deviceResult?.passed
+                        ? 'Run and pass the Device Compatibility Check above to unlock Start Recording.'
+                        : 'Tick the instruction acknowledgement checkbox to unlock Start Recording.'}
+                  </p>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

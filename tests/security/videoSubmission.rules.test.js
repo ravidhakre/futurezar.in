@@ -148,6 +148,8 @@ function buildValidSubmissionMetadata({
   taskId = 'task-1',
   candidateUid = 'cand-a',
   ownershipType = 'FUTUREZAR_OWNED_DATASET',
+  durationSec = 90,
+  storageObjectKey = '',
 } = {}) {
   const assignmentId = `${taskId}_${candidateUid}`;
   return {
@@ -164,14 +166,16 @@ function buildValidSubmissionMetadata({
     candidateEmail: `${candidateUid}@futurezar-test.in`,
     storageProvider: 'backblaze_b2',
     storageBucket: 'futurezar-private-datasets',
-    storageObjectKey: `datasets/${ownershipType}/${projectId}/${taskId}/${candidateUid}/${assignmentId}.webm`,
+    storageObjectKey:
+      storageObjectKey ||
+      `datasets/${ownershipType}/${projectId}/${taskId}/${candidateUid}/${assignmentId}.webm`,
     storageEtag: 'etag-abc123',
     storageStatus: 'UPLOADED',
     mimeType: 'video/webm;codecs=vp9,opus',
     codec: 'vp9,opus',
     fileExtension: 'webm',
     fileSizeBytes: 5242880,
-    durationSec: 90,
+    durationSec,
     width: 1920,
     height: 1080,
     hasAudio: true,
@@ -326,6 +330,105 @@ describe('FutureZar Phase 3 — Dataset Video Submission Metadata Security Rules
         doc(candA, 'dataset_video_submissions', 'task-unassigned_cand-a'),
         buildValidSubmissionMetadata({ taskId: 'task-unassigned', candidateUid: 'cand-a' })
       )
+    );
+  });
+
+  it('enforces requiredDurationSeconds, candidate-scoped B2 key, Submitted lock, and blocks direct Revision Requested -> Submitted bypass', async () => {
+    const superAdmin = authedDb('super-1', { role: 'super_admin' });
+    const candA = authedDb('cand-a', { role: 'candidate' });
+    const assignmentId = await seedAssignment({
+      projectId: 'proj-sec',
+      taskId: 'task-sec',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+
+    // Configure 5-minute (300s) required duration on the assignment
+    await assertSucceeds(
+      updateDoc(doc(superAdmin, 'dataset_task_assignments', assignmentId), {
+        requiredDurationSeconds: 300,
+        updatedAt: '2026-12-25',
+      })
+    );
+
+    // 1. Short video (120s < 300s) MUST fail in Firestore rules
+    await assertFails(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', assignmentId),
+        buildValidSubmissionMetadata({
+          projectId: 'proj-sec',
+          taskId: 'task-sec',
+          candidateUid: 'cand-a',
+          durationSec: 120,
+          storageObjectKey: `datasets/FUTUREZAR_OWNED_DATASET/proj-sec/task-sec/cand-a/${assignmentId}.mp4`,
+        })
+      )
+    );
+
+    // 2. Foreign B2 object key (referencing cand-b) MUST fail in Firestore rules
+    await assertFails(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', assignmentId),
+        buildValidSubmissionMetadata({
+          projectId: 'proj-sec',
+          taskId: 'task-sec',
+          candidateUid: 'cand-a',
+          durationSec: 305,
+          storageObjectKey: `datasets/FUTUREZAR_OWNED_DATASET/proj-sec/task-sec/cand-b/stolen.mp4`,
+        })
+      )
+    );
+
+    // 3. Valid 305s submission with own B2 key succeeds atomically
+    const batch = writeBatch(candA);
+    batch.set(
+      doc(candA, 'dataset_video_submissions', assignmentId),
+      buildValidSubmissionMetadata({
+        projectId: 'proj-sec',
+        taskId: 'task-sec',
+        candidateUid: 'cand-a',
+        durationSec: 305,
+        storageObjectKey: `datasets/FUTUREZAR_OWNED_DATASET/proj-sec/task-sec/cand-a/${assignmentId}.mp4`,
+      })
+    );
+    batch.update(doc(candA, 'dataset_task_assignments', assignmentId), {
+      status: 'Submitted',
+      candidateNotes: 'Initial valid submission.',
+      latestSubmissionId: assignmentId,
+      submittedAt: '2026-12-25',
+      updatedAt: '2026-12-25',
+    });
+    await assertSucceeds(batch.commit());
+
+    // 4. Candidate CANNOT reopen a Submitted assignment back to In Progress
+    await assertFails(
+      updateDoc(doc(candA, 'dataset_task_assignments', assignmentId), {
+        status: 'In Progress',
+        updatedAt: '2026-12-25',
+      })
+    );
+
+    // 5. Super Admin sets Revision Requested; Candidate CANNOT flip back to Submitted directly in Firestore without Worker upload!
+    await assertSucceeds(
+      updateDoc(doc(superAdmin, 'dataset_video_submissions', assignmentId), {
+        qcStatus: 'REVISION_REQUESTED',
+        approvalStatus: 'Revision Requested',
+        updatedAt: '2026-12-25',
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(superAdmin, 'dataset_task_assignments', assignmentId), {
+        status: 'Revision Requested',
+        updatedAt: '2026-12-25',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(candA, 'dataset_task_assignments', assignmentId), {
+        status: 'Submitted',
+        latestSubmissionId: assignmentId,
+        submittedAt: '2026-12-25',
+        updatedAt: '2026-12-25',
+      })
     );
   });
 });

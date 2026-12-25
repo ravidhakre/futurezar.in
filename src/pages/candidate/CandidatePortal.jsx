@@ -29,8 +29,9 @@ import CandidateReportsPage from './sections/CandidateReportsPage';
 import CandidateWalletPage from './sections/CandidateWalletPage';
 import CandidateSimplifiedProfile from './sections/CandidateSimplifiedProfile';
 
-// Lazy-loaded Phase 2 & Phase 3 modules — mount dataset listeners & MediaRecorder ONLY when opened
+// Lazy-loaded Phase 2, Phase 3 & Phase 7 modules — mount dataset listeners & MediaRecorder ONLY when opened
 const CandidateRecordingTasksPage = lazy(() => import('./sections/CandidateRecordingTasksPage'));
+const CandidateTaskInstructionsPage = lazy(() => import('./sections/CandidateTaskInstructionsPage'));
 const CandidateTaskRecorderPage = lazy(() => import('./sections/CandidateTaskRecorderPage'));
 
 /**
@@ -208,9 +209,15 @@ export default function CandidatePortal() {
   }, [raw.withdrawalRequestsRaw, user?.uid]);
 
   const isTaskRecorderRoute = /^\/candidate\/tasks\/[^/]+\/record\/?$/.test(location.pathname);
-  const activeTab = isTaskRecorderRoute
-    ? 'recording-tasks'
-    : CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
+  const isProjectTasksRoute = /^\/candidate\/tasks\/project\/[^/]+\/?$/.test(location.pathname);
+  const isTaskInstructionsRoute =
+    !isTaskRecorderRoute &&
+    !isProjectTasksRoute &&
+    /^\/candidate\/tasks\/[^/]+\/?$/.test(location.pathname);
+  const activeTab =
+    isTaskRecorderRoute || isProjectTasksRoute || isTaskInstructionsRoute
+      ? 'recording-tasks'
+      : CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
 
   const activeProfile = useMemo(() => {
     const p = raw.profile || {};
@@ -331,12 +338,20 @@ export default function CandidatePortal() {
           fallback={
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
               <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>{isTaskRecorderRoute ? 'Loading Video Recording Studio...' : 'Loading My Recording Tasks...'}</span>
+              <span>
+                {isTaskRecorderRoute
+                  ? 'Loading Video Recording Studio...'
+                  : isTaskInstructionsRoute
+                    ? 'Loading Task Instructions...'
+                    : 'Loading My Recording Tasks...'}
+              </span>
             </div>
           }
         >
           {isTaskRecorderRoute ? (
             <CandidateTaskRecorderPage authUid={user?.uid || null} />
+          ) : isTaskInstructionsRoute ? (
+            <CandidateTaskInstructionsPage authUid={user?.uid || null} />
           ) : (
             <CandidateRecordingTasksPage authUid={user?.uid || null} />
           )}

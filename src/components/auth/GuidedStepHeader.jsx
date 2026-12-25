@@ -19,40 +19,40 @@ export function GuidedStepHeader({
   const activeStepObj = steps[currentStep - 1] || steps[0];
 
   return (
-    <div className="border-b border-[#E5EAF0] bg-white px-5 py-6 sm:px-8 sm:py-7">
+    <div className="border-b border-slate-200/70 bg-gradient-to-r from-[#EAF7FF]/75 via-white/80 to-[#FFF5EC]/65 px-5 py-5 backdrop-blur-xl sm:px-7 sm:py-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           {badge && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#159BD7]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-white/85 px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#0E76A8] shadow-xs">
               {badge}
             </span>
           )}
-          <h1 className="mt-2.5 font-display text-xl font-extrabold tracking-tight text-[#16324F] sm:text-2xl">
+          <h1 className="mt-2 font-display text-lg font-bold tracking-tight text-[#16324F] sm:text-xl">
             {title}
           </h1>
           {subtitle && (
-            <p className="mt-1 text-sm text-[#64748B]">{subtitle}</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#64748B] sm:text-[13px]">{subtitle}</p>
           )}
         </div>
 
-        <div className="shrink-0 self-start rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] px-3.5 py-2 text-xs font-semibold text-[#16324F] sm:self-center">
-          Step <span className="text-[#159BD7]">{currentStep}</span> of {total}
+        <div className="shrink-0 self-start rounded-xl border border-white/90 bg-white/85 px-3 py-1.5 text-xs font-semibold text-[#16324F] shadow-sm backdrop-blur-md sm:self-center">
+          Step <span className="font-bold text-[#159BD7]">{currentStep}</span> of {total}
           {activeStepObj?.shortTitle ? (
             <span className="text-[#64748B]"> · {activeStepObj.shortTitle}</span>
           ) : null}
         </div>
       </div>
 
-      {/* Minimal Linear Progress Track */}
-      <div className="mt-5 h-1.5 w-full overflow-hidden rounded-full bg-[#EAF7FF]" aria-hidden="true">
+      {/* Glowing Gradient Progress Track */}
+      <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70" aria-hidden="true">
         <div
-          className="h-full rounded-full bg-[#159BD7] transition-all duration-300"
+          className="h-full rounded-full bg-gradient-to-r from-[#159BD7] via-[#38BDF8] to-[#FF8A35] transition-all duration-300"
           style={{ width: `${pct}%` }}
         />
       </div>
 
       {/* Desktop Interactive Step Pills */}
-      <nav aria-label="Registration steps" className="mt-4 hidden gap-2 sm:grid" style={{ gridTemplateColumns: `repeat(${total}, minmax(0, 1fr))` }}>
+      <nav aria-label="Registration steps" className="mt-3.5 hidden gap-2 sm:grid" style={{ gridTemplateColumns: `repeat(${total}, minmax(0, 1fr))` }}>
         {steps.map((step, idx) => {
           const stepNum = idx + 1;
           const isCompleted = stepNum < currentStep;
@@ -65,27 +65,27 @@ export function GuidedStepHeader({
               type="button"
               disabled={!canJump}
               onClick={() => canJump && onStepClick(stepNum)}
-              className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+              className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-all ${
                 isCurrent
-                  ? 'border-[#159BD7] bg-[#EAF7FF]/70'
+                  ? 'border-[#159BD7]/50 bg-white/95 shadow-sm'
                   : isCompleted
-                    ? 'border-emerald-200 bg-emerald-50/50 hover:border-emerald-300 cursor-pointer'
-                    : 'border-[#E5EAF0] bg-white opacity-70 cursor-default'
+                    ? 'border-emerald-200/90 bg-emerald-50/75 hover:border-emerald-300 cursor-pointer'
+                    : 'border-white/70 bg-white/55 opacity-75 cursor-default'
               }`}
             >
               <span
-                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
                   isCompleted
                     ? 'bg-emerald-600 text-white'
                     : isCurrent
-                      ? 'bg-[#159BD7] text-white'
-                      : 'border border-[#E5EAF0] bg-[#F8FAFC] text-[#64748B]'
+                      ? 'bg-gradient-to-br from-[#159BD7] to-[#0E76A8] text-white shadow-xs'
+                      : 'border border-slate-200 bg-white text-[#64748B]'
                 }`}
               >
-                {isCompleted ? <Check className="h-3.5 w-3.5" /> : stepNum}
+                {isCompleted ? <Check className="h-3 w-3" /> : stepNum}
               </span>
               <span className="min-w-0">
-                <span className="block truncate text-xs font-bold text-[#16324F]">
+                <span className="block truncate text-[11px] font-bold text-[#16324F]">
                   {step.title}
                 </span>
               </span>

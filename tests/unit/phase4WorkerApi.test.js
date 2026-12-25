@@ -410,7 +410,9 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
     const presignJson = await presignResp.json();
     expect(presignResp.status).toBe(200);
     expect(presignJson.ok).toBe(true);
-    expect(presignJson.objectKey).toBe('datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/task-1_cand-a.mp4');
+    expect(presignJson.objectKey).toMatch(
+      /^datasets\/FUTUREZAR_OWNED_DATASET\/proj-fz-1\/task-1\/cand-a\/task-1_cand-a_rev1_[a-z0-9]+\.mp4$/
+    );
     expect(presignJson.uploadUrl).toContain('X-Amz-Algorithm=AWS4-HMAC-SHA256');
     expect(presignJson.uploadUrl).toContain('X-Amz-Signature=');
     expect(presignJson.uploadUrl).toContain('X-Amz-Expires=900');

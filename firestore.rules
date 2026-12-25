@@ -1,8 +1,13 @@
 rules_version = '2';
 
-// FutureZar — Phase 2A Deny-by-Default Firestore Security Rules (LOCAL DRAFT)
-// Authority: Firebase Authentication Custom Claims ONLY (request.auth.token.role).
-// DO NOT DEPLOY TO PRODUCTION until the Role & Permission Matrix and schemas are approved.
+// FutureZar — Phases 1–6 Production-Ready Deny-by-Default Firestore Security Rules
+// Target Firebase Project: futurezar-b9ba2 (Firebase Spark Compatible)
+// Authority:
+//   - Super Admin (`super_admin`) & Admin (`admin`): Firebase Auth Custom Claims (`request.auth.token.role`)
+//   - Active Staff (`staff_profiles/{uid}`): Super-Admin-authored, strictly write-locked to `super_admin`
+//   - Approved Vendors / Corporate Clients: Verified email + Super-Admin-authored approval registry
+//   - Candidates: Self-scoped strictly to `request.auth.uid` (supports both `role == 'candidate'` and Spark `tokenRole() == null`)
+// Manual Deployment Only: Publish via `firebase deploy --only firestore:rules,firestore:indexes` after review.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -1436,6 +1441,7 @@ service cloud.firestore {
           'category',
           'language',
           'instructions',
+          'generalGuidelines',
           'ownershipType',
           'ownerName',
           'ownerOrganization',
@@ -1478,9 +1484,13 @@ service cloud.firestore {
           'projectCategory',
           'ownershipType',
           'title',
+          'description',
           'instructions',
+          'stepByStepInstructions',
           'language',
           'expectedDurationMinutes',
+          'requiredDurationMinutes',
+          'requiredDurationSeconds',
           'recordingRequirements',
           'deadline',
           'status',
@@ -1502,8 +1512,11 @@ service cloud.firestore {
     }
 
     match /dataset_task_assignments/{assignmentId} {
-      allow read: if isAdminOrAbove()
+      allow get: if isAdminOrAbove()
         || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow list: if isAdminOrAbove()
+        || (isSignedIn() && resource.data.candidateUid == uid());
 
       allow create: if isAdminOrAbove()
         && request.resource.data.projectId is string
@@ -1519,12 +1532,20 @@ service cloud.firestore {
           'projectId',
           'projectName',
           'projectCategory',
+          'projectDescription',
+          'projectInstructions',
+          'generalGuidelines',
+          'projectStatus',
           'ownershipType',
           'taskId',
           'taskTitle',
+          'taskDescription',
           'taskInstructions',
+          'stepByStepInstructions',
           'language',
           'expectedDurationMinutes',
+          'requiredDurationMinutes',
+          'requiredDurationSeconds',
           'recordingRequirements',
           'deadline',
           'candidateUid',
@@ -1571,10 +1592,12 @@ service cloud.firestore {
           isSignedIn()
           && resource.data.candidateUid == uid()
           && (isCandidate() || tokenRole() == null)
-          && resource.data.status in ['Pending', 'Assigned', 'In Progress', 'Revision Requested']
+          && resource.data.status in ['Pending', 'Assigned', 'In Progress']
           && request.resource.data.status == 'Submitted'
           && request.resource.data.latestSubmissionId == assignmentId
+          && !exists(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId))
           && existsAfter(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId))
+          && getAfter(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId)).data.qcStatus == 'PENDING_QC'
           && changedKeysOnly(['status', 'candidateNotes', 'latestSubmissionId', 'submittedAt', 'updatedAt'])
         )
       );
@@ -1593,10 +1616,21 @@ service cloud.firestore {
     //     - Candidate can NEVER edit QC status, approval status, admin fields, or overwrite/delete.
     // -------------------------------------------------------------------------
     match /dataset_video_submissions/{submissionId} {
-      allow read: if isSuperAdmin()
+      allow get: if isSuperAdmin()
         || hasStaffPermission('qc.review')
         || isAdminOrAbove()
-        || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+        || (isSignedIn() && resource != null && resource.data.candidateUid == uid())
+        || (
+          isSignedIn()
+          && resource == null
+          && exists(/databases/$(database)/documents/dataset_task_assignments/$(submissionId))
+          && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.candidateUid == uid()
+        );
+
+      allow list: if isSuperAdmin()
+        || hasStaffPermission('qc.review')
+        || isAdminOrAbove()
+        || (isSignedIn() && resource.data.candidateUid == uid());
 
       allow create: if isSignedIn()
         && (isCandidate() || tokenRole() == null)
@@ -1621,7 +1655,7 @@ service cloud.firestore {
         && request.resource.data.storageObjectKey is string
         && request.resource.data.storageObjectKey.size() > 10
         && request.resource.data.storageObjectKey.size() <= 512
-        && request.resource.data.storageObjectKey.matches('^datasets/.*')
+        && request.resource.data.storageObjectKey.matches('^datasets/[^/]+/' + request.resource.data.projectId + '/' + request.resource.data.taskId + '/' + uid() + '/[^/]+$')
         && request.resource.data.mimeType is string
         && request.resource.data.mimeType.matches('^video/(webm|mp4|quicktime)(;.*)?$')
         && request.resource.data.fileSizeBytes is number
@@ -1630,6 +1664,12 @@ service cloud.firestore {
         && request.resource.data.durationSec is number
         && request.resource.data.durationSec > 0
         && request.resource.data.durationSec <= 7200
+        && (
+          !('requiredDurationSeconds' in get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data)
+          || !(get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.requiredDurationSeconds is number)
+          || get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.requiredDurationSeconds <= 0
+          || request.resource.data.durationSec + 2 >= get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.requiredDurationSeconds
+        )
         && request.resource.data.qcStatus == 'PENDING_QC'
         && request.resource.data.approvalStatus == 'Pending'
         && hasOnlyKeys([
@@ -1660,6 +1700,7 @@ service cloud.firestore {
           'cameraFacingMode',
           'recordedAtClientIso',
           'candidateNotes',
+          'attemptSummary',
           'qcStatus',
           'approvalStatus',
           'createdAt',
@@ -1703,10 +1744,15 @@ service cloud.firestore {
     //     - Updates & deletes are permanently denied for everyone.
     // -------------------------------------------------------------------------
     match /dataset_qc_history/{historyId} {
-      allow read: if isSuperAdmin()
+      allow get: if isSuperAdmin()
         || hasStaffPermission('qc.review')
         || isAdminOrAbove()
         || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow list: if isSuperAdmin()
+        || hasStaffPermission('qc.review')
+        || isAdminOrAbove()
+        || (isSignedIn() && resource.data.candidateUid == uid());
 
       allow create: if (isSuperAdmin() || hasStaffPermission('qc.review'))
         && request.resource.data.actorUid == uid()
@@ -1754,8 +1800,11 @@ service cloud.firestore {
     //     - Admin / Super Admin can read and review all corporate project requests.
     // -------------------------------------------------------------------------
     match /corporate_project_requests/{requestId} {
-      allow read: if isAdminOrAbove()
+      allow get: if isAdminOrAbove()
         || (isCorporate() && resource != null && resource.data.clientUid == uid());
+
+      allow list: if isAdminOrAbove()
+        || (isCorporate() && resource.data.clientUid == uid());
 
       allow create: if isCorporate()
         && request.resource.data.clientUid == uid()
@@ -1792,7 +1841,7 @@ service cloud.firestore {
 
     // -------------------------------------------------------------------------
     // DEFAULT DENY — All server-only or unapproved collections remain locked
-    // (projects, payment_rates, corporate_project_requests, payments, invoices, etc.)
+    // (projects, payment_rates, payments, invoices, etc.)
     // -------------------------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;

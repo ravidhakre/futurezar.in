@@ -44,8 +44,10 @@ import {
   computeDatasetSummaryMetrics,
   createDatasetProject,
   createDatasetTask,
+  formatConfiguredDurationLabel,
   removeDatasetAssignment,
   resolveProjectOwnershipType,
+  resolveTaskRequiredDuration,
   setDatasetProjectStatus,
   setDatasetTaskStatus,
   updateDatasetAssignmentStatusByAdmin,
@@ -69,6 +71,7 @@ function createEmptyProjectForm() {
     category: DATASET_CATEGORIES[0],
     language: 'English',
     instructions: '',
+    generalGuidelines: '',
     ownershipType: 'FUTUREZAR_OWNED_DATASET',
     ownerName: 'FutureZar Dataset Operations',
     ownerOrganization: 'FutureZar Technologies',
@@ -84,9 +87,11 @@ function createEmptyTaskForm(project = null) {
     id: null,
     projectId: project?.id || '',
     title: '',
-    instructions: project?.instructions || '',
+    description: '',
+    instructions: '',
+    stepByStepInstructions: '',
     language: project?.language || 'English',
-    expectedDurationMinutes: 15,
+    requiredDurationMinutes: '',
     deadline: project?.deadline || '',
     status: 'ACTIVE',
     recordingRequirements: {
@@ -232,6 +237,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
       category: proj.category || DATASET_CATEGORIES[0],
       language: proj.language || 'English',
       instructions: proj.instructions || '',
+      generalGuidelines: proj.generalGuidelines || '',
       ownershipType: resolveProjectOwnershipType(proj),
       ownerName: proj.ownerName || '',
       ownerOrganization: proj.ownerOrganization || '',
@@ -285,13 +291,16 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
   };
 
   const openEditTask = (task) => {
+    const durMeta = resolveTaskRequiredDuration(task);
     setTaskForm({
       id: task.id,
       projectId: task.projectId || '',
       title: task.title || '',
+      description: task.description || '',
       instructions: task.instructions || '',
+      stepByStepInstructions: task.stepByStepInstructions || '',
       language: task.language || 'English',
-      expectedDurationMinutes: task.expectedDurationMinutes || 15,
+      requiredDurationMinutes: durMeta.isConfigured ? String(durMeta.requiredDurationMinutes) : '',
       deadline: task.deadline || '',
       status: task.status || 'ACTIVE',
       recordingRequirements: {
@@ -462,7 +471,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
         <KpiCard
           label="Candidate Assignments"
           value={String(metrics.totalAssignments)}
-          subtitle={`${metrics.completedAssignments} completed`}
+          subtitle={`${metrics.submittedAssignments} submitted • ${metrics.completedAssignments} completed • ${metrics.revisionAssignments} rev • ${metrics.rejectedAssignments} rej`}
           tone="sky"
           icon={CheckCircle2}
         />
@@ -566,7 +575,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                   <th className="px-3.5 py-3">Project &amp; Category</th>
                   <th className="px-3.5 py-3">Ownership Type</th>
                   <th className="px-3.5 py-3">Owner / Language</th>
-                  <th className="px-3.5 py-3">Tasks</th>
+                  <th className="px-3.5 py-3">Tasks &amp; Progress</th>
                   <th className="px-3.5 py-3">Deadline</th>
                   <th className="px-3.5 py-3">Status</th>
                   <th className="px-3.5 py-3 text-right">Actions</th>
@@ -583,6 +592,11 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                   filteredProjects.map((p) => {
                     const ow = resolveProjectOwnershipType(p);
                     const projTasksCount = tasks.filter((t) => t.projectId === p.id).length;
+                    const projAssignments = assignments.filter((a) => a.projectId === p.id);
+                    const projSubmitted = projAssignments.filter((a) => a.status === 'Submitted').length;
+                    const projCompleted = projAssignments.filter((a) => a.status === 'Completed').length;
+                    const projRevision = projAssignments.filter((a) => a.status === 'Revision Requested').length;
+                    const projRejected = projAssignments.filter((a) => a.status === 'Rejected').length;
                     return (
                       <tr key={p.id} className="hover:bg-[#EAF7FF]/25">
                         <td className="px-3.5 py-3">
@@ -598,8 +612,13 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                           <div className="font-medium text-[#16324F]">{p.ownerOrganization || p.ownerName || '—'}</div>
                           <div className="text-[11px] text-[#64748B]">{p.language}</div>
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 font-semibold text-[#16324F]">
-                          {projTasksCount} task(s)
+                        <td className="px-3.5 py-3">
+                          <div className="font-semibold text-[#16324F]">
+                            {projTasksCount} task(s) • {projAssignments.length} assigned
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-[#64748B]">
+                            {projSubmitted} sub • {projCompleted} done • {projRevision} rev • {projRejected} rej
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-3 text-[#64748B]">
                           {p.deadline || 'No deadline'}
@@ -681,7 +700,13 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                 ) : (
                   filteredTasks.map((t) => {
                     const ow = resolveProjectOwnershipType(t);
-                    const assignedCount = assignments.filter((a) => a.taskId === t.id).length;
+                    const taskAssigns = assignments.filter((a) => a.taskId === t.id);
+                    const assignedCount = taskAssigns.length;
+                    const subCount = taskAssigns.filter((a) => a.status === 'Submitted').length;
+                    const doneCount = taskAssigns.filter((a) => a.status === 'Completed').length;
+                    const revCount = taskAssigns.filter((a) => a.status === 'Revision Requested').length;
+                    const rejCount = taskAssigns.filter((a) => a.status === 'Rejected').length;
+                    const durMeta = resolveTaskRequiredDuration(t);
                     return (
                       <tr key={t.id} className="hover:bg-[#EAF7FF]/25">
                         <td className="px-3.5 py-3">
@@ -693,11 +718,28 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                             {OWNERSHIP_TYPE_META[ow]?.shortLabel || ow}
                           </Badge>
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 text-[#64748B]">
-                          {t.language} • {t.expectedDurationMinutes} min
+                        <td className="whitespace-nowrap px-3.5 py-3">
+                          <div className="font-semibold text-[#16324F]">
+                            {t.language} •{' '}
+                            {durMeta.isConfigured ? (
+                              <span className="text-[#0E76A8]">
+                                {formatConfiguredDurationLabel(durMeta.requiredDurationSeconds)}
+                              </span>
+                            ) : (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                Duration Missing — Edit Task
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#64748B]">
+                            {t.recordingRequirements?.resolution || '1080p'} • {t.recordingRequirements?.orientation || 'Landscape'}
+                          </div>
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 font-semibold text-[#159BD7]">
-                          {assignedCount} candidate(s)
+                        <td className="px-3.5 py-3">
+                          <div className="font-semibold text-[#159BD7]">{assignedCount} candidate(s)</div>
+                          <div className="text-[10px] text-[#64748B]">
+                            {subCount} sub • {doneCount} done • {revCount} rev • {rejCount} rej
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-3 text-[#64748B]">
                           {t.deadline || '—'}
@@ -943,7 +985,14 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
             rows={3}
             value={projectForm.instructions}
             onChange={(e) => setProjectForm((p) => ({ ...p, instructions: e.target.value }))}
-            placeholder="Step-by-step guidelines, framing, lighting, privacy and safety rules..."
+            placeholder="Project-level instructions shown to candidates when they open this project..."
+          />
+          <FormTextarea
+            label="General Recording Guidelines (Optional)"
+            rows={2}
+            value={projectForm.generalGuidelines}
+            onChange={(e) => setProjectForm((p) => ({ ...p, generalGuidelines: e.target.value }))}
+            placeholder="General lighting, framing, privacy, audio, and safety guidelines applicable to all tasks under this project..."
           />
 
           {/* Recording Requirements */}
@@ -1062,6 +1111,9 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
               <div><span className="text-[#64748B]">Deadline:</span> <strong className="block text-[#16324F]">{detailProject.deadline || 'None'}</strong></div>
               <div className="col-span-2"><span className="text-[#64748B]">Description:</span> <p className="mt-1 text-[#16324F]">{detailProject.description}</p></div>
               <div className="col-span-2"><span className="text-[#64748B]">Instructions:</span> <p className="mt-1 whitespace-pre-line text-[#16324F]">{detailProject.instructions}</p></div>
+              {detailProject.generalGuidelines && (
+                <div className="col-span-2"><span className="text-[#64748B]">General Recording Guidelines:</span> <p className="mt-1 whitespace-pre-line text-[#16324F]">{detailProject.generalGuidelines}</p></div>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <Button
@@ -1137,13 +1189,15 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
               options={LANGUAGE_OPTIONS}
             />
             <FormInput
-              label="Expected Duration (Minutes)"
+              label="Required Recording Duration (Minutes)"
               type="number"
-              min="1"
+              step="0.5"
+              min="0.5"
               max="1440"
               required
-              value={taskForm.expectedDurationMinutes}
-              onChange={(e) => setTaskForm((t) => ({ ...t, expectedDurationMinutes: e.target.value }))}
+              value={taskForm.requiredDurationMinutes}
+              onChange={(e) => setTaskForm((t) => ({ ...t, requiredDurationMinutes: e.target.value }))}
+              placeholder="e.g., 3, 5, 15, or 30"
             />
             <FormInput
               label="Task Deadline (Optional)"
@@ -1161,12 +1215,28 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
           </div>
 
           <FormTextarea
-            label="Task Instructions"
+            label="Task Description (Optional)"
+            rows={2}
+            value={taskForm.description}
+            onChange={(e) => setTaskForm((t) => ({ ...t, description: e.target.value }))}
+            placeholder="Short summary of this specific recording task (e.g., Chop fresh tomatoes on a clean cutting board)..."
+          />
+
+          <FormTextarea
+            label="Task-Specific Instructions"
             required
-            rows={4}
+            rows={3}
             value={taskForm.instructions}
             onChange={(e) => setTaskForm((t) => ({ ...t, instructions: e.target.value }))}
-            placeholder="Exact steps the candidate must follow during this recording task..."
+            placeholder="Detailed task-specific guidance for the candidate..."
+          />
+
+          <FormTextarea
+            label="Step-by-Step Recording Instructions (One Step Per Line)"
+            rows={3}
+            value={taskForm.stepByStepInstructions}
+            onChange={(e) => setTaskForm((t) => ({ ...t, stepByStepInstructions: e.target.value }))}
+            placeholder={"1. Set camera at eye/table angle\n2. Introduce task clearly if audio is enabled\n3. Perform continuous action for full required duration"}
           />
 
           <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 sm:grid-cols-3">
@@ -1192,8 +1262,22 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
               }
               options={VIDEO_ORIENTATIONS}
             />
+            <div className="flex items-end pb-2">
+              <FormCheckbox
+                id="task-audio-req"
+                checked={Boolean(taskForm.recordingRequirements.audioRequired)}
+                onChange={(e) =>
+                  setTaskForm((t) => ({
+                    ...t,
+                    recordingRequirements: { ...t.recordingRequirements, audioRequired: e.target.checked },
+                  }))
+                }
+                label="Audio Required"
+              />
+            </div>
             <FormInput
               label="Spec Notes"
+              className="sm:col-span-3"
               value={taskForm.recordingRequirements.notes}
               onChange={(e) =>
                 setTaskForm((t) => ({
@@ -1247,10 +1331,14 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
               const t = tasks.find((x) => x.id === e.target.value);
               setAssignForm((f) => ({ ...f, taskId: e.target.value, deadline: t?.deadline || f.deadline }));
             }}
-            options={tasksForAssignProject.map((t) => ({
-              value: t.id,
-              label: `${t.title} (${t.language} • ${t.expectedDurationMinutes}m)`,
-            }))}
+            options={tasksForAssignProject.map((t) => {
+              const d = resolveTaskRequiredDuration(t);
+              const durLabel = d.isConfigured ? formatConfiguredDurationLabel(d.requiredDurationSeconds) : 'Duration Unconfigured';
+              return {
+                value: t.id,
+                label: `${t.title} (${t.language} • ${durLabel})`,
+              };
+            })}
             placeholder="Select recording task..."
           />
 

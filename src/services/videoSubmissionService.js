@@ -213,7 +213,7 @@ export async function submitTaskVideoRecording({
       candidateUid: actor.uid,
       ownershipType: resolveProjectOwnershipType(assignment),
       mimeType: recording.mimeType || recording.blob?.type,
-      durationSec: recording.durationSec,
+      durationSec: recording.metadataDurationSec || recording.durationSec,
     },
     idToken,
     onProgress: onUploadProgress,

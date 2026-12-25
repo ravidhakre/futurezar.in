@@ -132,7 +132,7 @@ export default function VerifyEmailPage() {
 
   return (
     <div className="mx-auto max-w-lg">
-      <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 text-center shadow-card sm:p-10">
+      <div className="fz-auth-glass-card rounded-3xl p-6 text-center sm:p-9">
         {(status === 'verifying' || status === 'checking') && (
           <>
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7]">

@@ -41,6 +41,41 @@ const MIN_VIDEO_FILE_SIZE_BYTES = 1024; // 1 KB
 const MAX_BULK_EXPORT_BATCH_SIZE = 50;
 const VALID_OWNERSHIP_TYPES = ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET'];
 const PRESIGN_ELIGIBLE_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revision Requested'];
+const DURATION_ROUNDING_TOLERANCE_SEC = 2;
+const MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC = 4000; // ~32 kbps conservative floor to block tiny-file duration spoofing
+
+function resolveAuthoritativeRequiredDurationSec(assignment, task) {
+  const candidates = [
+    Number(task?.requiredDurationSeconds),
+    Number(assignment?.requiredDurationSeconds),
+    Number(task?.requiredDurationMinutes) * 60,
+    Number(assignment?.requiredDurationMinutes) * 60,
+    Number(task?.recordingRequirements?.minDurationSec),
+    Number(assignment?.recordingRequirements?.minDurationSec),
+  ];
+  for (const val of candidates) {
+    if (Number.isFinite(val) && val > 0) {
+      return Math.round(val);
+    }
+  }
+  return 0;
+}
+
+function sanitizeAttemptSummary(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    attemptNumber: Math.max(1, Math.round(Number(raw.attemptNumber || 1))),
+    retakeCount: Math.max(0, Math.round(Number(raw.retakeCount || 0))),
+    startedAtIso: String(raw.startedAtIso || '').slice(0, 64),
+    endedAtIso: String(raw.endedAtIso || '').slice(0, 64),
+    activeDurationSec: Math.max(0, Math.round(Number(raw.activeDurationSec || 0))),
+    pauseDurationSec: Math.max(0, Math.round(Number(raw.pauseDurationSec || 0))),
+    metadataDurationSec:
+      Number.isFinite(Number(raw.metadataDurationSec)) && Number(raw.metadataDurationSec) > 0
+        ? Math.round(Number(raw.metadataDurationSec) * 10) / 10
+        : null,
+  };
+}
 
 function resolveSubmissionOwnershipType(record) {
   const raw = String(record?.ownershipType || '').trim().toUpperCase();
@@ -454,9 +489,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
-    if (task.status === 'CLOSED') {
+    if (task.status === 'CLOSED' || task.status === 'PAUSED') {
       return jsonResponse(
-        { ok: false, status: 'TASK_CLOSED', message: 'This recording task is closed and no longer accepts uploads.' },
+        { ok: false, status: 'TASK_CLOSED', message: `This recording task is currently "${task.status}" and does not accept uploads.` },
         409,
         request,
         env
@@ -479,11 +514,26 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 4. Eligibility & duplicate submission prevention
+    // 4. Eligibility, approved immutability & duplicate submission prevention
     const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
-    const isAuthorizedRevision =
-      assignment.status === 'Revision Requested' ||
-      existingSubmission?.qcStatus === 'REVISION_REQUESTED';
+    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'APPROVED_SUBMISSION_IMMUTABLE',
+          message: 'This task already has an approved video submission and is permanently locked.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const isAuthorizedRevision = Boolean(
+      existingSubmission &&
+        assignment.status === 'Revision Requested' &&
+        String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
+    );
 
     if (existingSubmission && !isAuthorizedRevision) {
       return jsonResponse(
@@ -501,8 +551,16 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       return jsonResponse(
         {
           ok: false,
-          status: 'ASSIGNMENT_NOT_ELIGIBLE',
-          message: `Task assignment status "${assignment.status}" is not eligible for upload.`,
+          status:
+            assignment.status === 'Submitted' || assignment.status === 'Completed'
+              ? 'TASK_LOCKED'
+              : 'ASSIGNMENT_NOT_ELIGIBLE',
+          message:
+            assignment.status === 'Submitted'
+              ? 'This task has already been submitted and is locked awaiting QC.'
+              : assignment.status === 'Completed'
+                ? 'This task is already completed and permanently locked.'
+                : `Task assignment status "${assignment.status}" is not eligible for upload.`,
         },
         409,
         request,
@@ -510,11 +568,52 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 5. Generate server-controlled unique object key (NEVER accept arbitrary object keys from frontend!)
+    // 4B. Server-side configured task duration & minimum plausible byte-floor validation
+    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, task);
+    if (requiredDurationSec > 0) {
+      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
+      if (durationSec + tolerance < requiredDurationSec) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'DURATION_TOO_SHORT',
+            requiredDurationSec,
+            reportedDurationSec: Math.round(durationSec),
+            message: `Video duration (${Math.round(durationSec)}s) is shorter than the required task duration (${requiredDurationSec}s).`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+      const minPlausibleBytes = Math.max(
+        MIN_VIDEO_FILE_SIZE_BYTES,
+        Math.floor(requiredDurationSec * MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC)
+      );
+      if (fileSizeBytes < minPlausibleBytes) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'B2_SIZE_DURATION_MISMATCH',
+            requiredDurationSec,
+            minPlausibleBytes,
+            message: `Reported file size (${fileSizeBytes} bytes) is implausibly small for a ${requiredDurationSec}s video recording.`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    // 5. Generate server-controlled globally unique object key (prevents in-place overwrite across retries/revisions!)
     const revisionNumber = existingSubmission ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
     const uploadSessionId = generateSafeId('upl');
+    const sessionNonce = uploadSessionId.slice(-8);
     const submissionFileId =
-      revisionNumber > 1 ? `${assignmentId}_rev${revisionNumber}_${Date.now().toString(36)}` : assignmentId;
+      revisionNumber > 1
+        ? `${assignmentId}_rev${revisionNumber}_${sessionNonce}`
+        : `${assignmentId}_rev1_${sessionNonce}`;
 
     const objectKey = buildSafeB2ObjectKey({
       ownershipType: authoritativeOwnership,
@@ -700,7 +799,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 2. Re-verify assignment eligibility & duplicate status
+    // 2. Re-verify assignment, parent project, parent task, approved immutability & duplicate status
     const assignment = await firestore.getDoc('dataset_task_assignments', assignmentId);
     if (!assignment || assignment.candidateUid !== caller.uid) {
       return jsonResponse(
@@ -710,11 +809,29 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
+
+    const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
+    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'APPROVED_SUBMISSION_IMMUTABLE',
+          message: 'An approved video submission already exists for this task and cannot be overwritten.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+
     if (!PRESIGN_ELIGIBLE_STATUSES.includes(assignment.status)) {
       return jsonResponse(
         {
           ok: false,
-          status: 'ASSIGNMENT_NOT_ELIGIBLE',
+          status:
+            assignment.status === 'Submitted' || assignment.status === 'Completed'
+              ? 'TASK_LOCKED'
+              : 'ASSIGNMENT_NOT_ELIGIBLE',
           message: `Task assignment status "${assignment.status}" is not eligible for completion.`,
         },
         409,
@@ -723,12 +840,42 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
-    const isRevision =
-      assignment.status === 'Revision Requested' || existingSubmission?.qcStatus === 'REVISION_REQUESTED';
+    const isRevision = Boolean(
+      existingSubmission &&
+        assignment.status === 'Revision Requested' &&
+        String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
+    );
     if (existingSubmission && !isRevision) {
       return jsonResponse(
         { ok: false, status: 'DUPLICATE_SUBMISSION', message: 'Submission already exists for this task assignment.' },
+        409,
+        request,
+        env
+      );
+    }
+
+    const projectDoc = await firestore.getDoc('dataset_projects', assignment.projectId).catch(() => null);
+    if (projectDoc && (projectDoc.status === 'CLOSED' || projectDoc.status === 'PAUSED')) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'PROJECT_NOT_ACTIVE',
+          message: `Parent project is currently "${projectDoc.status}" and cannot accept completed submissions.`,
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const taskDoc = await firestore.getDoc('dataset_tasks', assignment.taskId).catch(() => null);
+    if (taskDoc && (taskDoc.status === 'CLOSED' || taskDoc.status === 'PAUSED')) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'TASK_CLOSED',
+          message: `Recording task is currently "${taskDoc.status}" and cannot accept completed submissions.`,
+        },
         409,
         request,
         env
@@ -788,6 +935,23 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    // Verify B2 uploaded byte size matches the authorized presigned upload session (blocks size spoofing)
+    const expectedSize = Number(session.expectedFileSizeBytes || 0);
+    if (expectedSize > 0 && verifiedSize !== expectedSize) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_SIZE_MISMATCH',
+          expectedFileSizeBytes: expectedSize,
+          verifiedSizeBytes: verifiedSize,
+          message: `Uploaded B2 object size (${verifiedSize} bytes) does not match authorized upload session (${expectedSize} bytes).`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
     const verifiedContentType = String(headResult.contentType || session.expectedContentType || '')
       .split(';')[0]
       .trim()
@@ -804,16 +968,93 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
+    if (session.expectedContentType && verifiedContentType !== session.expectedContentType) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_CONTENT_TYPE_MISMATCH',
+          message: `Uploaded B2 content type "${verifiedContentType}" does not match authorized session type "${session.expectedContentType}".`,
+        },
+        400,
+        request,
+        env
+      );
+    }
 
     // 4. Atomic Firestore commit: metadata submission + assignment status Submitted + upload session + QC history
+    //    On revision resubmission, preserve a full immutable snapshot of the previous submission in `previousSubmissions[]`
+    //    so previous submitted videos and QC history are NEVER overwritten or lost.
     const nowIso = now.toISOString();
     const cleanNotes = String(body.candidateNotes || '').trim().slice(0, 500);
+    const reportedDurationSec = Math.max(1, Math.round(Number(body.durationSec || session.durationSec || 1)));
+
+    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
+    if (requiredDurationSec > 0) {
+      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
+      if (reportedDurationSec + tolerance < requiredDurationSec) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'DURATION_TOO_SHORT',
+            requiredDurationSec,
+            reportedDurationSec,
+            message: `Completed video duration (${reportedDurationSec}s) is shorter than required task duration (${requiredDurationSec}s).`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+      const minPlausibleBytes = Math.max(
+        MIN_VIDEO_FILE_SIZE_BYTES,
+        Math.floor(requiredDurationSec * MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC)
+      );
+      if (verifiedSize < minPlausibleBytes) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'B2_SIZE_DURATION_MISMATCH',
+            requiredDurationSec,
+            verifiedSizeBytes: verifiedSize,
+            minPlausibleBytes,
+            message: `Uploaded B2 object (${verifiedSize} bytes) is implausibly small for a ${requiredDurationSec}s recording.`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
     const previousObjectKeys = Array.isArray(existingSubmission?.previousObjectKeys)
       ? [...existingSubmission.previousObjectKeys]
       : [];
+    const previousSubmissions = Array.isArray(existingSubmission?.previousSubmissions)
+      ? [...existingSubmission.previousSubmissions]
+      : [];
+
     if (existingSubmission?.storageObjectKey && existingSubmission.storageObjectKey !== session.objectKey) {
       previousObjectKeys.push(existingSubmission.storageObjectKey);
+      previousSubmissions.push({
+        revisionNumber: Number(existingSubmission.revisionNumber || 1),
+        storageBucket: String(existingSubmission.storageBucket || ''),
+        storageObjectKey: String(existingSubmission.storageObjectKey || ''),
+        storageEtag: String(existingSubmission.storageEtag || ''),
+        fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
+        durationSec: Number(existingSubmission.durationSec || 0),
+        mimeType: String(existingSubmission.mimeType || ''),
+        submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
+        qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
+        qcReason: String(existingSubmission.qcReason || ''),
+        qcNotes: String(existingSubmission.qcNotes || ''),
+        reviewedBy: String(existingSubmission.reviewedBy || ''),
+        reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
+        reviewedAt: String(existingSubmission.reviewedAt || ''),
+        archivedAt: nowIso,
+      });
     }
+
+    const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
 
     const fileExt = session.objectKey.split('.').pop() || 'webm';
     const submissionDoc = {
@@ -834,18 +1075,20 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       storageEtag: String(headResult.etag || ''),
       storageStatus: 'UPLOADED',
       previousObjectKeys,
+      previousSubmissions,
       revisionNumber: Number(session.revisionNumber || 1),
       mimeType: String(body.mimeType || verifiedContentType),
       codec: String(body.codec || ''),
       fileExtension: fileExt,
       fileSizeBytes: verifiedSize,
-      durationSec: Math.max(1, Math.round(Number(body.durationSec || session.durationSec || 1))),
+      durationSec: reportedDurationSec,
       width: Math.max(0, Math.round(Number(body.width || 0))),
       height: Math.max(0, Math.round(Number(body.height || 0))),
       hasAudio: Boolean(body.hasAudio ?? true),
       cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
       recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
       candidateNotes: cleanNotes,
+      ...(attemptSummary ? { attemptSummary } : {}),
       qcStatus: 'PENDING_QC',
       approvalStatus: 'Pending',
       qcNotes: existingSubmission?.qcNotes || '',
@@ -1423,6 +1666,32 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       return jsonResponse(
         { ok: false, status: 'SUBMISSION_NOT_FOUND', message: 'Video submission not found.' },
         404,
+        request,
+        env
+      );
+    }
+
+    const currentQcStatus = String(submission.qcStatus || 'PENDING_QC').toUpperCase();
+    if (currentQcStatus === 'APPROVED' && qcAuth.role !== 'super_admin') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'ALREADY_APPROVED_LOCKED',
+          message: 'Only Super Admin may modify an already approved video submission.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+    if (actionKey === 'approve' && currentQcStatus === 'REVISION_REQUESTED' && qcAuth.role !== 'super_admin') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'AWAITING_CANDIDATE_REVISION',
+          message: 'Only Super Admin may override an open revision request before the revised clip is uploaded.',
+        },
+        409,
         request,
         env
       );

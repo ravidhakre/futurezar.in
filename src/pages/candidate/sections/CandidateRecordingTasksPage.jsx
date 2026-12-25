@@ -1,16 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { collection, limit, query, where } from 'firebase/firestore';
 import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
   Calendar,
   CheckCircle2,
   ClipboardList,
   Clock,
-  Eye,
   Film,
+  FolderKanban,
   Globe,
-  Info,
   Loader2,
+  Lock,
+  Mic,
   PlayCircle,
   Search,
   Sparkles,
@@ -19,9 +24,7 @@ import {
 import { Card, KpiCard } from '../../../components/common/Card';
 import Badge from '../../../components/common/Badge';
 import Button from '../../../components/common/Button';
-import Modal from '../../../components/common/Modal';
 import LiveStatusBadge from '../../../components/common/LiveStatusBadge';
-import { FormTextarea } from '../../../components/common/FormControls';
 import { db } from '../../../lib/firebase';
 import { useDemoCandidate } from '../../../context/DemoCandidateContext';
 import { sortByIsoDesc, useRealtimeBundle } from '../../../lib/realtimeFirestore';
@@ -29,24 +32,166 @@ import {
   DATASET_ASSIGNMENT_STATUSES,
   OWNERSHIP_TYPE_META,
   filterCandidateAssignments,
-  markCandidateTaskInProgress,
+  formatConfiguredDurationLabel,
+  groupCandidateAssignmentsByProject,
   resolveProjectOwnershipType,
+  resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
+import { LOCKED_ASSIGNMENT_STATUSES } from '../../../services/videoRecordingEngine';
 
 const INITIAL_TASKS_STATE = {
   assignments: [],
 };
 
+/**
+ * Local DEV-only demo project & multi-task fixtures (never rendered for authenticated production users).
+ */
+export function buildDevDemoAssignments() {
+  return [
+    {
+      id: 'demo-task-tomato-15m',
+      projectId: 'demo-proj-kitchen-01',
+      projectName: 'FutureZar Household Kitchen Dataset (DEV Demo)',
+      projectCategory: 'Household Activities',
+      projectDescription:
+        'Structured first-person and tabletop kitchen food-prep recordings for embodied AI perception models.',
+      projectInstructions:
+        'Record in bright indoor daylight with hands and utensils clearly visible inside the frame. Avoid faces of bystanders or personal documents.',
+      generalGuidelines:
+        'Keep camera steady on a tripod or mount. Pause if interrupted and resume smoothly without discarding progress.',
+      projectStatus: 'ACTIVE',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      taskId: 'demo-task-tomato',
+      taskTitle: 'Tomato Cutting (15 Minutes)',
+      taskDescription: 'Wash, slice, and dice fresh tomatoes cleanly on a cutting board.',
+      taskInstructions:
+        'Demonstrate natural kitchen tomato cutting technique from tabletop angle with clear spoken steps.',
+      stepByStepInstructions:
+        '1. Clean cutting board and arrange fresh tomatoes in frame.\n2. Begin recording and state the task name clearly.\n3. Slice and dice tomatoes steadily until the required timer completes.',
+      language: 'English / Hindi',
+      requiredDurationMinutes: 15,
+      requiredDurationSeconds: 900,
+      expectedDurationMinutes: 15,
+      recordingRequirements: {
+        resolution: '1080p Full HD',
+        orientation: 'Landscape (16:9)',
+        videoFormat: 'MP4 (H.264)',
+        fps: '30 fps',
+        audioRequired: true,
+        minDurationSec: 900,
+        maxDurationSec: 0,
+        notes: 'Keep knife and cutting board centered.',
+      },
+      deadline: '2027-03-31',
+      candidateUid: 'dev-demo-candidate',
+      candidateId: 'FZ-DEMO-001',
+      candidateName: 'DEV Demo Contributor',
+      candidateEmail: 'demo@futurezar.ai',
+      status: 'Assigned',
+      qcStatus: 'NOT_SUBMITTED',
+      approvalStatus: 'Pending',
+      isDevDemo: true,
+    },
+    {
+      id: 'demo-recording-task',
+      projectId: 'demo-proj-kitchen-01',
+      projectName: 'FutureZar Household Kitchen Dataset (DEV Demo)',
+      projectCategory: 'Household Activities',
+      projectDescription:
+        'Structured first-person and tabletop kitchen food-prep recordings for embodied AI perception models.',
+      projectInstructions:
+        'Record in bright indoor daylight with hands and utensils clearly visible inside the frame. Avoid faces of bystanders or personal documents.',
+      generalGuidelines:
+        'Keep camera steady on a tripod or mount. Pause if interrupted and resume smoothly without discarding progress.',
+      projectStatus: 'ACTIVE',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      taskId: 'demo-task-onion',
+      taskTitle: 'Onion Peeling Quick Demo (5 Seconds DEV)',
+      taskDescription: 'Short 5-second DEV demo task to verify instructions, timer, pause/resume, retake, and review quickly.',
+      taskInstructions:
+        'Peel onions cleanly on a tabletop surface while narrating each step clearly.',
+      stepByStepInstructions:
+        '1. Position camera steadily.\n2. Record for at least 5 seconds (DEV demo timer).\n3. Review playback and test Retake or Submit.',
+      language: 'English',
+      requiredDurationMinutes: 0.08,
+      requiredDurationSeconds: 5,
+      expectedDurationMinutes: 1,
+      recordingRequirements: {
+        resolution: '720p HD',
+        orientation: 'Landscape (16:9)',
+        videoFormat: 'MP4 (H.264)',
+        fps: '30 fps',
+        audioRequired: true,
+        minDurationSec: 5,
+        maxDurationSec: 0,
+        notes: 'DEV Demo quick 5s required duration.',
+      },
+      deadline: '2027-03-31',
+      candidateUid: 'dev-demo-candidate',
+      candidateId: 'FZ-DEMO-001',
+      candidateName: 'DEV Demo Contributor',
+      candidateEmail: 'demo@futurezar.ai',
+      status: 'Assigned',
+      qcStatus: 'NOT_SUBMITTED',
+      approvalStatus: 'Pending',
+      isDevDemo: true,
+    },
+    {
+      id: 'demo-task-potato-submitted',
+      projectId: 'demo-proj-kitchen-01',
+      projectName: 'FutureZar Household Kitchen Dataset (DEV Demo)',
+      projectCategory: 'Household Activities',
+      projectDescription:
+        'Structured first-person and tabletop kitchen food-prep recordings for embodied AI perception models.',
+      projectInstructions:
+        'Record in bright indoor daylight with hands and utensils clearly visible inside the frame.',
+      generalGuidelines: 'Keep camera steady on a tripod or mount.',
+      projectStatus: 'ACTIVE',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      taskId: 'demo-task-potato',
+      taskTitle: 'Potato Cutting (5 Minutes)',
+      taskDescription: 'Peel and cube washed potatoes steadily in daylight.',
+      taskInstructions: 'Cube potatoes evenly on cutting board.',
+      stepByStepInstructions: '1. Wash potatoes.\n2. Peel and cube for 5 full minutes.',
+      language: 'Hindi',
+      requiredDurationMinutes: 5,
+      requiredDurationSeconds: 300,
+      expectedDurationMinutes: 5,
+      recordingRequirements: {
+        resolution: '1080p Full HD',
+        orientation: 'Landscape (16:9)',
+        videoFormat: 'MP4 (H.264)',
+        fps: '30 fps',
+        audioRequired: true,
+        minDurationSec: 300,
+        maxDurationSec: 0,
+        notes: '',
+      },
+      deadline: '2027-03-20',
+      candidateUid: 'dev-demo-candidate',
+      candidateId: 'FZ-DEMO-001',
+      candidateName: 'DEV Demo Contributor',
+      candidateEmail: 'demo@futurezar.ai',
+      status: 'Submitted',
+      qcStatus: 'PENDING_QC',
+      approvalStatus: 'Pending',
+      isDevDemo: true,
+    },
+  ];
+}
+
+export function getDevDemoAssignmentById(assignmentId) {
+  return buildDevDemoAssignments().find((a) => a.id === assignmentId) || null;
+}
+
 export default function CandidateRecordingTasksPage({ authUid }) {
   const navigate = useNavigate();
+  const { projectId: selectedProjectId } = useParams();
   const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
-  const showDevDemoRecorderLink = Boolean(import.meta.env.DEV && isDevDemoAllowed && isDemoActive && !authUid);
+  const showDevDemoData = Boolean(import.meta.env.DEV && isDevDemoAllowed && isDemoActive && !authUid);
+
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [selectedTask, setSelectedTask] = useState(null);
-  const [candidateNote, setCandidateNote] = useState('');
-  const [starting, setStarting] = useState(false);
-  const [feedback, setFeedback] = useState(null);
 
   // Lazy Firestore subscription — ONLY mounted when Candidate opens My Recording Tasks!
   const { data, loading, syncStatus } = useRealtimeBundle(
@@ -68,49 +213,328 @@ export default function CandidateRecordingTasksPage({ authUid }) {
     [authUid]
   );
 
-  const assignments = data.assignments || [];
+  const assignments = useMemo(() => {
+    const live = data.assignments || [];
+    if (live.length > 0 || !showDevDemoData) return live;
+    return buildDevDemoAssignments();
+  }, [data.assignments, showDevDemoData]);
 
-  const filtered = useMemo(
-    () => filterCandidateAssignments(assignments, { status: statusFilter, search }),
-    [assignments, statusFilter, search]
+  const projectGroups = useMemo(
+    () => groupCandidateAssignmentsByProject(assignments),
+    [assignments]
   );
 
-  const counts = useMemo(() => {
-    const pendingOrAssigned = assignments.filter((a) => ['Pending', 'Assigned'].includes(a.status)).length;
-    const inProgress = assignments.filter((a) => a.status === 'In Progress').length;
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return projectGroups;
+    return projectGroups.filter((p) => {
+      const hay = `${p.projectName} ${p.projectCategory} ${p.projectDescription} ${p.language}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [projectGroups, search]);
+
+  const activeProject = useMemo(() => {
+    if (!selectedProjectId) return null;
+    const decoded = decodeURIComponent(selectedProjectId);
+    return projectGroups.find((p) => p.projectId === decoded) || null;
+  }, [projectGroups, selectedProjectId]);
+
+  const projectTasksFiltered = useMemo(() => {
+    if (!activeProject) return [];
+    return filterCandidateAssignments(activeProject.tasks, { status: statusFilter, search });
+  }, [activeProject, statusFilter, search]);
+
+  const overallCounts = useMemo(() => {
+    const available = assignments.filter((a) =>
+      ['Pending', 'Assigned', 'In Progress', 'Revision Requested'].includes(a.status)
+    ).length;
     const submitted = assignments.filter((a) => a.status === 'Submitted').length;
     const completed = assignments.filter((a) => a.status === 'Completed').length;
-    return { total: assignments.length, pendingOrAssigned, inProgress, submitted, completed };
-  }, [assignments]);
+    return {
+      projects: projectGroups.length,
+      total: assignments.length,
+      available,
+      submitted,
+      completed,
+    };
+  }, [assignments, projectGroups.length]);
 
-  const openDetails = (assignment) => {
-    setSelectedTask(assignment);
-    setCandidateNote(assignment.candidateNotes || '');
-    setFeedback(null);
-  };
-
-  const handleStartTask = async (e) => {
-    e.preventDefault();
-    if (!selectedTask) return;
-    setStarting(true);
-    setFeedback(null);
-    try {
-      await markCandidateTaskInProgress(selectedTask.id, candidateNote);
-      setSelectedTask((prev) => (prev ? { ...prev, status: 'In Progress', candidateNotes: candidateNote } : null));
-      setFeedback({
-        type: 'success',
-        text: 'Task marked In Progress. Follow the recording requirements carefully.',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'Unable to update task status.',
-      });
-    } finally {
-      setStarting(false);
+  // ============================================================================
+  // STEP 2: PROJECT DETAILS VIEW (Shows Project Instructions + ALL Assigned Tasks Together)
+  // ============================================================================
+  if (selectedProjectId) {
+    if (loading && !activeProject) {
+      return (
+        <Card className="py-12 text-center">
+          <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#159BD7]" />
+          <p className="mt-2 text-xs font-semibold text-[#64748B]">Loading project details &amp; assigned tasks...</p>
+        </Card>
+      );
     }
-  };
 
+    if (!activeProject) {
+      return (
+        <Card className="py-12 text-center">
+          <h1 className="font-display text-lg font-bold text-[#16324F]">Project Not Found</h1>
+          <p className="mt-1.5 text-xs text-[#64748B]">
+            This project is not assigned to your account or no longer has active tasks.
+          </p>
+          <div className="mt-5 flex justify-center">
+            <Button size="sm" variant="primary" onClick={() => navigate('/candidate/tasks')}>
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to My Assigned Projects
+            </Button>
+          </div>
+        </Card>
+      );
+    }
+
+    const ow = activeProject.ownershipType;
+    const progressPct =
+      activeProject.totalTasks > 0
+        ? Math.round(((activeProject.submittedTasks + activeProject.completedTasks) / activeProject.totalTasks) * 100)
+        : 0;
+
+    return (
+      <div className="space-y-5">
+        {/* Project Details Hero */}
+        <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/candidate/tasks')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" /> All Assigned Projects
+                </button>
+                <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
+                  {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Project'}
+                </Badge>
+                <Badge variant="neutral">{activeProject.projectCategory}</Badge>
+                <LiveStatusBadge status={syncStatus} />
+              </div>
+              <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
+                {activeProject.projectName}
+              </h1>
+              {activeProject.projectDescription && (
+                <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-200/90">
+                  {activeProject.projectDescription}
+                </p>
+              )}
+            </div>
+
+            <div className="shrink-0 rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 backdrop-blur-md">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                Project Progress
+              </div>
+              <div className="mt-0.5 font-display text-base font-bold text-white">
+                {activeProject.completedTasks + activeProject.submittedTasks} / {activeProject.totalTasks} tasks ({progressPct}%)
+              </div>
+              <div className="mt-1.5 h-1.5 w-36 overflow-hidden rounded-full bg-white/20">
+                <div className="h-full rounded-full bg-[#38BDF8]" style={{ width: `${progressPct}%` }} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Project-Level Instructions & General Guidelines */}
+        {(activeProject.projectInstructions || activeProject.generalGuidelines) && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Card>
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[#159BD7]" />
+                <h2 className="font-display text-sm font-bold text-[#16324F]">
+                  Project-Level Instructions
+                </h2>
+              </div>
+              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#475569]">
+                {activeProject.projectInstructions || 'Open any task card below to read complete recording instructions.'}
+              </p>
+            </Card>
+            <Card>
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#FF8A35]" />
+                <h2 className="font-display text-sm font-bold text-[#16324F]">
+                  General Recording Guidelines
+                </h2>
+              </div>
+              <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#475569]">
+                {activeProject.generalGuidelines ||
+                  'Use steady framing, clear lighting, and clear audio where required. Pause/Resume and unlimited retakes are available before final submission.'}
+              </p>
+            </Card>
+          </div>
+        )}
+
+        {/* Filter Bar for Tasks inside Project */}
+        <Card>
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap gap-1.5">
+              {['ALL', ...DATASET_ASSIGNMENT_STATUSES].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    statusFilter === st
+                      ? 'bg-[#159BD7] text-white'
+                      : 'border border-[#E5EAF0] bg-white/80 text-[#16324F] hover:border-[#159BD7]'
+                  }`}
+                >
+                  {st === 'ALL' ? `All Tasks (${activeProject.tasks.length})` : st}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-56">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search tasks in project..."
+                className="w-full rounded-xl border border-[#E5EAF0] bg-white py-1.5 pl-8 pr-3 text-xs text-[#16324F]"
+              />
+            </div>
+          </div>
+        </Card>
+
+        {/* STEP 3: ALL ASSIGNED TASK CARDS TOGETHER */}
+        {projectTasksFiltered.length === 0 ? (
+          <Card className="py-10 text-center text-xs text-[#64748B]">
+            No tasks match your current status filter or search query.
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {projectTasksFiltered.map((task) => {
+              const durMeta = resolveTaskRequiredDuration(task);
+              const req = task.recordingRequirements || {};
+              const isLocked = LOCKED_ASSIGNMENT_STATUSES.includes(task.status);
+              const isRejected = task.status === 'Rejected';
+              const isRevision = task.status === 'Revision Requested';
+              const displayStatus =
+                task.status === 'Submitted' ? 'Submitted — Awaiting QC' : task.status || 'Assigned';
+
+              return (
+                <Card
+                  key={task.id}
+                  className={`flex flex-col justify-between gap-4 ${
+                    isLocked ? 'border-emerald-200/80 bg-white/70' : isRevision ? 'border-orange-300/80' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-2.5 py-0.5 text-[11px] font-bold text-[#0E76A8]">
+                        <Clock className="h-3 w-3" />
+                        {durMeta.isConfigured
+                          ? formatConfiguredDurationLabel(durMeta.requiredDurationSeconds)
+                          : 'Duration Unconfigured'}
+                      </span>
+                      <Badge autoStatus>{displayStatus}</Badge>
+                    </div>
+
+                    <h3 className="mt-2.5 font-display text-sm font-bold text-[#16324F] sm:text-base">
+                      {task.taskTitle}
+                    </h3>
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#64748B]">
+                      {task.taskDescription || task.taskInstructions}
+                    </p>
+
+                    {!durMeta.isConfigured && (
+                      <div className="mt-2.5 flex items-start gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>Required duration not set by Admin yet.</span>
+                      </div>
+                    )}
+
+                    {(isRevision || isRejected) && task.qcNotes && (
+                      <div
+                        className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] ${
+                          isRevision
+                            ? 'border-orange-200 bg-orange-50 text-orange-950'
+                            : 'border-rose-200 bg-rose-50 text-rose-900'
+                        }`}
+                      >
+                        <strong>QC Feedback:</strong> {task.qcNotes}
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-[#475569]">
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
+                        <Globe className="h-3 w-3 text-[#159BD7]" /> {task.language || 'English'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
+                        <Film className="h-3 w-3 text-[#159BD7]" /> {req.resolution || '1080p Full HD'} •{' '}
+                        {req.orientation || 'Landscape'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
+                        <Mic className="h-3 w-3 text-[#FF8A35]" />{' '}
+                        {req.audioRequired === false ? 'Audio Optional' : 'Audio Required'}
+                      </span>
+                      {task.deadline && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
+                          <Calendar className="h-3 w-3 text-[#64748B]" /> Due {task.deadline}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3">
+                    {isLocked ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                          <Lock className="h-3.5 w-3.5" />
+                          {task.status === 'Completed'
+                            ? 'Approved & Completed'
+                            : 'Submitted — Awaiting QC'}
+                        </span>
+                        <Button size="sm" variant="outline" disabled>
+                          <Lock className="h-3.5 w-3.5" /> Recording Locked
+                        </Button>
+                      </>
+                    ) : isRejected ? (
+                      <>
+                        <span className="text-xs font-semibold text-rose-700">
+                          Submission Rejected
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(task.id)}`)}
+                        >
+                          View Details
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] font-medium text-[#64748B]">
+                          {isRevision
+                            ? 'Revision unlocked — review feedback & re-record'
+                            : 'Review instructions & check device to record'}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant={isRevision ? 'cta' : 'primary'}
+                          onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(task.id)}`)}
+                        >
+                          <Video className="h-3.5 w-3.5" />{' '}
+                          {isRevision ? 'Open Revision Instructions' : 'Open Task & Instructions'}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // STEP 1: CANDIDATE ASSIGNED PROJECTS LIST
+  // ============================================================================
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -119,337 +543,148 @@ export default function CandidateRecordingTasksPage({ authUid }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF]">
-                <ClipboardList className="h-3.5 w-3.5 text-[#38BDF8]" /> My Recording Tasks
+                <FolderKanban className="h-3.5 w-3.5 text-[#38BDF8]" /> My Recording Tasks • Assigned Projects
               </span>
               <LiveStatusBadge status={syncStatus} />
             </div>
             <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
-              Assigned Recording Tasks
+              My Assigned Recording Projects
             </h1>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
-              View tasks specifically assigned to you, read recording instructions and technical specifications, and track your task status in real time.
+              Select a project below to view project-level guidelines and all recording tasks assigned to your account.
             </p>
           </div>
         </div>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <KpiCard label="Total Assigned" value={String(counts.total)} subtitle="All recording tasks" tone="navy" icon={ClipboardList} />
-        <KpiCard label="Pending / Assigned" value={String(counts.pendingOrAssigned)} subtitle="Ready to begin" tone="orange" icon={Clock} />
-        <KpiCard label="In Progress / Submitted" value={`${counts.inProgress} / ${counts.submitted}`} subtitle="Active & awaiting review" tone="sky" icon={PlayCircle} />
-        <KpiCard label="Completed" value={String(counts.completed)} subtitle="Approved tasks" tone="sky" icon={CheckCircle2} />
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <KpiCard label="Assigned Projects" value={String(overallCounts.projects)} subtitle={`${overallCounts.total} total tasks`} tone="navy" icon={FolderKanban} />
+        <KpiCard label="Available Tasks" value={String(overallCounts.available)} subtitle="Ready or revision open" tone="orange" icon={PlayCircle} />
+        <KpiCard label="Submitted / QC" value={String(overallCounts.submitted)} subtitle="Locked awaiting QC" tone="sky" icon={Clock} />
+        <KpiCard label="Completed" value={String(overallCounts.completed)} subtitle="QC approved" tone="sky" icon={CheckCircle2} />
       </div>
 
-      {/* Filters & Search */}
+      {/* Search Projects */}
       <Card>
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-          <div className="flex flex-wrap gap-1.5">
-            {['ALL', ...DATASET_ASSIGNMENT_STATUSES].map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  statusFilter === st
-                    ? 'bg-[#159BD7] text-white'
-                    : 'border border-[#E5EAF0] bg-[#F8FAFC] text-[#16324F] hover:border-[#159BD7]'
-                }`}
-              >
-                {st === 'ALL' ? `All (${assignments.length})` : st}
-              </button>
-            ))}
+          <div className="text-xs font-semibold text-[#16324F]">
+            Showing {filteredProjects.length} assigned project{filteredProjects.length === 1 ? '' : 's'}
           </div>
-
           <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search task, project, language..."
-              className="w-full rounded-xl border border-[#E5EAF0] bg-white py-2 pl-8 pr-3 text-xs text-[#16324F]"
+              placeholder="Search project, category, language..."
+              className="w-full rounded-xl border border-[#E5EAF0] bg-white py-1.5 pl-8 pr-3 text-xs text-[#16324F]"
             />
           </div>
         </div>
       </Card>
 
-      {/* Task Cards Grid */}
+      {/* Project Cards Grid */}
       {loading ? (
         <Card className="py-12 text-center">
           <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#159BD7]" />
-          <p className="mt-2 text-xs font-semibold text-[#64748B]">Loading your assigned recording tasks...</p>
+          <p className="mt-2 text-xs font-semibold text-[#64748B]">Loading your assigned projects...</p>
         </Card>
-      ) : filtered.length === 0 ? (
+      ) : filteredProjects.length === 0 ? (
         <Card className="py-12 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7]">
             <Sparkles className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 font-display text-lg font-bold text-[#16324F]">
-            {assignments.length === 0 ? 'No Recording Tasks Assigned Yet' : 'No Matching Tasks'}
+          <h2 className="mt-4 font-display text-base font-bold text-[#16324F]">
+            {projectGroups.length === 0 ? 'No Recording Projects Assigned Yet' : 'No Matching Projects'}
           </h2>
           <p className="mx-auto mt-1.5 max-w-md text-xs text-[#64748B]">
-            {assignments.length === 0
-              ? 'When FutureZar assigns a dataset recording task to your account, it will appear here automatically in real time.'
-              : 'Try switching your status filter or clearing the search term.'}
+            {projectGroups.length === 0
+              ? 'When FutureZar assigns a dataset recording project and tasks to your account, your project cards will appear here automatically in real time.'
+              : 'Try clearing your search filter.'}
           </p>
-          {showDevDemoRecorderLink && (
-            <div className="mt-5 flex justify-center">
-              <Button
-                size="sm"
-                variant="cta"
-                onClick={() => navigate('/candidate/tasks/demo-recording-task/record')}
-              >
-                <Video className="h-4 w-4" /> Open DEV Demo Recording Studio
-              </Button>
-            </div>
-          )}
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {filtered.map((item) => {
-            const ow = resolveProjectOwnershipType(item);
-            const req = item.recordingRequirements || {};
+          {filteredProjects.map((proj) => {
+            const ow = proj.ownershipType;
+            const doneOrSub = proj.submittedTasks + proj.completedTasks;
+            const pct = proj.totalTasks > 0 ? Math.round((doneOrSub / proj.totalTasks) * 100) : 0;
+
             return (
-              <Card key={item.id} className="flex flex-col justify-between gap-4">
+              <Card
+                key={proj.projectId}
+                className="group flex flex-col justify-between gap-4 transition-all hover:border-[#159BD7]/50"
+              >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
-                        {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Task'}
+                        {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Project'}
                       </Badge>
-                      {item.projectCategory && <Badge variant="neutral">{item.projectCategory}</Badge>}
+                      <Badge variant="neutral">{proj.projectCategory}</Badge>
                     </div>
-                    <Badge autoStatus>{item.status || 'Assigned'}</Badge>
+                    <Badge variant={proj.projectStatus === 'ACTIVE' ? 'success' : 'warning'}>
+                      {proj.projectStatus}
+                    </Badge>
                   </div>
 
-                  <h3 className="mt-3 font-display text-base font-bold text-[#16324F]">
-                    {item.taskTitle}
-                  </h3>
-                  <p className="mt-0.5 text-xs font-medium text-[#159BD7]">{item.projectName}</p>
-                  <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[#64748B]">
-                    {item.taskInstructions}
+                  <h2 className="mt-3 font-display text-base font-bold text-[#16324F] group-hover:text-[#0E76A8]">
+                    {proj.projectName}
+                  </h2>
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#64748B]">
+                    {proj.projectDescription || proj.projectInstructions || 'Open this project to view project-level guidelines and all assigned tasks.'}
                   </p>
 
-                  {(item.status === 'Revision Requested' || item.status === 'Rejected') && item.qcNotes && (
-                    <div
-                      className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] ${
-                        item.status === 'Revision Requested'
-                          ? 'border-orange-200 bg-orange-50 text-orange-950'
-                          : 'border-rose-200 bg-rose-50 text-rose-900'
-                      }`}
-                    >
-                      <strong>QC Feedback:</strong> {item.qcNotes}
+                  {/* Project Task Breakdown */}
+                  <div className="mt-3.5 grid grid-cols-4 gap-2 text-center">
+                    <div className="rounded-xl border border-slate-200/75 bg-white/80 p-2">
+                      <div className="text-[10px] font-semibold text-[#64748B]">Total</div>
+                      <div className="font-display text-sm font-bold text-[#16324F]">{proj.totalTasks}</div>
                     </div>
-                  )}
+                    <div className="rounded-xl border border-[#FF8A35]/25 bg-[#FFF5EC]/75 p-2">
+                      <div className="text-[10px] font-semibold text-[#C85A0E]">Available</div>
+                      <div className="font-display text-sm font-bold text-[#C85A0E]">{proj.availableTasks}</div>
+                    </div>
+                    <div className="rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/75 p-2">
+                      <div className="text-[10px] font-semibold text-[#0E76A8]">Submitted</div>
+                      <div className="font-display text-sm font-bold text-[#0E76A8]">{proj.submittedTasks}</div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-2">
+                      <div className="text-[10px] font-semibold text-emerald-700">Completed</div>
+                      <div className="font-display text-sm font-bold text-emerald-700">{proj.completedTasks}</div>
+                    </div>
+                  </div>
 
-                  <div className="mt-3.5 flex flex-wrap gap-2 text-[11px] text-[#475569]">
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F8FAFC] border border-[#E5EAF0] px-2.5 py-1">
-                      <Globe className="h-3 w-3 text-[#159BD7]" /> {item.language || 'English'}
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#F8FAFC] border border-[#E5EAF0] px-2.5 py-1">
-                      <Clock className="h-3 w-3 text-[#159BD7]" /> {item.expectedDurationMinutes || 15} min target
-                    </span>
-                    {req.resolution && (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#F8FAFC] border border-[#E5EAF0] px-2.5 py-1">
-                        <Film className="h-3 w-3 text-[#159BD7]" /> {req.resolution}
-                      </span>
-                    )}
-                    {item.deadline && (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-orange-50 border border-[#FF8A35]/25 px-2.5 py-1 text-[#E67420] font-semibold">
-                        <Calendar className="h-3 w-3" /> Due {item.deadline}
-                      </span>
-                    )}
+                  {/* Progress Bar */}
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/75">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#159BD7] to-[#FF8A35]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="text-[11px] font-bold text-[#16324F]">{pct}%</span>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5EAF0] pt-3">
-                  <span className="text-[11px] text-[#64748B]">
-                    {req.orientation || 'Standard framing'} • {req.audioRequired ? 'Audio required' : 'Video only'}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#64748B]">
+                    <Globe className="h-3.5 w-3.5 text-[#159BD7]" /> {proj.language}
                   </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => openDetails(item)}>
-                      <Eye className="h-3.5 w-3.5" /> Specs
-                    </Button>
-                    {['Pending', 'Assigned', 'In Progress', 'Revision Requested'].includes(item.status) ? (
-                      <Button
-                        size="sm"
-                        variant="cta"
-                        onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(item.id)}/record`)}
-                      >
-                        <Video className="h-3.5 w-3.5" />{' '}
-                        {item.status === 'Revision Requested' ? 'Re-Record Revision' : 'Record Video'}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(item.id)}/record`)}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> View Submission
-                      </Button>
-                    )}
-                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => navigate(`/candidate/tasks/project/${encodeURIComponent(proj.projectId)}`)}
+                  >
+                    Open Project &amp; Tasks <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
               </Card>
             );
           })}
         </div>
       )}
-
-      {/* TASK INSTRUCTIONS & REQUIREMENTS MODAL */}
-      <Modal
-        isOpen={Boolean(selectedTask)}
-        onClose={() => setSelectedTask(null)}
-        title={selectedTask ? selectedTask.taskTitle : ''}
-        subtitle={selectedTask ? `${selectedTask.projectName} • Status: ${selectedTask.status}` : ''}
-        size="lg"
-      >
-        {selectedTask && (
-          <div className="space-y-4 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge autoStatus>{selectedTask.status}</Badge>
-              <Badge variant="sky">{selectedTask.language || 'English'}</Badge>
-              <Badge variant="neutral">{selectedTask.expectedDurationMinutes || 15} min expected</Badge>
-              {selectedTask.deadline && <Badge variant="warning">Deadline: {selectedTask.deadline}</Badge>}
-            </div>
-
-            <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
-              <div className="font-bold text-[#16324F]">Task Instructions</div>
-              <p className="mt-1.5 whitespace-pre-line leading-relaxed text-[#334155]">
-                {selectedTask.taskInstructions || 'Follow standard FutureZar recording guidelines.'}
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
-              <div className="font-bold text-[#16324F]">Recording Requirements</div>
-              <dl className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-3">
-                <div>
-                  <dt className="text-[#64748B]">Resolution</dt>
-                  <dd className="mt-0.5 font-semibold text-[#16324F]">
-                    {selectedTask.recordingRequirements?.resolution || '1080p Full HD'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B]">Orientation</dt>
-                  <dd className="mt-0.5 font-semibold text-[#16324F]">
-                    {selectedTask.recordingRequirements?.orientation || 'Landscape (16:9)'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B]">Format / Audio</dt>
-                  <dd className="mt-0.5 font-semibold text-[#16324F]">
-                    {selectedTask.recordingRequirements?.videoFormat || 'MP4'} •{' '}
-                    {selectedTask.recordingRequirements?.audioRequired ? 'Audio On' : 'Video Only'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[#64748B]">Clip Length</dt>
-                  <dd className="mt-0.5 font-semibold text-[#16324F]">
-                    {selectedTask.recordingRequirements?.minDurationSec ?? 60}s –{' '}
-                    {selectedTask.recordingRequirements?.maxDurationSec ?? 600}s
-                  </dd>
-                </div>
-                {selectedTask.recordingRequirements?.notes && (
-                  <div className="col-span-2 sm:col-span-3">
-                    <dt className="text-[#64748B]">Additional Notes</dt>
-                    <dd className="mt-0.5 font-medium text-[#16324F]">
-                      {selectedTask.recordingRequirements.notes}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-            </div>
-
-            {selectedTask.adminNotes && (
-              <div className="rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/60 p-3.5 text-[#16324F]">
-                <div className="font-bold">Coordinator Note</div>
-                <p className="mt-1">{selectedTask.adminNotes}</p>
-              </div>
-            )}
-
-            {selectedTask.qcNotes && (
-              <div
-                className={`rounded-xl border p-3.5 ${
-                  selectedTask.status === 'Revision Requested'
-                    ? 'border-orange-200 bg-orange-50 text-orange-950'
-                    : selectedTask.status === 'Rejected'
-                      ? 'border-rose-200 bg-rose-50 text-rose-900'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                }`}
-              >
-                <div className="font-bold">QC Reviewer Feedback</div>
-                <p className="mt-1">{selectedTask.qcNotes}</p>
-              </div>
-            )}
-
-            <div className="flex items-start gap-2 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3 text-[11px] text-[#64748B]">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
-              <span>
-                Use the built-in <strong>Video Recording Studio</strong> for FutureZar-owned dataset tasks. For external Client projects, continue using the external Recording App under <strong>Recording App &amp; Instructions</strong>.
-              </span>
-            </div>
-
-            {feedback && (
-              <div
-                role="status"
-                className={`rounded-xl border px-3.5 py-2.5 font-semibold ${
-                  feedback.type === 'success'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-rose-200 bg-rose-50 text-rose-700'
-                }`}
-              >
-                {feedback.text}
-              </div>
-            )}
-
-            {['Pending', 'Assigned', 'In Progress'].includes(selectedTask.status) && (
-              <form onSubmit={handleStartTask} className="space-y-3 border-t border-[#E5EAF0] pt-3">
-                <FormTextarea
-                  label="Your Progress Note (Optional)"
-                  rows={2}
-                  value={candidateNote}
-                  onChange={(e) => setCandidateNote(e.target.value)}
-                  placeholder="Optional status note for your coordinator..."
-                />
-                <div className="flex flex-wrap justify-end gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setSelectedTask(null)}>
-                    Close
-                  </Button>
-                  <Button type="submit" variant="primary" size="sm" disabled={starting}>
-                    <PlayCircle className="h-4 w-4" />
-                    {starting
-                      ? 'Saving...'
-                      : selectedTask.status === 'In Progress'
-                        ? 'Save Progress Note'
-                        : 'Mark In Progress'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="cta"
-                    size="sm"
-                    onClick={() => {
-                      const targetId = selectedTask.id;
-                      setSelectedTask(null);
-                      navigate(`/candidate/tasks/${encodeURIComponent(targetId)}/record`);
-                    }}
-                  >
-                    <Video className="h-4 w-4" /> Open Recording Studio
-                  </Button>
-                </div>
-              </form>
-            )}
-
-            {!['Pending', 'Assigned', 'In Progress'].includes(selectedTask.status) && (
-              <div className="flex justify-end">
-                <Button type="button" variant="primary" size="sm" onClick={() => setSelectedTask(null)}>
-                  Close
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
     </div>
   );
 }

@@ -238,7 +238,7 @@ export default function VendorRegistrationForm() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-[#E5EAF0] bg-white shadow-card">
+    <div className="fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl">
       <GuidedStepHeader
         badge="Vendor / Partner Onboarding"
         title="Apply as a FutureZar Vendor Partner"

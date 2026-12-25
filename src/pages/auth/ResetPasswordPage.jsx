@@ -91,7 +91,7 @@ export default function ResetPasswordPage() {
 
   return (
     <div className="mx-auto max-w-md">
-      <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-9">
+      <div className="fz-auth-glass-card rounded-3xl p-6 sm:p-8">
         {stage === 'verifying' && (
           <div className="py-8 text-center">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7]">
