@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Clock, Mail, MapPin, Phone, Send } from 'lucide-react';
+import { Building2, CheckCircle2, Clock, Globe, Mail, MapPin, Send } from 'lucide-react';
 import Button from '../../components/common/Button';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { runValidators, validateEmail, validateMobile, validateRequired } from '../../utils/validation';
@@ -71,19 +71,26 @@ export default function ContactPage() {
                   </div>
                   <div>
                     <div className="font-semibold text-[#16324F]">Email Desks</div>
-                    <div className="text-[#64748B]">General: contact@futurezar.in</div>
-                    <div className="text-[#64748B]">Enterprise: corporate@futurezar.in</div>
-                    <div className="text-[#64748B]">Vendors: partners@futurezar.in</div>
+                    <div className="text-[#64748B]">General: contact@futurezar.ai</div>
+                    <div className="text-[#64748B]">Enterprise: corporate@futurezar.ai</div>
+                    <div className="text-[#64748B]">Operations &amp; Vendors: admin@futurezar.ai</div>
                   </div>
                 </div>
 
                 <div className="flex items-start gap-3.5">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
-                    <Phone className="h-5 w-5" />
+                    <Globe className="h-5 w-5" />
                   </div>
                   <div>
-                    <div className="font-semibold text-[#16324F]">Operations Desk</div>
-                    <div className="text-[#64748B]">+91 80 4120 9000 (Sample Contact Line)</div>
+                    <div className="font-semibold text-[#16324F]">Official Website</div>
+                    <a
+                      href="https://www.futurezar.ai"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#159BD7] hover:underline"
+                    >
+                      https://www.futurezar.ai
+                    </a>
                   </div>
                 </div>
 
@@ -100,21 +107,32 @@ export default function ContactPage() {
             </div>
 
             <div className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-card">
-              <h3 className="font-display text-lg font-bold text-[#16324F]">Regional Operations Hubs</h3>
+              <div className="flex items-center gap-2">
+                <Building2 className="h-5 w-5 text-[#159BD7]" />
+                <h3 className="font-display text-lg font-bold text-[#16324F]">Registered Corporate Office</h3>
+              </div>
+              <p className="mt-2 text-xs font-semibold text-[#159BD7]">
+                Managed by Kickstart Vision to Reality Private Limited
+              </p>
               <div className="mt-4 space-y-3 text-sm text-[#64748B]">
-                {[
-                  { city: 'Bengaluru (HQ)', detail: 'AI Operations, Engineering & Enterprise Delivery' },
-                  { city: 'Pune', detail: 'Manufacturing, Automotive & Household QA Hub' },
-                  { city: 'Gurugram (NCR)', detail: 'Logistics, Retail & Northern Vendor Network' },
-                ].map((hub) => (
-                  <div key={hub.city} className="flex items-start gap-2.5 rounded-xl bg-[#F5F8FA] p-3.5">
-                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A35]" />
-                    <div>
-                      <div className="font-semibold text-[#16324F]">{hub.city}</div>
-                      <div className="text-xs text-[#64748B]">{hub.detail}</div>
+                <div className="flex items-start gap-2.5 rounded-xl bg-[#F5F8FA] p-3.5">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A35]" />
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Headquarters — Hapur, Uttar Pradesh</div>
+                    <div className="mt-1 text-xs leading-relaxed text-[#64748B]">
+                      ML 01, Sanjay Vihar, Awas Vikas, New Gujjar Building (Near State Bank of India), Meerut Road, Hapur, Uttar Pradesh – 245101, India
                     </div>
                   </div>
-                ))}
+                </div>
+                <div className="flex items-start gap-2.5 rounded-xl bg-[#F5F8FA] p-3.5">
+                  <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[#159BD7]" />
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Pan-India Workforce Operations</div>
+                    <div className="text-xs text-[#64748B]">
+                      Distributed contributor, vendor &amp; enterprise AI dataset operations across India.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

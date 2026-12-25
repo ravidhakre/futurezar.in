@@ -44,7 +44,7 @@ export default function AboutPage() {
               Connecting Human Activities with the Future of Intelligent Machines.
             </h1>
             <p className="mt-5 text-base leading-relaxed text-[#64748B] sm:text-lg">
-              FutureZar is building the real-world workforce and operational backbone required to train embodied AI, physical robotics, and industrial intelligence across India and global technology ecosystems.
+              FutureZar — managed by <strong className="font-semibold text-[#16324F]">Kickstart Vision to Reality Private Limited</strong> — is building the real-world workforce and operational backbone required to train embodied AI, physical robotics, and industrial intelligence across India and global technology ecosystems.
             </p>
           </div>
         </div>

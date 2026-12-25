@@ -5,7 +5,7 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 const TERMS = [
   {
     title: '1. Acceptance of Terms',
-    body: 'By accessing or using https://futurezar.in and its workforce web portals, you agree to comply with these Terms & Conditions and any project-specific Standard Operating Procedures (SOPs) issued for assigned tasks.',
+    body: 'By accessing or using https://www.futurezar.ai and its workforce web portals (operated by Kickstart Vision to Reality Private Limited), you agree to comply with these Terms & Conditions and any project-specific Standard Operating Procedures (SOPs) issued for assigned tasks.',
   },
   {
     title: '2. Project-Based Participation (No Guaranteed Employment)',
@@ -40,7 +40,7 @@ export default function TermsPage() {
             <FileText className="h-3.5 w-3.5" /> Terms of Use
           </div>
           <h1 className="mt-4 font-display text-3xl font-extrabold text-[#16324F] sm:text-4xl">Terms & Conditions</h1>
-          <p className="mt-2 text-sm text-[#64748B]">Last updated: December 2026 • FutureZar Technologies</p>
+          <p className="mt-2 text-sm text-[#64748B]">Last updated: December 2026 • FutureZar (Managed by Kickstart Vision to Reality Private Limited)</p>
         </div>
       </section>
 

@@ -62,7 +62,7 @@ export default function AdminWorkOperationsPanel({ onNotify }) {
   const [hourlyRate, setHourlyRate] = useState('150');
   const [sourceFilename, setSourceFilename] = useState('KVR_Daily_2026-12-10.csv');
   const [rawCsv, setRawCsv] = useState(
-    'userId,username,email,totalHours,billableHours,rejectedHours\nKVR-101,Aarav Sharma,aarav.demo@futurezar.in,8.5,8.0,0.5\nKVR-102,Meera Nair,meera.demo@futurezar.in,7.0,6.5,0.5'
+    'userId,username,email,totalHours,billableHours,rejectedHours\nKVR-101,Aarav Sharma,aarav.demo@futurezar.ai,8.5,8.0,0.5\nKVR-102,Meera Nair,meera.demo@futurezar.ai,7.0,6.5,0.5'
   );
   const [columnMap, setColumnMap] = useState({
     userId: 'userId',

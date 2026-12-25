@@ -78,7 +78,7 @@ export default function AuthLayout() {
       </main>
 
       <footer className="relative z-10 border-t border-white/70 bg-white/55 py-4 text-center text-[11px] font-medium text-[#64748B] backdrop-blur-md">
-        © {new Date().getFullYear()} FutureZar Technologies • futurezar.ai • Secure AI Workforce &amp; Operations Portal
+        © {new Date().getFullYear()} FutureZar • Managed by Kickstart Vision to Reality Private Limited • www.futurezar.ai
       </footer>
     </div>
   );

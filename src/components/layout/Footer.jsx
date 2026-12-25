@@ -40,18 +40,34 @@ export default function Footer() {
             <p className="mt-2 max-w-sm text-sm leading-relaxed text-slate-300">
               Connecting people, workforce partners, and enterprise organizations to collect structured real-world human activity data for intelligent machines and robotics.
             </p>
-            <div className="mt-5 space-y-2 text-xs text-slate-300">
+            <div className="mt-5 space-y-2.5 text-xs text-slate-300">
               <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-[#159BD7]" />
-                <span>https://futurezar.in</span>
+                <Globe className="h-4 w-4 shrink-0 text-[#159BD7]" />
+                <a
+                  href="https://www.futurezar.ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="transition-colors hover:text-[#159BD7]"
+                >
+                  https://www.futurezar.ai
+                </a>
               </div>
               <div className="flex items-center gap-2">
-                <Mail className="h-4 w-4 text-[#159BD7]" />
-                <span>contact@futurezar.in</span>
+                <Mail className="h-4 w-4 shrink-0 text-[#159BD7]" />
+                <a
+                  href="mailto:contact@futurezar.ai"
+                  className="transition-colors hover:text-[#159BD7]"
+                >
+                  contact@futurezar.ai
+                </a>
               </div>
-              <div className="flex items-center gap-2">
-                <MapPin className="h-4 w-4 text-[#159BD7]" />
-                <span>Bengaluru • Pune • Gurugram • Pan-India Operations</span>
+              <div className="flex items-start gap-2">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#159BD7]" />
+                <span className="leading-relaxed">
+                  <strong className="font-semibold text-white">Managed by Kickstart Vision to Reality Private Limited</strong>
+                  <br />
+                  ML 01, Sanjay Vihar, Awas Vikas, New Gujjar Building (Near State Bank of India), Meerut Road, Hapur, Uttar Pradesh – 245101, India
+                </span>
               </div>
             </div>
           </div>
@@ -150,7 +166,7 @@ export default function Footer() {
         )}
 
         <div className="mt-8 flex flex-col gap-3 border-t border-white/10 pt-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between">
-          <p>© {new Date().getFullYear()} FutureZar Technologies. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} FutureZar • Managed by Kickstart Vision to Reality Private Limited. All rights reserved.</p>
           <p>Connecting Human Activities with the Future of Intelligent Machines.</p>
         </div>
       </div>

@@ -5,7 +5,7 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 const SECTIONS = [
   {
     title: '1. Overview & Scope',
-    body: 'FutureZar ("we", "our", "us") respects the privacy of individual candidates, workforce vendor partners, corporate client contacts, and visitors using https://futurezar.in and its associated workforce portals. This Privacy Policy describes how personal information and project-related activity submissions are handled when FutureZar services are operational.',
+    body: 'FutureZar, managed by Kickstart Vision to Reality Private Limited ("we", "our", "us"), respects the privacy of individual candidates, workforce vendor partners, corporate client contacts, and visitors using https://www.futurezar.ai and its associated workforce portals. This Privacy Policy describes how personal information and project-related activity submissions are handled when FutureZar services are operational.',
   },
   {
     title: '2. Platform Security & Controlled Feature Activation',
@@ -25,7 +25,7 @@ const SECTIONS = [
   },
   {
     title: '6. Contacting Our Privacy Team',
-    body: 'Questions or data-related requests may be addressed to privacy@futurezar.in or through our Contact page.',
+    body: 'Questions or data-related requests may be addressed to privacy@futurezar.ai, through our Contact page, or by mail to Kickstart Vision to Reality Private Limited, ML 01, Sanjay Vihar, Awas Vikas, New Gujjar Building (Near State Bank of India), Meerut Road, Hapur, Uttar Pradesh – 245101, India.',
   },
 ];
 
@@ -40,7 +40,7 @@ export default function PrivacyPolicyPage() {
             <Shield className="h-3.5 w-3.5" /> Legal & Governance
           </div>
           <h1 className="mt-4 font-display text-3xl font-extrabold text-[#16324F] sm:text-4xl">Privacy Policy</h1>
-          <p className="mt-2 text-sm text-[#64748B]">Last updated: December 2026 • Applicable to futurezar.in</p>
+          <p className="mt-2 text-sm text-[#64748B]">Last updated: December 2026 • Applicable to www.futurezar.ai • Managed by Kickstart Vision to Reality Private Limited</p>
         </div>
       </section>
 
