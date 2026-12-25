@@ -108,7 +108,7 @@ const NAV_GROUPS = [
   {
     title: 'WORKFORCE & TEAMS',
     badge: 'Part 3',
-    accent: 'default',
+    accent: 'emerald',
     items: [
       { id: 'candidates', label: 'Candidate Management', icon: UserCheck },
       { id: 'hr', label: 'HR Management', icon: Briefcase },
@@ -117,7 +117,8 @@ const NAV_GROUPS = [
   },
   {
     title: 'PARTNERS & COMPLIANCE',
-    accent: 'default',
+    badge: 'Part 4',
+    accent: 'indigo',
     items: [
       { id: 'vendors', label: 'Vendor Management', icon: Building2 },
       { id: 'corporate', label: 'Corporate Clients', icon: ShieldCheck },
@@ -128,7 +129,8 @@ const NAV_GROUPS = [
   },
   {
     title: 'GOVERNANCE',
-    accent: 'default',
+    badge: 'Part 5',
+    accent: 'amber',
     items: [
       { id: 'settings', label: 'Platform Settings', icon: Settings },
       { id: 'logs', label: 'Activity Logs', icon: ScrollText },
@@ -137,7 +139,8 @@ const NAV_GROUPS = [
   },
   {
     title: 'ACCOUNT SETTINGS',
-    accent: 'default',
+    badge: 'Part 6',
+    accent: 'slate',
     items: [
       { id: 'account-overview', label: 'My Account', icon: User },
       { id: 'account-profile', label: 'Personal Information', icon: UserCog },
