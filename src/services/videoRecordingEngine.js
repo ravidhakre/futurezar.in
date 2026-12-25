@@ -11,6 +11,7 @@
 
 import {
   formatConfiguredDurationLabel,
+  resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
 } from './datasetProjectsService';
@@ -144,12 +145,21 @@ export function supportsMediaRecorderPauseResume(recorderOrCtor = globalThis?.Me
  */
 export async function runDeviceCompatibilityCheck({
   recordingRequirements = {},
+  restrictionPolicy = null,
   facingMode = 'environment',
   env = globalThis,
 } = {}) {
   const checks = [];
   const baseCaps = checkRecordingCapabilities(env);
-  const audioRequired = recordingRequirements?.audioRequired !== false;
+  const enforceResolution = restrictionPolicy ? restrictionPolicy.enforceResolutionCheck !== false : true;
+  const audioRequired = restrictionPolicy
+    ? Boolean(restrictionPolicy.enforceAudioCheck)
+    : recordingRequirements?.audioRequired !== false;
+  const enforceOrientation = Boolean(restrictionPolicy?.enforceOrientationCheck);
+  const effectiveRequirements = {
+    ...recordingRequirements,
+    audioRequired,
+  };
   const requiredResolution = String(recordingRequirements?.resolution || '1080p Full HD');
   const requiredOrientation = String(recordingRequirements?.orientation || 'Any');
 
@@ -221,13 +231,13 @@ export async function runDeviceCompatibilityCheck({
 
   const mediaDevices = env.navigator.mediaDevices;
   try {
-    const constraints = buildMediaConstraints({ recordingRequirements, facingMode });
+    const constraints = buildMediaConstraints({ recordingRequirements: effectiveRequirements, facingMode });
     try {
       stream = await mediaDevices.getUserMedia(constraints);
     } catch (err) {
       if (err?.name === 'OverconstrainedError' || err?.name === 'ConstraintNotSatisfiedError') {
         stream = await mediaDevices.getUserMedia(
-          buildMediaConstraints({ recordingRequirements, facingMode, fallbackSimple: true })
+          buildMediaConstraints({ recordingRequirements: effectiveRequirements, facingMode, fallbackSimple: true })
         );
       } else {
         throw err;
@@ -312,22 +322,48 @@ export async function runDeviceCompatibilityCheck({
 
   checks.push({
     id: 'resolution',
-    label: `Resolution Capability (${requiredResolution})`,
-    mandatory: true,
-    passed: resolutionOk,
-    detail: resolutionDetail,
+    label: enforceResolution
+      ? `Resolution Capability (${requiredResolution})`
+      : `Resolution Capability (${requiredResolution} — Bypassed by Admin)`,
+    mandatory: enforceResolution,
+    passed: enforceResolution ? resolutionOk : true,
+    detail: enforceResolution
+      ? resolutionDetail
+      : `${resolutionDetail} — Resolution restriction bypassed by Admin policy.`,
   });
 
   const orientationLower = requiredOrientation.toLowerCase();
   const isStrictOrientation = orientationLower.includes('portrait') || orientationLower.includes('landscape');
+  let orientationPassed = true;
+  let orientationDetail = isStrictOrientation
+    ? `Hold your device in ${requiredOrientation} mode while recording.`
+    : 'Any stable camera orientation is accepted.';
+
+  if (isStrictOrientation && enforceOrientation) {
+    const w = Number(detectedCamera?.width || 0);
+    const h = Number(detectedCamera?.height || 0);
+    if (!cameraPermissionOk || w <= 0 || h <= 0) {
+      orientationPassed = false;
+      orientationDetail = `Camera access is required to verify ${requiredOrientation} orientation.`;
+    } else {
+      const expectsPortrait = orientationLower.includes('portrait');
+      const isActualPortrait = h >= w;
+      orientationPassed = expectsPortrait ? isActualPortrait : w >= h;
+      orientationDetail = orientationPassed
+        ? `Camera stream (${w}×${h}) matches required ${requiredOrientation}.`
+        : `Camera stream is ${isActualPortrait ? 'Portrait' : 'Landscape'} (${w}×${h}), which does not match required ${requiredOrientation}. Rotate your device and re-run check.`;
+    }
+  }
+
   checks.push({
     id: 'orientation',
-    label: `Orientation Guidance (${requiredOrientation})`,
-    mandatory: false,
-    passed: true,
-    detail: isStrictOrientation
-      ? `Hold your device in ${requiredOrientation} mode while recording.`
-      : 'Any stable camera orientation is accepted.',
+    label:
+      isStrictOrientation && enforceOrientation
+        ? `Orientation Requirement (${requiredOrientation})`
+        : `Orientation Guidance (${requiredOrientation})`,
+    mandatory: isStrictOrientation && enforceOrientation,
+    passed: orientationPassed,
+    detail: orientationDetail,
   });
 
   const allMandatoryPassed = checks.filter((c) => c.mandatory).every((c) => c.passed);
@@ -881,13 +917,14 @@ export function validateRecordedVideo({
   const checks = [];
 
   const req = assignment?.recordingRequirements || {};
+  const effectiveRestrictions = resolveEffectiveRestrictions(assignment || {});
   const durationConfig = resolveTaskRequiredDuration(assignment);
   const minDurationSec = durationConfig.isConfigured ? durationConfig.requiredDurationSeconds : 0;
   const configuredMaxDurationSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
       : 0;
-  const audioRequired = req.audioRequired !== false;
+  const audioRequired = effectiveRestrictions.enforceAudioCheck;
 
   // 0. Task configured duration check (never silently assume 15 minutes)
   if (!durationConfig.isConfigured) {

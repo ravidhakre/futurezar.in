@@ -542,9 +542,15 @@ service cloud.firestore {
 
     // -------------------------------------------------------------------------
     // 6. system_config/{configId} — Platform Governance (Super Admin Write Only)
+    //    `recording_restriction_presets` is strictly Super Admin-only for
+    //    create, read, update, and delete.
     // -------------------------------------------------------------------------
+    match /system_config/recording_restriction_presets {
+      allow read, create, update, delete: if isSuperAdmin();
+    }
+
     match /system_config/{configId} {
-      allow read: if isAdminOrAbove();
+      allow read: if configId != 'recording_restriction_presets' && isAdminOrAbove();
       allow write: if isSuperAdmin();
     }
 
@@ -1492,6 +1498,7 @@ service cloud.firestore {
           'requiredDurationMinutes',
           'requiredDurationSeconds',
           'recordingRequirements',
+          'restrictionPolicy',
           'deadline',
           'status',
           'createdByUid',
@@ -1547,6 +1554,8 @@ service cloud.firestore {
           'requiredDurationMinutes',
           'requiredDurationSeconds',
           'recordingRequirements',
+          'restrictionPolicy',
+          'restrictionOverrides',
           'deadline',
           'candidateUid',
           'candidateId',
@@ -1566,11 +1575,11 @@ service cloud.firestore {
 
       allow update: if resource != null && (
         (
-          (isAdminOrAbove() || hasStaffPermission('qc.review'))
+          isAdminOrAbove()
           && request.resource.data.candidateUid == resource.data.candidateUid
           && request.resource.data.taskId == resource.data.taskId
           && request.resource.data.projectId == resource.data.projectId
-          && request.resource.data.ownershipType == resource.data.ownershipType
+          && request.resource.data.get('ownershipType', 'CLIENT_PROJECT') == resource.data.get('ownershipType', 'CLIENT_PROJECT')
           && request.resource.data.status in [
             'Pending',
             'Assigned',
@@ -1581,6 +1590,29 @@ service cloud.firestore {
             'Completed'
           ]
           && changedKeysExclude(['candidateUid', 'taskId', 'projectId', 'ownershipType', 'createdAt', 'assignedAt', 'assignedByUid', 'assignedByEmail'])
+        ) || (
+          hasStaffPermission('qc.review')
+          && request.resource.data.candidateUid == resource.data.candidateUid
+          && request.resource.data.taskId == resource.data.taskId
+          && request.resource.data.projectId == resource.data.projectId
+          && request.resource.data.get('ownershipType', 'CLIENT_PROJECT') == resource.data.get('ownershipType', 'CLIENT_PROJECT')
+          && request.resource.data.status in [
+            'Submitted',
+            'Revision Requested',
+            'Rejected',
+            'Completed'
+          ]
+          && changedKeysOnly([
+            'status',
+            'qcStatus',
+            'approvalStatus',
+            'qcNotes',
+            'reviewedByUid',
+            'reviewedByEmail',
+            'reviewedAt',
+            'updatedByUid',
+            'updatedAt'
+          ])
         ) || (
           isSignedIn()
           && resource.data.candidateUid == uid()

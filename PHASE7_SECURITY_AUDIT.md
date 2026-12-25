@@ -72,8 +72,8 @@ A focused red-team security and data-integrity audit was executed across all 8 P
 
 | Test Suite | Command | Result |
 |---|---|---|
-| **Unit & Cloudflare Worker Tests** | `npm run test:unit` | **15/15 files, 79/79 tests PASS** *(includes new adversarial tests in `phase7CandidateWorkflow.test.js`)* |
-| **Firestore Emulator Security Rules** | `firebase emulators:exec --only firestore --project futurezar-b9ba2 "npx vitest run tests/security --no-file-parallelism"` | **11/11 files, 44/44 tests PASS** *(includes new adversarial tests in `videoSubmission.rules.test.js`)* |
+| **Unit & Cloudflare Worker Tests** | `npm run test:unit` | **15/15 files, 81/81 tests PASS** *(includes adversarial Phase 7 + Recording Restriction Policy tests in `phase7CandidateWorkflow.test.js`)* |
+| **Firestore Emulator Security Rules** | `firebase emulators:exec --only firestore --project futurezar-b9ba2 "npx vitest run tests/security --no-file-parallelism"` | **11/11 files, 45/45 tests PASS** *(includes Super Admin-only preset CRUD, Admin-only overrides, candidate/QC-staff denial, and legacy/lock regression tests in `datasetProjects.rules.test.js` & `videoSubmission.rules.test.js`)* |
 | **Production Vite Build** | `npm run build` | **PASS** (`2,526` modules transformed, clean lazy chunks) |
 
 ---
@@ -88,3 +88,38 @@ A focused red-team security and data-integrity audit was executed across all 8 P
    - **Mitigation:** Configure a Backblaze B2 Lifecycle Rule or scheduled Worker audit script to review/clean uncompleted `dataset_upload_sessions` older than 7–30 days if storage hygiene is needed at scale.
 3. **Live Production Deployment Still Pending:**
    - Updated `firestore.rules`, `firestore.indexes.json`, `workers/futurezar-api`, and `dist/` remain local until manually deployed with your approval.
+
+---
+
+## 7. Final Security Verification — Recording Restriction Policies & Per-Candidate Overrides
+
+A targeted security and regression verification was executed against the Ready-to-Use Recording Restriction Policies (`system_config/recording_restriction_presets`), Task-Level `restrictionPolicy`, and Per-Candidate `restrictionOverrides` implementation.
+
+### 7.1 Defects Discovered & Fixed During Verification
+
+| ID | Severity | Finding | Fix Applied |
+|---|---|---|---|
+| **POL-01** | **MEDIUM** | `firestore.rules` allowed `isAdminOrAbove()` (including non-Super-Admin `admin`) to read `system_config/recording_restriction_presets` via the wildcard `system_config/{configId}` rule. | Added explicit `match /system_config/recording_restriction_presets { allow read, create, update, delete: if isSuperAdmin(); }` and excluded `configId != 'recording_restriction_presets'` from the wildcard rule. |
+| **POL-02** | **MEDIUM** | `firestore.rules` grouped `hasStaffPermission('qc.review')` into the same `dataset_task_assignments` `allow update` branch as `isAdminOrAbove()`, allowing non-Admin QC staff to modify `restrictionOverrides` / `restrictionPolicy`; also strict `resource.data.ownershipType` equality could reject updates on legacy assignments missing `ownershipType`. | Split `isAdminOrAbove()` and `hasStaffPermission('qc.review')` into separate `allow update` branches so QC staff can only modify QC/status fields (never `restrictionOverrides` or `restrictionPolicy`), and used `.get('ownershipType', 'CLIENT_PROJECT')` for legacy assignment compatibility. |
+| **POL-03** | **MEDIUM** | `runDeviceCompatibilityCheck()` and `CandidateTaskRecorderPage.jsx` passed raw `recordingRequirements` (instead of effective `audioRequired`) to `buildMediaConstraints()`, causing `getUserMedia` to request a microphone even when Admin bypassed audio (`enforceAudioCheck: false`). | Passed `effectiveRequirements = { ...recordingRequirements, audioRequired }` to `buildMediaConstraints()` in both pre-check and recording studio camera initialization. |
+| **POL-04** | **MEDIUM** | `runDeviceCompatibilityCheck()` ignored `restrictionPolicy.enforceOrientationCheck` (always returning `mandatory: false, passed: true`), and `resolveEffectiveRestrictions()` used `taskPolicy.enforceAudioCheck && defaultAudio` instead of letting `taskPolicy.enforceAudioCheck` operate independently. | Enforced mandatory Portrait/Landscape frame orientation verification when `enforceOrientationCheck === true` (keeping advisory mode when `false`), made `taskPolicy.enforceAudioCheck` independent of `recordingRequirements.audioRequired`, and added the `Enforce Orientation Check` toggle to the Task modal for full parity. |
+
+### 7.2 Requirement-by-Requirement PASS/FAIL Verification Matrix
+
+| # | Verification Requirement | Status | Verification Evidence |
+|---|---|---|---|
+| **1** | Existing `dataset_task_assignments` documents can be updated by Super Admin to save, edit, toggle, and delete `restrictionOverrides`. | **PASS** | Emulator-verified in `tests/security/datasetProjects.rules.test.js` (`updateDoc` saving, editing, toggling `restrictionOverrides.enabled`, setting `null`, and `deleteField()`). |
+| **2** | `system_config/recording_restriction_presets` supports Super Admin-only create, read, update, and delete. | **PASS** | Enforced in `firestore.rules` (`match /system_config/recording_restriction_presets`) and Emulator-verified against `super_admin` (all 4 ops succeed) vs `admin`, `staff` (`qc.review`), `candidate`, Spark no-claim `candidate`, `vendor`, `corporate`, and unauthenticated callers (all 4 ops denied). |
+| **3** | Candidates cannot create, modify, or delete recording policies or restriction overrides, including through direct Firestore API requests. | **PASS** | Emulator-verified in `tests/security/datasetProjects.rules.test.js`: direct `setDoc`/`updateDoc`/`deleteDoc` on `system_config/recording_restriction_presets`, `dataset_tasks.restrictionPolicy`, and `dataset_task_assignments.restrictionOverrides` (even bundled with allowed `status: 'In Progress'`) are strictly denied. |
+| **4** | Task-level restrictions and candidate-level overrides resolve in the correct priority order: `Per-Candidate Override → Task Policy → Strict Default`. | **PASS** | Verified in `src/services/datasetProjectsService.js` (`resolveEffectiveRestrictions`) and unit-tested in `tests/unit/phase7CandidateWorkflow.test.js` in both directions (relaxed override beating strict task policy, strict override beating relaxed task policy, disabled override falling back to task policy, missing fields falling back to strict default). |
+| **5** | A `1280×720` camera passes only when the effective Admin policy bypasses the `1080p` resolution requirement. | **PASS** | Unit-tested in `tests/unit/phase7CandidateWorkflow.test.js` with mocked `1280×720` camera (`V2146 Windows Virtual Camera`): FAILS under strict `1080p Full HD` default/policy (`passed: false`) and PASSES ONLY when effective policy sets `enforceResolutionCheck: false` (`passed: true`, labeled bypassed by Admin policy). |
+| **6** | Audio, orientation, and device-gate restrictions work independently. | **PASS** | Unit-tested in `tests/unit/phase7CandidateWorkflow.test.js`: audio bypass skips microphone in `getUserMedia` while resolution stays enforced; orientation check fails Portrait (`1080×1920`) on a Landscape task only when `enforceOrientationCheck: true`; device-gate bypass operates independently in `CandidateTaskInstructionsPage.jsx`. |
+| **7** | Bypassing device compatibility must never bypass task submission locks, video-duration validation, QC requirements, or upload security. | **PASS** | Verified across all 4 layers: UI (`CandidateTaskInstructionsPage.jsx` still requires `isRecordableStatus && durationMeta.isConfigured && acknowledged`), `validateRecordedVideo()`, Cloudflare Worker (`/api/b2-presign` & `/api/b2-complete` ignore overrides and reject short durations with HTTP 400 `DURATION_TOO_SHORT`), and `firestore.rules` (Emulator-verified short 60s < 300s submission blocked despite `bypassDeviceCompatibilityGate: true`). |
+| **8** | `Submitted`, `Completed`, and `Approved` records remain protected. | **PASS** | Verified in `CandidateTaskInstructionsPage.jsx`, `CandidateTaskRecorderPage.jsx`, `validateRecordedVideo()`, Cloudflare Worker (`HTTP 409 TASK_LOCKED` & `APPROVED_SUBMISSION_IMMUTABLE`), and Firestore Emulator (`Submitted` assignment cannot be reopened by candidate even with `bypassDeviceCompatibilityGate: true`). |
+| **9** | Existing projects, assignments, and legacy tasks continue working when restriction fields are missing. | **PASS** | Verified in `resolveEffectiveRestrictions()` (missing fields resolve to Strict Default), `resolveProjectOwnershipType()` (defaults to `CLIENT_PROJECT`), and Emulator-verified with a legacy `dataset_task_assignments` document missing `restrictionPolicy`, `restrictionOverrides`, and `ownershipType`. |
+| **10** | Regression tests cover both allowed Admin updates and denied candidate updates. | **PASS** | Added comprehensive Firestore Emulator tests in `tests/security/datasetProjects.rules.test.js` (45/45 security tests passing) and unit/Worker tests in `tests/unit/phase7CandidateWorkflow.test.js` (81/81 unit tests passing). |
+
+### 7.3 Remaining Blockers (Manual Approval Required)
+
+- **Live Firestore Rules Not Yet Deployed:** The updated `firestore.rules` (including Super Admin-only `system_config/recording_restriction_presets`, split `qc.review` vs Admin `dataset_task_assignments` update rules, and `restrictionPolicy` / `restrictionOverrides` create allowlists) is verified locally in the Emulator and awaits your manual deployment (`npx firebase-tools deploy --only firestore:rules --project futurezar-b9ba2`).
+- **Live Frontend & Worker Deployment Pending:** The verified `dist/` bundle and `workers/futurezar-api` + Backblaze B2 secrets remain undeployed per your manual deployment workflow. No live Firebase data, DNS records, or Git history were modified.

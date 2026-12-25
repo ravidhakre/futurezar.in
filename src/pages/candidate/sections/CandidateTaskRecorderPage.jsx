@@ -42,6 +42,7 @@ import {
   OWNERSHIP_TYPE_META,
   formatConfiguredDurationLabel,
   markCandidateTaskInProgress,
+  resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
@@ -181,13 +182,17 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const abortControllerRef = useRef(null);
 
   const req = assignment?.recordingRequirements || {};
+  const effectiveRestrictions = useMemo(
+    () => resolveEffectiveRestrictions(assignment || {}),
+    [assignment]
+  );
   const durationMeta = useMemo(() => resolveTaskRequiredDuration(assignment || {}), [assignment]);
   const minDurationSec = durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0;
   const maxDurationSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
       : 0;
-  const audioRequired = req.audioRequired !== false;
+  const audioRequired = effectiveRestrictions.enforceAudioCheck;
   const pauseResumeSupported = capabilities.supportsPauseResume !== false;
 
   // Check B2 storage backend status honestly ONLY once an authorized task assignment is loaded
@@ -363,8 +368,12 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       setMediaError(null);
       releaseCamera();
 
+      const effectiveReq = {
+        ...(assignment?.recordingRequirements || {}),
+        audioRequired,
+      };
       const constraints = buildMediaConstraints({
-        recordingRequirements: assignment?.recordingRequirements || {},
+        recordingRequirements: effectiveReq,
         facingMode: nextFacingMode,
         deviceId,
         fallbackSimple: false,
@@ -380,7 +389,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         ) {
           try {
             const simpleConstraints = buildMediaConstraints({
-              recordingRequirements: assignment?.recordingRequirements || {},
+              recordingRequirements: effectiveReq,
               facingMode: nextFacingMode,
               deviceId: '',
               fallbackSimple: true,
@@ -422,7 +431,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         if (idx >= 0) setActiveDeviceIndex(idx);
       }
     },
-    [assignment?.recordingRequirements, attachStreamToPreview, capabilities, facingMode, releaseCamera]
+    [assignment?.recordingRequirements, attachStreamToPreview, audioRequired, capabilities, facingMode, releaseCamera]
   );
 
   // Switch between front and rear cameras (or cycle video inputs)

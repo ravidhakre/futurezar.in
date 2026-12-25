@@ -4,6 +4,8 @@ import {
   formatConfiguredDurationLabel,
   groupCandidateAssignmentsByProject,
   parseStepByStepInstructions,
+  READY_TO_USE_RESTRICTION_PRESETS,
+  resolveEffectiveRestrictions,
   resolveTaskRequiredDuration,
 } from '../../src/services/datasetProjectsService';
 import {
@@ -744,5 +746,409 @@ describe('FutureZar Phase 7 — Candidate Project/Task Navigation, Configurable 
     expect(staleOverwrite.status).toBe(409);
     expect((await staleOverwrite.json()).status).toBe('APPROVED_SUBMISSION_IMMUTABLE');
     expect((await firestore.getDoc('dataset_video_submissions', 'task-15m_cand-1')).storageObjectKey).toBe(pA.objectKey);
+  });
+
+  it('supports Ready-to-Use restriction presets, per-candidate override precedence, and resolution/audio bypass without weakening task locking', async () => {
+    expect(READY_TO_USE_RESTRICTION_PRESETS.length).toBeGreaterThanOrEqual(5);
+    const bypassPreset = READY_TO_USE_RESTRICTION_PRESETS.find((p) => p.id === 'preset-testing-bypass');
+    expect(bypassPreset).toBeTruthy();
+    expect(bypassPreset.enforceResolutionCheck).toBe(false);
+
+    // Precedence: active per-candidate restrictionOverrides > task restrictionPolicy > defaults
+    const strictTaskPolicy = {
+      presetId: 'preset-strict-1080p',
+      presetName: 'Strict 1080p Production',
+      enforceResolutionCheck: true,
+      enforceAudioCheck: true,
+      enforceOrientationGuidance: true,
+      bypassDeviceCompatibilityGate: false,
+      enabled: true,
+    };
+
+    // Candidate 1 gets per-user bypass; Candidate 2 stays on strict task policy
+    const cand1Effective = resolveEffectiveRestrictions({
+      restrictionPolicy: strictTaskPolicy,
+      restrictionOverrides: {
+        presetId: bypassPreset.id,
+        presetName: bypassPreset.name,
+        enforceResolutionCheck: false,
+        enforceAudioCheck: false,
+        enforceOrientationGuidance: false,
+        bypassDeviceCompatibilityGate: false,
+        enabled: true,
+      },
+    });
+    expect(cand1Effective.source).toBe('candidate_override');
+    expect(cand1Effective.enforceResolutionCheck).toBe(false);
+    expect(cand1Effective.enforceAudioCheck).toBe(false);
+
+    const cand2Effective = resolveEffectiveRestrictions({
+      restrictionPolicy: strictTaskPolicy,
+      restrictionOverrides: null,
+    });
+    expect(cand2Effective.source).toBe('task_policy');
+    expect(cand2Effective.enforceResolutionCheck).toBe(true);
+    expect(cand2Effective.enforceAudioCheck).toBe(true);
+
+    // Disabled per-candidate override falls back to task policy
+    const disabledOverrideEffective = resolveEffectiveRestrictions({
+      restrictionPolicy: strictTaskPolicy,
+      restrictionOverrides: {
+        enforceResolutionCheck: false,
+        enabled: false,
+      },
+    });
+    expect(disabledOverrideEffective.source).toBe('task_policy');
+    expect(disabledOverrideEffective.enforceResolutionCheck).toBe(true);
+
+    // 1280x720 virtual camera on a 1080p Full HD task:
+    // - FAILS under strict defaults
+    // - PASSES when per-candidate override sets enforceResolutionCheck: false
+    class MockMediaRecorder {
+      static isTypeSupported(mime) {
+        return mime.startsWith('video/mp4') || mime.startsWith('video/webm');
+      }
+      pause() {}
+      resume() {}
+    }
+
+    const virtualCam720pEnv = {
+      isSecureContext: true,
+      MediaRecorder: MockMediaRecorder,
+      navigator: {
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0',
+        mediaDevices: {
+          enumerateDevices: async () => [{ kind: 'videoinput', deviceId: 'vcam', label: 'V2146 (Windows Virtual Camera)' }],
+          getUserMedia: async () => ({
+            getVideoTracks: () => [
+              {
+                label: 'V2146 (Windows Virtual Camera)',
+                readyState: 'live',
+                stop: () => {},
+                getSettings: () => ({ width: 1280, height: 720 }),
+                getCapabilities: () => ({ width: { max: 1280 }, height: { max: 720 } }),
+              },
+            ],
+            getAudioTracks: () => [{ readyState: 'live', stop: () => {} }],
+            getTracks: () => [{ stop: () => {} }],
+          }),
+        },
+      },
+    };
+
+    const strictCheck = await runDeviceCompatibilityCheck({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true, orientation: 'Landscape (16:9)' },
+      restrictionPolicy: cand2Effective,
+      env: virtualCam720pEnv,
+    });
+    expect(strictCheck.passed).toBe(false);
+    expect(strictCheck.summary).toContain('1080p Full HD');
+
+    const bypassedCheck = await runDeviceCompatibilityCheck({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true, orientation: 'Landscape (16:9)' },
+      restrictionPolicy: cand1Effective,
+      env: virtualCam720pEnv,
+    });
+    expect(bypassedCheck.passed).toBe(true);
+    const resCheckItem = bypassedCheck.checks.find((c) => c.id === 'resolution');
+    expect(resCheckItem.passed).toBe(true);
+    expect(resCheckItem.detail).toContain('bypassed by Admin');
+
+    // validateRecordedVideo respects enforceAudioCheck: false, while STILL rejecting short videos and locked Submitted tasks
+    const audioBypassOk = validateRecordedVideo({
+      assignment: {
+        id: 'task-5m_ram',
+        candidateUid: 'cand-ram',
+        status: 'In Progress',
+        ownershipType: 'FUTUREZAR_OWNED_DATASET',
+        requiredDurationSeconds: 300,
+        recordingRequirements: { audioRequired: true, maxDurationSec: 0 },
+        restrictionOverrides: {
+          enforceResolutionCheck: false,
+          enforceAudioCheck: false,
+          enabled: true,
+        },
+      },
+      currentUserUid: 'cand-ram',
+      recording: {
+        mimeType: 'video/mp4',
+        sizeBytes: 4_000_000,
+        durationSec: 305,
+        metadataDurationSec: 305,
+        hasAudio: false,
+      },
+    });
+    expect(audioBypassOk.valid).toBe(true);
+
+    const lockedEvenWithBypass = validateRecordedVideo({
+      assignment: {
+        id: 'task-5m_ram',
+        candidateUid: 'cand-ram',
+        status: 'Submitted',
+        ownershipType: 'FUTUREZAR_OWNED_DATASET',
+        requiredDurationSeconds: 300,
+        recordingRequirements: { audioRequired: true, maxDurationSec: 0 },
+        restrictionOverrides: {
+          enforceResolutionCheck: false,
+          enforceAudioCheck: false,
+          bypassDeviceCompatibilityGate: true,
+          enabled: true,
+        },
+      },
+      currentUserUid: 'cand-ram',
+      recording: {
+        mimeType: 'video/mp4',
+        sizeBytes: 4_000_000,
+        durationSec: 305,
+        metadataDurationSec: 305,
+        hasAudio: false,
+      },
+    });
+    expect(lockedEvenWithBypass.valid).toBe(false);
+    expect(lockedEvenWithBypass.errors[0]).toMatch(/already been submitted/i);
+  });
+
+  it('enforces independent audio, orientation, and device-gate controls, strict priority order, legacy fallback, and Worker lock/duration enforcement regardless of overrides', async () => {
+    class MockMediaRecorder {
+      static isTypeSupported(mime) {
+        return mime.startsWith('video/mp4') || mime.startsWith('video/webm');
+      }
+      pause() {}
+      resume() {}
+    }
+
+    // 1. Legacy record without restrictionPolicy or restrictionOverrides falls back safely to Strict Default
+    const legacyDefault = resolveEffectiveRestrictions({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true },
+    });
+    expect(legacyDefault).toMatchObject({
+      source: 'default',
+      hasOverride: false,
+      enforceResolutionCheck: true,
+      enforceAudioCheck: true,
+      enforceOrientationCheck: false,
+      bypassDeviceCompatibilityGate: false,
+    });
+
+    // 2. Priority order: Per-Candidate Override (strict) beats Relaxed Task Policy!
+    const relaxedTaskStrictOverride = resolveEffectiveRestrictions({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: false },
+      restrictionPolicy: {
+        enabled: true,
+        presetName: 'Relaxed Task',
+        enforceResolutionCheck: false,
+        enforceAudioCheck: false,
+        enforceOrientationCheck: false,
+        bypassDeviceCompatibilityGate: true,
+      },
+      restrictionOverrides: {
+        enabled: true,
+        presetName: 'Strict Candidate Override',
+        enforceResolutionCheck: true,
+        enforceAudioCheck: true,
+        enforceOrientationCheck: true,
+        bypassDeviceCompatibilityGate: false,
+      },
+    });
+    expect(relaxedTaskStrictOverride).toMatchObject({
+      source: 'candidate_override',
+      hasOverride: true,
+      enforceResolutionCheck: true,
+      enforceAudioCheck: true,
+      enforceOrientationCheck: true,
+      bypassDeviceCompatibilityGate: false,
+    });
+
+    // 3. Independent Audio bypass: does NOT request microphone in getUserMedia even when task.audioRequired === true,
+    //    while Resolution check remains independently enforced!
+    const requestedAudioFlags = [];
+    const noMic720pEnv = {
+      isSecureContext: true,
+      MediaRecorder: MockMediaRecorder,
+      navigator: {
+        mediaDevices: {
+          enumerateDevices: async () => [{ kind: 'videoinput', deviceId: 'cam', label: 'No-Mic 720p Cam' }],
+          getUserMedia: async (constraints) => {
+            requestedAudioFlags.push(Boolean(constraints.audio));
+            if (constraints.audio) {
+              const err = new Error('No microphone found');
+              err.name = 'NotFoundError';
+              throw err;
+            }
+            return {
+              getVideoTracks: () => [
+                {
+                  label: 'No-Mic 720p Cam',
+                  readyState: 'live',
+                  stop: () => {},
+                  getSettings: () => ({ width: 1280, height: 720 }),
+                  getCapabilities: () => ({ width: { max: 1280 }, height: { max: 720 } }),
+                },
+              ],
+              getAudioTracks: () => [],
+              getTracks: () => [{ stop: () => {} }],
+            };
+          },
+        },
+      },
+    };
+
+    // Audio bypassed + Resolution still enforced -> mic check PASSES (never requested), resolution FAILS (720p < 1080p)
+    const audioOffResOn = await runDeviceCompatibilityCheck({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true, orientation: 'Landscape (16:9)' },
+      restrictionPolicy: {
+        enforceResolutionCheck: true,
+        enforceAudioCheck: false,
+        enforceOrientationCheck: false,
+        bypassDeviceCompatibilityGate: false,
+      },
+      env: noMic720pEnv,
+    });
+    expect(requestedAudioFlags[0]).toBe(false);
+    expect(audioOffResOn.checks.find((c) => c.id === 'microphone').passed).toBe(true);
+    expect(audioOffResOn.checks.find((c) => c.id === 'resolution').passed).toBe(false);
+    expect(audioOffResOn.passed).toBe(false);
+
+    // 4. Independent Orientation enforcement: Portrait stream (720x1280) fails Landscape task ONLY when enforceOrientationCheck === true
+    const portrait1080pEnv = {
+      isSecureContext: true,
+      MediaRecorder: MockMediaRecorder,
+      navigator: {
+        mediaDevices: {
+          enumerateDevices: async () => [{ kind: 'videoinput', deviceId: 'cam', label: 'Phone Portrait Cam' }],
+          getUserMedia: async () => ({
+            getVideoTracks: () => [
+              {
+                label: 'Phone Portrait Cam',
+                readyState: 'live',
+                stop: () => {},
+                getSettings: () => ({ width: 1080, height: 1920 }),
+                getCapabilities: () => ({ width: { max: 1080 }, height: { max: 1920 } }),
+              },
+            ],
+            getAudioTracks: () => [{ readyState: 'live', stop: () => {} }],
+            getTracks: () => [{ stop: () => {} }],
+          }),
+        },
+      },
+    };
+
+    const orientStrictFail = await runDeviceCompatibilityCheck({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true, orientation: 'Landscape (16:9)' },
+      restrictionPolicy: {
+        enforceResolutionCheck: true,
+        enforceAudioCheck: true,
+        enforceOrientationCheck: true,
+        bypassDeviceCompatibilityGate: false,
+      },
+      env: portrait1080pEnv,
+    });
+    expect(orientStrictFail.passed).toBe(false);
+    expect(orientStrictFail.checks.find((c) => c.id === 'orientation')).toMatchObject({
+      mandatory: true,
+      passed: false,
+    });
+
+    const orientAdvisoryPass = await runDeviceCompatibilityCheck({
+      recordingRequirements: { resolution: '1080p Full HD', audioRequired: true, orientation: 'Landscape (16:9)' },
+      restrictionPolicy: {
+        enforceResolutionCheck: true,
+        enforceAudioCheck: true,
+        enforceOrientationCheck: false,
+        bypassDeviceCompatibilityGate: false,
+      },
+      env: portrait1080pEnv,
+    });
+    expect(orientAdvisoryPass.passed).toBe(true);
+    expect(orientAdvisoryPass.checks.find((c) => c.id === 'orientation')).toMatchObject({
+      mandatory: false,
+      passed: true,
+    });
+
+    // 5. Bypassing device compatibility NEVER bypasses Worker duration validation, Submitted lock, or Approved protection
+    const firestore = createMockFirestore({
+      dataset_projects: {
+        'proj-ovr': { name: 'Kitchen', status: 'ACTIVE', ownershipType: 'FUTUREZAR_OWNED_DATASET' },
+      },
+      dataset_tasks: {
+        'task-ovr': {
+          projectId: 'proj-ovr',
+          title: 'Cut Veg',
+          status: 'ACTIVE',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          requiredDurationMinutes: 5,
+          requiredDurationSeconds: 300,
+          restrictionPolicy: { enabled: true, bypassDeviceCompatibilityGate: true, enforceResolutionCheck: false },
+        },
+      },
+      dataset_task_assignments: {
+        'task-ovr_cand-ram': {
+          projectId: 'proj-ovr',
+          projectName: 'Kitchen',
+          taskId: 'task-ovr',
+          taskTitle: 'Cut Veg',
+          candidateUid: 'cand-ram',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          requiredDurationSeconds: 300,
+          status: 'In Progress',
+          restrictionOverrides: {
+            enabled: true,
+            enforceResolutionCheck: false,
+            enforceAudioCheck: false,
+            bypassDeviceCompatibilityGate: true,
+          },
+        },
+      },
+    });
+    const verifyRam = async () => ({ uid: 'cand-ram', email: 'ram@example.in', emailVerified: true, role: 'candidate' });
+    const mockPresign = async ({ objectKey }) => ({
+      url: `https://b2.mock/${objectKey}`,
+      requiredHeaders: { 'Content-Type': 'video/mp4' },
+      expiresInSeconds: 900,
+      expiresAtIso: '2026-12-25T12:00:00.000Z',
+    });
+    const now = new Date('2026-12-25T11:50:00.000Z');
+
+    // Short video STILL rejected by Worker despite full device-gate bypass
+    const shortBlocked = await handleWorkerRequest(
+      new Request('https://api.futurezar.ai/api/b2-presign', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assignmentId: 'task-ovr_cand-ram',
+          projectId: 'proj-ovr',
+          taskId: 'task-ovr',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 4_000_000,
+          durationSec: 45,
+        }),
+      }),
+      TEST_ENV,
+      { verifyToken: verifyRam, firestore, generateB2PresignedUrl: mockPresign, now }
+    );
+    expect(shortBlocked.status).toBe(400);
+    expect((await shortBlocked.json()).status).toBe('DURATION_TOO_SHORT');
+
+    // Completed assignment STILL locked by Worker despite full device-gate bypass
+    await firestore.patchDoc('dataset_task_assignments', 'task-ovr_cand-ram', { status: 'Completed' });
+    const completedBlocked = await handleWorkerRequest(
+      new Request('https://api.futurezar.ai/api/b2-presign', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assignmentId: 'task-ovr_cand-ram',
+          projectId: 'proj-ovr',
+          taskId: 'task-ovr',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 4_000_000,
+          durationSec: 305,
+        }),
+      }),
+      TEST_ENV,
+      { verifyToken: verifyRam, firestore, generateB2PresignedUrl: mockPresign, now }
+    );
+    expect(completedBlocked.status).toBe(409);
   });
 });

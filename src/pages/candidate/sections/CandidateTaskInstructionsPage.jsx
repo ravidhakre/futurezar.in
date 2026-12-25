@@ -34,6 +34,7 @@ import {
   OWNERSHIP_TYPE_META,
   formatConfiguredDurationLabel,
   parseStepByStepInstructions,
+  resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
@@ -134,8 +135,10 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
     if (!assignment) return;
     setCheckingDevice(true);
     try {
+      const effectiveRestrictions = resolveEffectiveRestrictions(assignment);
       const res = await runDeviceCompatibilityCheck({
         recordingRequirements: assignment.recordingRequirements || {},
+        restrictionPolicy: effectiveRestrictions,
         facingMode: 'environment',
       });
       setDeviceResult(res);
@@ -174,6 +177,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
 
   const ow = resolveProjectOwnershipType(assignment);
   const req = assignment.recordingRequirements || {};
+  const effectiveRestrictions = resolveEffectiveRestrictions(assignment);
   const durationMeta = resolveTaskRequiredDuration(assignment);
   const steps = parseStepByStepInstructions(assignment.stepByStepInstructions);
   const checklist =
@@ -194,11 +198,14 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
     !isRejectedLocked &&
     RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status);
 
+  const deviceGateSatisfied =
+    Boolean(effectiveRestrictions.bypassDeviceCompatibilityGate) || Boolean(deviceResult?.passed);
+
   const canEnterStudio =
     isRecordableStatus &&
     durationMeta.isConfigured &&
     acknowledged &&
-    Boolean(deviceResult?.passed);
+    deviceGateSatisfied;
 
   const backToProjectPath = assignment.projectId
     ? `/candidate/tasks/project/${encodeURIComponent(assignment.projectId)}`
@@ -446,7 +453,11 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
               <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
                 <div className="text-[10px] font-semibold text-[#64748B]">Audio</div>
                 <div className="mt-0.5 font-bold text-[#16324F]">
-                  {req.audioRequired === false ? 'Optional' : 'Required (Clear Voice)'}
+                  {!effectiveRestrictions.enforceAudioCheck
+                    ? req.audioRequired === false
+                      ? 'Optional'
+                      : 'Optional (Admin Policy)'
+                    : 'Required (Clear Voice)'}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
@@ -500,6 +511,25 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
             <p className="mt-1 text-[11px] text-[#64748B]">
               Verifies your camera, microphone, browser MediaRecorder codecs, and task resolution directly—no OS version restrictions.
             </p>
+
+            {(effectiveRestrictions.hasOverride ||
+              !effectiveRestrictions.enforceResolutionCheck ||
+              !effectiveRestrictions.enforceAudioCheck ||
+              effectiveRestrictions.enforceOrientationCheck ||
+              effectiveRestrictions.bypassDeviceCompatibilityGate) && (
+              <div className="mt-2.5 rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/75 px-3 py-2 text-[11px] text-[#0E76A8]">
+                <div className="font-bold">
+                  Admin Recording Policy Active
+                  {effectiveRestrictions.presetName ? `: ${effectiveRestrictions.presetName}` : ''}
+                </div>
+                <div className="mt-0.5 text-[10px] text-[#16324F]">
+                  {!effectiveRestrictions.enforceResolutionCheck && '• Resolution check bypassed '}
+                  {!effectiveRestrictions.enforceAudioCheck && '• Audio check optional '}
+                  {effectiveRestrictions.enforceOrientationCheck && '• Orientation strictly enforced '}
+                  {effectiveRestrictions.bypassDeviceCompatibilityGate && '• Pre-check gate bypassed '}
+                </div>
+              </div>
+            )}
 
             <div className="mt-3">
               <Button
@@ -594,7 +624,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                   <p className="mt-2 text-center text-[11px] text-[#64748B]">
                     {!durationMeta.isConfigured
                       ? 'Waiting for Super Admin to configure task recording duration.'
-                      : !deviceResult?.passed
+                      : !deviceGateSatisfied
                         ? 'Run and pass the Device Compatibility Check above to unlock Start Recording.'
                         : 'Tick the instruction acknowledgement checkbox to unlock Start Recording.'}
                   </p>

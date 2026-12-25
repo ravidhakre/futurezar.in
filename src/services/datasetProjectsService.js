@@ -86,6 +86,161 @@ export const DEFAULT_RECORDING_REQUIREMENTS = {
   notes: '',
 };
 
+export const DEFAULT_RESTRICTION_POLICY = {
+  enabled: true,
+  presetId: 'preset-strict-1080p',
+  presetName: 'Strict 1080p Production',
+  enforceResolutionCheck: true,
+  enforceAudioCheck: true,
+  enforceOrientationCheck: false,
+  bypassDeviceCompatibilityGate: false,
+  notes: '',
+};
+
+/**
+ * Ready-to-use selectable Recording Restriction Presets for Super Admin.
+ * Super Admin can view, edit, enable/disable, duplicate, or delete presets and
+ * apply them globally to tasks or individually to specific candidate assignments.
+ */
+export const READY_TO_USE_RESTRICTION_PRESETS = [
+  {
+    id: 'preset-testing-bypass',
+    name: 'Testing / Bypass Resolution (Any Webcam or Phone)',
+    description:
+      'Bypasses strict resolution check so 720p webcams and test devices can record immediately while keeping camera/mic verification active.',
+    enabled: true,
+    resolution: '720p HD',
+    orientation: 'Any',
+    enforceResolutionCheck: false,
+    enforceAudioCheck: false,
+    enforceOrientationCheck: false,
+    bypassDeviceCompatibilityGate: false,
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-full-qa-bypass',
+    name: 'Quick QA Test Mode (Unlock Start Immediately)',
+    description:
+      'Bypasses pre-recording device compatibility gate and resolution/audio checks for internal QA testing on virtual cameras.',
+    enabled: true,
+    resolution: '720p HD',
+    orientation: 'Any',
+    enforceResolutionCheck: false,
+    enforceAudioCheck: false,
+    enforceOrientationCheck: false,
+    bypassDeviceCompatibilityGate: true,
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-standard-720p',
+    name: 'Standard HD (720p+ Required)',
+    description:
+      'Allows most smartphones and laptops with 720p HD or higher cameras while enforcing microphone audio.',
+    enabled: true,
+    resolution: '720p HD',
+    orientation: 'Landscape (16:9)',
+    enforceResolutionCheck: true,
+    enforceAudioCheck: true,
+    enforceOrientationCheck: false,
+    bypassDeviceCompatibilityGate: false,
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-strict-1080p',
+    name: 'Strict 1080p Full HD Production',
+    description:
+      'Production-grade dataset collection requiring 1080p Full HD camera capability and clear microphone audio.',
+    enabled: true,
+    resolution: '1080p Full HD',
+    orientation: 'Landscape (16:9)',
+    enforceResolutionCheck: true,
+    enforceAudioCheck: true,
+    enforceOrientationCheck: false,
+    bypassDeviceCompatibilityGate: false,
+    isBuiltIn: true,
+  },
+  {
+    id: 'preset-strict-4k',
+    name: 'Strict 4K UHD Studio',
+    description:
+      'High-resolution studio capture requiring 4K UHD camera capability, orientation adherence, and audio.',
+    enabled: true,
+    resolution: '4K UHD',
+    orientation: 'Landscape (16:9)',
+    enforceResolutionCheck: true,
+    enforceAudioCheck: true,
+    enforceOrientationCheck: true,
+    bypassDeviceCompatibilityGate: false,
+    isBuiltIn: true,
+  },
+];
+
+export function normalizeRestrictionPolicy(raw = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    enabled: raw.enabled !== false,
+    presetId: String(raw.presetId || '').trim().slice(0, 80),
+    presetName: String(raw.presetName || '').trim().slice(0, 120),
+    enforceResolutionCheck: raw.enforceResolutionCheck !== false,
+    enforceAudioCheck: raw.enforceAudioCheck !== false,
+    enforceOrientationCheck: Boolean(raw.enforceOrientationCheck),
+    bypassDeviceCompatibilityGate: Boolean(raw.bypassDeviceCompatibilityGate),
+    notes: String(raw.notes || '').trim().slice(0, 400),
+  };
+}
+
+/**
+ * Resolves effective recording restrictions for a task or candidate assignment.
+ * Priority: active per-candidate `restrictionOverrides` -> active task `restrictionPolicy` -> defaults.
+ */
+export function resolveEffectiveRestrictions(record = {}) {
+  const req = record?.recordingRequirements || {};
+  const defaultAudio = req.audioRequired !== false;
+  const taskPolicy = normalizeRestrictionPolicy(record?.restrictionPolicy);
+  const override = normalizeRestrictionPolicy(record?.restrictionOverrides);
+
+  const base =
+    taskPolicy && taskPolicy.enabled
+      ? {
+          enforceResolutionCheck: taskPolicy.enforceResolutionCheck,
+          enforceAudioCheck: taskPolicy.enforceAudioCheck,
+          enforceOrientationCheck: taskPolicy.enforceOrientationCheck,
+          bypassDeviceCompatibilityGate: taskPolicy.bypassDeviceCompatibilityGate,
+          source: 'task_policy',
+          presetName: taskPolicy.presetName || '',
+          notes: taskPolicy.notes || '',
+        }
+      : {
+          enforceResolutionCheck: true,
+          enforceAudioCheck: defaultAudio,
+          enforceOrientationCheck: false,
+          bypassDeviceCompatibilityGate: false,
+          source: 'default',
+          presetName: '',
+          notes: '',
+        };
+
+  if (override && override.enabled) {
+    return {
+      enforceResolutionCheck: override.enforceResolutionCheck,
+      enforceAudioCheck: override.enforceAudioCheck,
+      enforceOrientationCheck: override.enforceOrientationCheck,
+      bypassDeviceCompatibilityGate: override.bypassDeviceCompatibilityGate,
+      source: 'candidate_override',
+      hasOverride: true,
+      presetId: override.presetId,
+      presetName: override.presetName || 'Custom Candidate Override',
+      notes: override.notes || '',
+    };
+  }
+
+  return {
+    ...base,
+    hasOverride: false,
+    presetId: taskPolicy?.enabled ? taskPolicy.presetId : '',
+  };
+}
+
 export const DEFAULT_QUALITY_CHECKLIST = [
   'Camera lens is clean and lighting clearly illuminates the workspace.',
   'Camera framing matches the required orientation and keeps key actions centered.',
@@ -391,6 +546,7 @@ export function buildCandidateSafeAssignmentPayload({
     requiredDurationMinutes: durationMeta.isConfigured ? durationMeta.requiredDurationMinutes : 0,
     requiredDurationSeconds: durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0,
     recordingRequirements: normalizedReq,
+    ...(task.restrictionPolicy ? { restrictionPolicy: normalizeRestrictionPolicy(task.restrictionPolicy) } : {}),
     deadline: String(deadline || task.deadline || project.deadline || '').trim(),
     candidateUid: candidate.uid || candidate.id,
     candidateId: candidate.candidateId || `FZ-${String(candidate.uid || candidate.id || '').slice(0, 8).toUpperCase()}`,
@@ -600,6 +756,9 @@ export async function createDatasetTask(project, input) {
     input.recordingRequirements || project.recordingRequirements
   );
   normalizedReq.minDurationSec = requiredDurationSeconds;
+  const restrictionPolicy = input.restrictionPolicy
+    ? normalizeRestrictionPolicy(input.restrictionPolicy)
+    : null;
 
   const payload = {
     projectId: project.id,
@@ -615,6 +774,7 @@ export async function createDatasetTask(project, input) {
     requiredDurationMinutes,
     requiredDurationSeconds,
     recordingRequirements: normalizedReq,
+    ...(restrictionPolicy ? { restrictionPolicy } : {}),
     deadline: String(input.deadline || project.deadline || '').trim(),
     status: input.status || 'ACTIVE',
     createdByUid: actor.uid,
@@ -654,6 +814,8 @@ export async function updateDatasetTask(taskId, input) {
   const requiredDurationSeconds = Math.max(1, Math.round(requiredDurationMinutes * 60));
   const normalizedReq = normalizeRecordingRequirements(input.recordingRequirements);
   normalizedReq.minDurationSec = requiredDurationSeconds;
+  const restrictionPolicy =
+    input.restrictionPolicy !== undefined ? normalizeRestrictionPolicy(input.restrictionPolicy) : undefined;
 
   await updateDoc(doc(db, 'dataset_tasks', taskId), {
     title: String(input.title).trim(),
@@ -665,6 +827,7 @@ export async function updateDatasetTask(taskId, input) {
     requiredDurationMinutes,
     requiredDurationSeconds,
     recordingRequirements: normalizedReq,
+    ...(restrictionPolicy !== undefined ? { restrictionPolicy } : {}),
     deadline: String(input.deadline || '').trim(),
     status: input.status,
     updatedByUid: actor.uid,
@@ -767,6 +930,7 @@ export async function updateDatasetAssignmentStatusByAdmin({
   assignmentId,
   status,
   adminNotes = '',
+  restrictionOverrides = undefined,
 }) {
   if (!db || !assignmentId) throw new Error('Assignment ID is required.');
   const actor = auth?.currentUser;
@@ -775,21 +939,111 @@ export async function updateDatasetAssignmentStatusByAdmin({
     throw new Error(`Invalid assignment status: ${status}`);
   }
 
-  await updateDoc(doc(db, 'dataset_task_assignments', assignmentId), {
+  const updatePayload = {
     status,
     adminNotes: String(adminNotes || '').trim().slice(0, 500),
     updatedByUid: actor.uid,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (restrictionOverrides !== undefined) {
+    updatePayload.restrictionOverrides = restrictionOverrides
+      ? normalizeRestrictionPolicy(restrictionOverrides)
+      : null;
+  }
+
+  await updateDoc(doc(db, 'dataset_task_assignments', assignmentId), updatePayload);
 
   await logPlatformActivity({
     action: 'DATASET_ASSIGNMENT_STATUS_UPDATED',
     targetCollection: 'dataset_task_assignments',
     targetId: assignmentId,
-    summary: `Updated task assignment ${assignmentId} status to ${status}.`,
+    summary: `Updated task assignment ${assignmentId} status to ${status}${
+      restrictionOverrides !== undefined
+        ? restrictionOverrides
+          ? ' (with custom restriction override)'
+          : ' (reset restriction override to task defaults)'
+        : ''
+    }.`,
   });
 
   return { ok: true, status };
+}
+
+/**
+ * Super Admin CRUD for reusable Ready-to-Use Recording Restriction Presets.
+ * Stored in `system_config/recording_restriction_presets` (Super Admin write-only in firestore.rules).
+ */
+export async function saveRecordingRestrictionPresets(presets = []) {
+  if (!db) throw new Error('Cloud Firestore is not initialized.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Super Admin authentication required.');
+
+  const sanitized = (Array.isArray(presets) ? presets : []).map((p, idx) => ({
+    id: String(p.id || `preset-custom-${Date.now()}-${idx}`).trim().slice(0, 80),
+    name: String(p.name || 'Custom Recording Policy').trim().slice(0, 120),
+    description: String(p.description || '').trim().slice(0, 400),
+    enabled: p.enabled !== false,
+    resolution: String(p.resolution || '1080p Full HD').trim(),
+    orientation: String(p.orientation || 'Landscape (16:9)').trim(),
+    enforceResolutionCheck: p.enforceResolutionCheck !== false,
+    enforceAudioCheck: p.enforceAudioCheck !== false,
+    enforceOrientationCheck: Boolean(p.enforceOrientationCheck),
+    bypassDeviceCompatibilityGate: Boolean(p.bypassDeviceCompatibilityGate),
+    isBuiltIn: Boolean(p.isBuiltIn),
+  }));
+
+  await setDoc(
+    doc(db, 'system_config', 'recording_restriction_presets'),
+    {
+      presets: sanitized,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email || '',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  await logPlatformActivity({
+    action: 'DATASET_RESTRICTION_PRESETS_UPDATED',
+    targetCollection: 'system_config',
+    targetId: 'recording_restriction_presets',
+    summary: `Updated recording restriction presets (${sanitized.length} saved).`,
+  });
+
+  return { ok: true, presets: sanitized };
+}
+
+/**
+ * Applies or clears a per-candidate restriction override directly on `dataset_task_assignments/{id}`.
+ * Passing `restrictionOverrides: null` deletes the override so the assignment uses task defaults.
+ */
+export async function updateDatasetAssignmentRestrictions({
+  assignmentId,
+  restrictionOverrides = null,
+}) {
+  if (!db || !assignmentId) throw new Error('Assignment ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  const normalized = restrictionOverrides ? normalizeRestrictionPolicy(restrictionOverrides) : null;
+  await updateDoc(doc(db, 'dataset_task_assignments', assignmentId), {
+    restrictionOverrides: normalized,
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: normalized
+      ? 'DATASET_ASSIGNMENT_RESTRICTIONS_UPDATED'
+      : 'DATASET_ASSIGNMENT_RESTRICTIONS_CLEARED',
+    targetCollection: 'dataset_task_assignments',
+    targetId: assignmentId,
+    summary: normalized
+      ? `Updated recording restrictions for ${assignmentId} (${normalized.presetName || 'Custom Override'}).`
+      : `Removed custom recording restriction override for ${assignmentId}.`,
+  });
+
+  return { ok: true, restrictionOverrides: normalized };
 }
 
 export async function removeDatasetAssignment(assignmentId, summaryLabel = '') {
