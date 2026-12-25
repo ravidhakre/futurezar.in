@@ -136,6 +136,7 @@ export async function resolveUserAuthIdentity(user, forceRefresh = true) {
 
   let staffProfile = null;
   let vendorResolvedRole = null;
+  let corporateResolvedRole = null;
   if (db) {
     try {
       const snap = await getDoc(doc(db, 'staff_profiles', user.uid));
@@ -174,12 +175,39 @@ export async function resolveUserAuthIdentity(user, forceRefresh = true) {
         vendorResolvedRole = null;
       }
     }
+
+    if (!claimRole && !staffProfile && !vendorResolvedRole) {
+      try {
+        const approvedCorpSnap = await getDoc(doc(db, 'approved_corporate_clients', user.uid));
+        if (approvedCorpSnap.exists()) {
+          const ac = approvedCorpSnap.data();
+          if (ac?.status === 'APPROVED' && ac?.accountStatus === 'ACTIVE' && user.emailVerified) {
+            corporateResolvedRole = 'corporate';
+          } else {
+            corporateResolvedRole = 'corporate_applicant';
+          }
+        } else {
+          const corpAppQuery = query(
+            collection(db, 'corporate_applications'),
+            where('applicantUid', '==', user.uid),
+            limit(1)
+          );
+          const corpAppSnap = await getDocs(corpAppQuery);
+          if (!corpAppSnap.empty) {
+            corporateResolvedRole = 'corporate_applicant';
+          }
+        }
+      } catch {
+        corporateResolvedRole = null;
+      }
+    }
   }
 
   const effectiveRole =
     claimRole ||
     (staffProfile ? normalizeRole(staffProfile.staffRole) : null) ||
-    vendorResolvedRole;
+    vendorResolvedRole ||
+    corporateResolvedRole;
 
   return {
     role: effectiveRole,

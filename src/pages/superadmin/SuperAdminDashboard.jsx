@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
 import { collection, doc, limit, query } from 'firebase/firestore';
 import {
   Activity,
@@ -10,13 +10,16 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Database,
   Eye,
   FileBarChart2,
   FileSpreadsheet,
+  FolderArchive,
   HelpCircle,
   History,
   KeyRound,
   LayoutDashboard,
+  Loader2,
   Lock,
   Mail,
   Phone,
@@ -30,6 +33,7 @@ import {
   UserCog,
   Users,
   UsersRound,
+  Video,
 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import { Card, KpiCard } from '../../components/common/Card';
@@ -62,6 +66,12 @@ import {
 } from './RecordingAppAndInstructionsPanel';
 import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
 
+// Lazy-loaded Phase 2, Phase 4 & Phase 5 modules — mount Firestore queries ONLY when active
+const DatasetProjectsTasksPanel = lazy(() => import('./DatasetProjectsTasksPanel'));
+const VideoQcReviewPanel = lazy(() => import('./VideoQcReviewPanel'));
+const DatasetLibraryPanel = lazy(() => import('./DatasetLibraryPanel'));
+const CorporateApplicationReviewPanel = lazy(() => import('./CorporateApplicationReviewPanel'));
+
 const NAV_GROUPS = [
   {
     title: 'COMMAND CENTER',
@@ -69,6 +79,14 @@ const NAV_GROUPS = [
       { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
       { id: 'staff', label: 'Staff Management', icon: Users },
       { id: 'roles', label: 'Role & Permission Management', icon: KeyRound },
+    ],
+  },
+  {
+    title: 'FUTUREZAR DATASETS',
+    items: [
+      { id: 'dataset-projects', label: 'Dataset Projects & Tasks', icon: Database },
+      { id: 'video-qc', label: 'Video QC Review', icon: Video },
+      { id: 'dataset-library', label: 'Dataset Library', icon: FolderArchive },
     ],
   },
   {
@@ -160,7 +178,6 @@ export default function SuperAdminDashboard() {
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
   const [detailHr, setDetailHr] = useState(null);
-  const [detailCorporate, setDetailCorporate] = useState(null);
 
   const notify = useCallback((msg) => {
     setToast(msg);
@@ -421,6 +438,51 @@ export default function SuperAdminDashboard() {
         />
       )}
 
+      {/* 3B. FUTUREZAR DATASETS — LAZY-LOADED PROJECTS & TASKS */}
+      {activeTab === 'dataset-projects' && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Dataset Projects &amp; Tasks...</span>
+            </div>
+          }
+        >
+          <DatasetProjectsTasksPanel candidates={workspace.candidates} onNotify={notify} />
+        </Suspense>
+      )}
+
+      {/* 3C. FUTUREZAR DATASETS — LAZY-LOADED SUPER ADMIN MANUAL VIDEO QC REVIEW */}
+      {activeTab === 'video-qc' && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Video QC Review Queue...</span>
+            </div>
+          }
+        >
+          <VideoQcReviewPanel onNotify={notify} />
+        </Suspense>
+      )}
+
+      {/* 3D. FUTUREZAR DATASETS — LAZY-LOADED DATASET LIBRARY & EXPORT */}
+      {activeTab === 'dataset-library' && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Dataset Library...</span>
+            </div>
+          }
+        >
+          <DatasetLibraryPanel
+            onNotify={notify}
+            onOpenQcPanel={() => setActiveTab('video-qc')}
+          />
+        </Suspense>
+      )}
+
       {/* 4A-4F. WORK REPORTS UPLOAD CENTER, HISTORY, UNMATCHED, OVERVIEW, RECORDING APP & INSTRUCTIONS */}
       {activeTab === 'report-upload' && (
         <WorkReportUploadCenterPanel
@@ -537,41 +599,18 @@ export default function SuperAdminDashboard() {
         <SuperAdminVendorManagementPanel onNotify={notify} />
       )}
 
-      {/* 9. CORPORATE CLIENT MANAGEMENT */}
+      {/* 9. CORPORATE CLIENT MANAGEMENT — LAZY APPLICATION REVIEW & APPROVED CLIENTS */}
       {activeTab === 'corporate' && (
-        <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Corporate Client Management</h1>
-          <DataTable
-            columns={[
-              { key: 'companyName', label: 'Company', render: (r) => <span className="font-bold text-[#16324F]">{r.companyName || r.id}</span> },
-              { key: 'contactPerson', label: 'Contact Person' },
-              {
-                key: 'contact',
-                label: 'Email & Mobile',
-                render: (r) => (
-                  <div className="text-xs">
-                    <div className="flex items-center gap-1.5 font-medium text-[#16324F]"><Mail className="h-3.5 w-3.5 text-[#159BD7]" /> {r.businessEmail || r.email || '—'}</div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]"><Phone className="h-3.5 w-3.5" /> {r.mobile || '—'}</div>
-                  </div>
-                ),
-              },
-              { key: 'industry', label: 'Industry', render: (r) => <Badge variant="sky">{r.industry || '—'}</Badge> },
-              { key: 'location', label: 'Location' },
-              {
-                key: 'actions',
-                label: 'Details',
-                align: 'right',
-                render: (r) => (
-                  <Button size="sm" variant="outline" onClick={() => setDetailCorporate(r)}>
-                    <Eye className="h-3.5 w-3.5 text-[#159BD7]" /> Details
-                  </Button>
-                ),
-              },
-            ]}
-            data={workspace.corporateClients}
-            searchableKeys={['companyName', 'contactPerson', 'businessEmail', 'mobile', 'industry']}
-          />
-        </div>
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Corporate Client Management...</span>
+            </div>
+          }
+        >
+          <CorporateApplicationReviewPanel onNotify={notify} />
+        </Suspense>
       )}
 
       {/* 10. KYC MANAGEMENT */}
@@ -713,31 +752,6 @@ export default function SuperAdminDashboard() {
             </div>
             <div className="flex justify-end">
               <Button size="sm" variant="primary" onClick={() => setDetailHr(null)}>Close</Button>
-            </div>
-          </div>
-        )}
-      </Modal>
-
-      {/* FULL CORPORATE CLIENT DETAILS MODAL */}
-      <Modal
-        isOpen={Boolean(detailCorporate)}
-        onClose={() => setDetailCorporate(null)}
-        title={detailCorporate ? `Corporate Client Details — ${detailCorporate.companyName || detailCorporate.id}` : ''}
-      >
-        {detailCorporate && (
-          <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 sm:grid-cols-2">
-              <div><span className="text-[#64748B]">Company Name</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.companyName || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Contact Person</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.contactPerson || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Business Email</span><strong className="mt-0.5 block text-[#16324F] break-all">{detailCorporate.businessEmail || detailCorporate.email || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Mobile Number</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.mobile || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Industry</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.industry || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Company Size</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.companySize || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Location</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.location || '—'}</strong></div>
-              <div><span className="text-[#64748B]">Account Manager</span><strong className="mt-0.5 block text-[#16324F]">{detailCorporate.accountManager || '—'}</strong></div>
-            </div>
-            <div className="flex justify-end">
-              <Button size="sm" variant="primary" onClick={() => setDetailCorporate(null)}>Close</Button>
             </div>
           </div>
         )}

@@ -1,0 +1,12 @@
+{
+  "name": "futurezar-api-worker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "FutureZar Phase 4 Cloudflare Worker API — Firebase Auth verification, Firestore REST access, Backblaze B2 S3 SigV4 presigning, completion verification, playback auth, and Super Admin Manual QC.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run ../../tests/unit/phase4WorkerApi.test.js"
+  }
+}

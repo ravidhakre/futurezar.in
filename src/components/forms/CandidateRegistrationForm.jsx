@@ -4,19 +4,20 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Briefcase,
   Check,
-  CheckCircle2,
-  Eye,
-  EyeOff,
+  Loader2,
   MailCheck,
   ShieldCheck,
   Smartphone,
-  UserCheck,
 } from 'lucide-react';
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
 import SearchableSelect from '../common/SearchableSelect';
+import {
+  GuidedStepHeader,
+  PasswordField,
+  ReviewSectionCard,
+} from '../auth/GuidedStepHeader';
 import { useAuth } from '../../context/AuthContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
@@ -29,6 +30,7 @@ import {
 } from '../../data/deviceModels';
 import {
   runValidators,
+  validateConfirmPassword,
   validateEmail,
   validateMobile,
   validatePassword,
@@ -49,7 +51,14 @@ const WORK_PREFERENCE_OPTIONS = [
   'Hybrid (Both Home & Field)',
 ];
 
-function AndroidMark({ className = 'h-6 w-6' }) {
+const WIZARD_STEPS = [
+  { id: 'basic', title: 'Basic Info', shortTitle: 'Basic Info' },
+  { id: 'location', title: 'Location', shortTitle: 'Location' },
+  { id: 'profile', title: 'Device & Work', shortTitle: 'Device & Work' },
+  { id: 'review', title: 'Review', shortTitle: 'Review' },
+];
+
+function AndroidMark({ className = 'h-5 w-5' }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
       <path d="M17.523 15.341a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm-11.046 0a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM17.916 10.67l1.644-2.848a.45.45 0 1 0-.78-.45l-1.669 2.89A10.17 10.17 0 0 0 12 9.25c-1.88 0-3.63.483-5.111 1.012L5.22 7.372a.45.45 0 1 0-.78.45l1.644 2.848C3.52 12.064 1.8 14.66 1.5 17.75h21c-.3-3.09-2.02-5.686-4.584-7.08Z" />
@@ -57,7 +66,7 @@ function AndroidMark({ className = 'h-6 w-6' }) {
   );
 }
 
-function AppleMark({ className = 'h-6 w-6' }) {
+function AppleMark({ className = 'h-5 w-5' }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
       <path d="M16.365 1.43c0 1.14-.465 2.21-1.225 3.01-.815.86-2.02 1.52-3.175 1.43-.14-1.1.415-2.26 1.19-3.06.8-.85 2.13-1.48 3.21-1.38Zm3.925 14.37c-.35.81-.765 1.55-1.245 2.23-.65.92-1.185 1.56-1.595 1.91-.635.58-1.315.88-2.045.9-.525 0-1.16-.15-1.9-.46-.74-.3-1.42-.45-2.04-.45-.65 0-1.35.15-2.1.45-.75.31-1.355.47-1.82.48-.705.03-1.405-.28-2.105-.93-.45-.39-1.01-1.06-1.675-2.01-.715-1.01-1.305-2.18-1.765-3.51-.495-1.43-.745-2.82-.745-4.16 0-1.54.385-2.87 1.155-3.99.605-.89 1.41-1.59 2.415-2.1.995-.51 2.07-.77 3.225-.79.635 0 1.465.2 2.495.59 1.025.39 1.685.59 1.98.59.22 0 .955-.23 2.205-.69 1.18-.43 2.175-.61 2.985-.54 2.205.18 3.86 1.05 4.965 2.61-1.97 1.19-2.945 2.86-2.925 5.01.02 1.67.625 3.06 1.815 4.16.54.51 1.17.9 1.89 1.18-.15.45-.315.88-.495 1.3Z" />
@@ -70,6 +79,7 @@ const INITIAL_CANDIDATE = {
   email: '',
   mobile: '',
   password: '',
+  confirmPassword: '',
   state: '',
   city: '',
   pinCode: '',
@@ -86,14 +96,14 @@ const INITIAL_CANDIDATE = {
 };
 
 export default function CandidateRegistrationForm() {
-  const { isFirebaseConfigured, isUsingEmulators, registerCandidate, resendVerification } = useAuth();
+  const { isFirebaseConfigured, registerCandidate, resendVerification } = useAuth();
+  const [step, setStep] = useState(1);
   const [form, setForm] = useState(INITIAL_CANDIDATE);
   const [errors, setErrors] = useState({});
   const [authError, setAuthError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resendingEmail, setResendingEmail] = useState(false);
   const [resendFeedback, setResendFeedback] = useState(null);
-  const [showPassword, setShowPassword] = useState(false);
   const [submittedPayload, setSubmittedPayload] = useState(null);
   const [authOutcome, setAuthOutcome] = useState(null);
 
@@ -112,30 +122,18 @@ export default function CandidateRegistrationForm() {
     return [];
   }, [isAndroid, isIphone, isOtherAndroidBrand, recordingDevice.brand]);
 
-  // Live section completion calculation for the 3-step progress indicator
-  const step1Complete = Boolean(
-    form.fullName.trim() &&
-      form.email.trim() &&
-      form.mobile.trim() &&
-      form.password.length >= 8 &&
-      form.state &&
-      form.city.trim() &&
-      /^\d{6}$/.test(form.pinCode.trim())
-  );
-
-  const step2Complete = Boolean(
-    recordingDevice.deviceType &&
-      recordingDevice.brand &&
-      (needsCustomModel
-        ? recordingDevice.customModel.trim()
-        : recordingDevice.model)
-  );
-
-  const step3Complete = Boolean(
-    form.education && form.workPreference && form.preferredIndustry && form.terms
-  );
-
-  const activeStep = !step1Complete ? 1 : !step2Complete ? 2 : 3;
+  const selectedDeviceSummary = useMemo(() => {
+    if (!recordingDevice.deviceType) return '';
+    if (needsCustomModel && recordingDevice.customModel.trim()) {
+      return `${recordingDevice.brand} — ${recordingDevice.customModel.trim()}`;
+    }
+    if (recordingDevice.model && !isOtherModel && !isOtherAndroidBrand) {
+      return isIphone
+        ? `Apple — ${recordingDevice.model}`
+        : `${recordingDevice.brand} — ${recordingDevice.model}`;
+    }
+    return '';
+  }, [recordingDevice, needsCustomModel, isOtherModel, isOtherAndroidBrand, isIphone]);
 
   const clearError = (key) => {
     if (errors[key]) {
@@ -152,7 +150,6 @@ export default function CandidateRegistrationForm() {
     clearError(field);
   };
 
-  // Dependent Dropdown Reset Logic — Device Type Change
   const handleDeviceTypeSelect = (deviceType) => {
     setForm((prev) => ({
       ...prev,
@@ -173,7 +170,6 @@ export default function CandidateRegistrationForm() {
     });
   };
 
-  // Dependent Dropdown Reset Logic — Brand Change
   const handleBrandChange = (brand) => {
     const isOtherBrand = brand === OTHER_ANDROID_BRAND;
     setForm((prev) => ({
@@ -218,44 +214,95 @@ export default function CandidateRegistrationForm() {
     clearError('customModel');
   };
 
+  const validateStep = (targetStep) => {
+    if (targetStep === 1) {
+      return runValidators({
+        fullName: validateRequired(form.fullName, 'Full Name'),
+        mobile: validateMobile(form.mobile),
+        email: validateEmail(form.email),
+        password: validatePassword(form.password),
+        confirmPassword: validateConfirmPassword(form.password, form.confirmPassword),
+      });
+    }
+    if (targetStep === 2) {
+      return runValidators({
+        state: validateRequired(form.state, 'State'),
+        city: validateRequired(form.city, 'City'),
+        pinCode: validatePin(form.pinCode),
+      });
+    }
+    if (targetStep === 3) {
+      return runValidators({
+        deviceType: validateRequired(recordingDevice.deviceType, 'Recording Device Type'),
+        brand: isAndroid ? validateRequired(recordingDevice.brand, 'Android Brand') : '',
+        model:
+          recordingDevice.deviceType && !isOtherAndroidBrand
+            ? validateRequired(recordingDevice.model, isIphone ? 'iPhone Model' : 'Device Model')
+            : '',
+        customModel: needsCustomModel
+          ? validateRequired(recordingDevice.customModel, 'Your Device Model')
+          : '',
+        education: validateRequired(form.education, 'Education'),
+        workPreference: validateRequired(form.workPreference, 'Work Preference'),
+        preferredIndustry: validateRequired(form.preferredIndustry, 'Preferred Industry'),
+      });
+    }
+    return runValidators({
+      terms: form.terms ? '' : 'Please accept the Terms & Conditions and Privacy Policy to continue.',
+    });
+  };
+
+  const handleNext = (e) => {
+    e?.preventDefault();
+    setAuthError('');
+    const stepErrs = validateStep(step);
+    setErrors(stepErrs);
+    if (Object.keys(stepErrs).length > 0) return;
+    setStep((prev) => Math.min(4, prev + 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBack = () => {
+    setAuthError('');
+    setErrors({});
+    setStep((prev) => Math.max(1, prev - 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const jumpToStep = (target) => {
+    setAuthError('');
+    setErrors({});
+    setStep(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
 
-    const validationRules = {
-      fullName: validateRequired(form.fullName, 'Full Name'),
-      email: validateEmail(form.email),
-      mobile: validateMobile(form.mobile),
-      password: validatePassword(form.password),
-      state: validateRequired(form.state, 'State'),
-      city: validateRequired(form.city, 'City'),
-      pinCode: validatePin(form.pinCode),
-      deviceType: validateRequired(recordingDevice.deviceType, 'Recording Device Type'),
-      brand: isAndroid ? validateRequired(recordingDevice.brand, 'Android Brand') : '',
-      model:
-        recordingDevice.deviceType && !isOtherAndroidBrand
-          ? validateRequired(recordingDevice.model, isIphone ? 'iPhone Model' : 'Device Model')
-          : '',
-      customModel: needsCustomModel
-        ? validateRequired(recordingDevice.customModel, 'Your Device Model')
-        : '',
-      education: validateRequired(form.education, 'Education'),
-      workPreference: validateRequired(form.workPreference, 'Work Preference'),
-      preferredIndustry: validateRequired(form.preferredIndustry, 'Preferred Industry'),
-      terms: form.terms ? '' : 'Please accept the Terms & Conditions and Privacy Policy to continue.',
+    const allErrors = {
+      ...validateStep(1),
+      ...validateStep(2),
+      ...validateStep(3),
+      ...validateStep(4),
     };
-
-    const errs = runValidators(validationRules);
-    setErrors(errs);
-
-    if (Object.keys(errs).length > 0) {
-      const firstKey = Object.keys(errs)[0];
-      const targetSection = ['deviceType', 'brand', 'model', 'customModel'].includes(firstKey)
-        ? 'candidate-section-device'
-        : ['education', 'workPreference', 'preferredIndustry', 'terms'].includes(firstKey)
-          ? 'candidate-section-work'
-          : 'candidate-section-personal';
-      document.getElementById(targetSection)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setErrors(allErrors);
+    if (Object.keys(allErrors).length > 0) {
+      if (allErrors.fullName || allErrors.mobile || allErrors.email || allErrors.password || allErrors.confirmPassword) {
+        setStep(1);
+      } else if (allErrors.state || allErrors.city || allErrors.pinCode) {
+        setStep(2);
+      } else if (
+        allErrors.deviceType ||
+        allErrors.brand ||
+        allErrors.model ||
+        allErrors.customModel ||
+        allErrors.education ||
+        allErrors.workPreference ||
+        allErrors.preferredIndustry
+      ) {
+        setStep(3);
+      }
       return;
     }
 
@@ -280,7 +327,6 @@ export default function CandidateRegistrationForm() {
 
     if (!isFirebaseConfigured) {
       setAuthError('Account registration is temporarily unavailable. Please try again shortly.');
-      document.getElementById('candidate-section-personal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
 
@@ -300,30 +346,14 @@ export default function CandidateRegistrationForm() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setAuthError(mapAuthError(err));
-      document.getElementById('candidate-section-personal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const scrollToSection = (sectionId) => {
-    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const selectedDeviceSummary = useMemo(() => {
-    if (!recordingDevice.deviceType) return '';
-    if (needsCustomModel && recordingDevice.customModel.trim()) {
-      return `${recordingDevice.brand} — ${recordingDevice.customModel.trim()}`;
-    }
-    if (recordingDevice.model && !isOtherModel && !isOtherAndroidBrand) {
-      return isIphone ? `Apple — ${recordingDevice.model}` : `${recordingDevice.brand} — ${recordingDevice.model}`;
-    }
-    return '';
-  }, [recordingDevice, needsCustomModel, isOtherModel, isOtherAndroidBrand, isIphone]);
-
   if (submittedPayload && authOutcome?.authCreated) {
     return (
-      <div className="mx-auto max-w-2xl rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-10">
+      <div className="mx-auto max-w-xl rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-10">
         <div className="text-center">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7] ring-8 ring-[#EAF7FF]/60">
             <MailCheck className="h-8 w-8" />
@@ -341,7 +371,7 @@ export default function CandidateRegistrationForm() {
             Your FutureZar account has been created successfully. We&apos;ve sent a verification link to your registered email address. Please verify your email to activate your account and continue.
           </p>
 
-          <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] px-5 py-4 text-xs leading-relaxed text-[#64748B]">
+          <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] px-5 py-4 text-xs leading-relaxed text-[#64748B]">
             Please check your inbox and spam folder. Once you verify your email address, you can sign in to your FutureZar account.
           </div>
 
@@ -393,7 +423,13 @@ export default function CandidateRegistrationForm() {
               {resendingEmail ? 'Sending Verification Email...' : 'Resend Verification Email'}
             </Button>
 
-            <Button to="/" variant="outline" size="lg" className="w-full sm:w-auto">
+            <Button to="/login" variant="primary" size="lg" className="w-full sm:w-auto">
+              Go to Sign In <ArrowRight className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="mt-4">
+            <Button to="/" variant="ghost" size="sm">
               <ArrowLeft className="h-4 w-4" /> Back to Website
             </Button>
           </div>
@@ -402,484 +438,433 @@ export default function CandidateRegistrationForm() {
     );
   }
 
-  const steps = [
-    { num: 1, title: 'Personal Information', done: step1Complete, sectionId: 'candidate-section-personal' },
-    { num: 2, title: 'Device Details', done: step2Complete, sectionId: 'candidate-section-device' },
-    { num: 3, title: 'Work Preferences', done: step3Complete, sectionId: 'candidate-section-work' },
-  ];
-
   return (
-    <div className="mx-auto w-full max-w-[1100px] overflow-hidden rounded-2xl border border-[#E5EAF0] bg-white shadow-card sm:rounded-3xl">
-      {/* Premium Corporate SaaS Header */}
-      <div className="border-b border-[#E5EAF0] bg-gradient-to-br from-[#EAF7FF]/80 via-white to-[#F5F8FA] px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-white px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#159BD7] shadow-xs">
-              <UserCheck className="h-3.5 w-3.5" /> Candidate Onboarding
-            </span>
-            <h2 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-[#16324F] sm:text-3xl">
-              Create Your Candidate Profile
-            </h2>
-            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#64748B]">
-              Complete your profile to discover flexible AI training opportunities with FutureZar.
-            </p>
+    <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-[#E5EAF0] bg-white shadow-card">
+      <GuidedStepHeader
+        badge="Contributor Onboarding"
+        title="Create Your Contributor Account"
+        subtitle="Complete four quick steps to join FutureZar AI training opportunities."
+        steps={WIZARD_STEPS}
+        currentStep={step}
+        onStepClick={jumpToStep}
+      />
+
+      <form onSubmit={handleSubmit} noValidate className="p-5 sm:p-8">
+        {authError && (
+          <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{authError}</span>
           </div>
+        )}
 
-          <div className="inline-flex items-center gap-2 self-start rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2 text-xs font-medium text-[#64748B] lg:self-auto">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#159BD7]" />
-            <span>Project-based participation • No registration fee</span>
-          </div>
-        </div>
-
-        {/* Live 3-Step Visual Progress Indicator */}
-        <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3" role="navigation" aria-label="Form sections progress">
-          {steps.map((step) => {
-            const isCurrent = activeStep === step.num && !step.done;
-            return (
-              <button
-                key={step.num}
-                type="button"
-                onClick={() => scrollToSection(step.sectionId)}
-                className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all ${
-                  step.done
-                    ? 'border-emerald-200 bg-emerald-50/70'
-                    : isCurrent
-                      ? 'border-[#159BD7] bg-[#EAF7FF]/80 shadow-xs'
-                      : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/40'
-                }`}
-              >
-                <span
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-extrabold transition-colors ${
-                    step.done
-                      ? 'bg-emerald-600 text-white'
-                      : isCurrent
-                        ? 'bg-[#159BD7] text-white'
-                        : 'bg-[#F5F8FA] text-[#64748B] border border-[#E5EAF0]'
-                  }`}
-                >
-                  {step.done ? <Check className="h-4 w-4" /> : step.num}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-                    Step 0{step.num} {step.done ? '• Complete' : isCurrent ? '• Current' : ''}
-                  </div>
-                  <div className="truncate font-display text-xs font-bold text-[#16324F] sm:text-sm">
-                    {step.title}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Form Body */}
-      <form onSubmit={handleSubmit} noValidate className="divide-y divide-[#E5EAF0]">
-        {/* SECTION 01 – PERSONAL INFORMATION */}
-        <section id="candidate-section-personal" className="scroll-mt-24 px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
-          <div className="flex items-start gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] font-display text-xs font-extrabold text-[#159BD7]">
-              01
-            </span>
+        {/* STEP 1: BASIC INFORMATION */}
+        {step === 1 && (
+          <div className="space-y-5">
             <div>
-              <h3 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Personal Information</h3>
-              <p className="mt-0.5 text-xs text-[#64748B] sm:text-sm">
-                Basic identity and city details used to match you with local and remote projects.
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Basic Information</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Enter your contact details and set a strong password for your FutureZar account.
               </p>
             </div>
-          </div>
 
-          {authError && (
-            <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
-            <FormInput
-              id="cand-fullName"
-              label="Full Name"
-              required
-              autoComplete="name"
-              value={form.fullName}
-              onChange={(e) => handleFieldChange('fullName', e.target.value)}
-              error={errors.fullName}
-              placeholder="e.g., Aarav Kulkarni"
-            />
-
-            <FormInput
-              id="cand-email"
-              label="Email Address"
-              type="email"
-              required
-              autoComplete="email"
-              value={form.email}
-              onChange={(e) => handleFieldChange('email', e.target.value)}
-              error={errors.email}
-              placeholder="aarav@example.in"
-            />
-
-            <FormInput
-              id="cand-mobile"
-              label="Mobile Number"
-              type="tel"
-              inputMode="numeric"
-              required
-              autoComplete="tel"
-              value={form.mobile}
-              onChange={(e) => handleFieldChange('mobile', e.target.value)}
-              error={errors.mobile}
-              placeholder="10-digit mobile number"
-            />
-
-            {/* Password with visibility toggle */}
-            <div>
-              <label htmlFor="cand-password" className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                Password <span className="text-[#FF8A35]">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="cand-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={form.password}
-                  onChange={(e) => handleFieldChange('password', e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  className={`w-full rounded-xl border bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] placeholder-[#64748B]/70 transition-colors focus:outline-none focus:ring-2 ${
-                    errors.password
-                      ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
-                      : 'border-[#E5EAF0] focus:border-[#159BD7] focus:ring-[#159BD7]/20'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#64748B] transition-colors hover:bg-[#F5F8FA] hover:text-[#16324F]"
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-              {errors.password && <p className="mt-1 text-xs font-medium text-rose-600">{errors.password}</p>}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormInput
+                id="cand-fullName"
+                label="Full Name"
+                required
+                autoComplete="name"
+                value={form.fullName}
+                onChange={(e) => handleFieldChange('fullName', e.target.value)}
+                error={errors.fullName}
+                placeholder="e.g., Aarav Kulkarni"
+              />
+              <FormInput
+                id="cand-mobile"
+                label="Mobile Number"
+                type="tel"
+                inputMode="numeric"
+                required
+                autoComplete="tel"
+                value={form.mobile}
+                onChange={(e) => handleFieldChange('mobile', e.target.value)}
+                error={errors.mobile}
+                placeholder="10-digit Indian mobile"
+              />
+              <FormInput
+                id="cand-email"
+                label="Email Address"
+                type="email"
+                required
+                autoComplete="email"
+                className="sm:col-span-2"
+                value={form.email}
+                onChange={(e) => handleFieldChange('email', e.target.value)}
+                error={errors.email}
+                placeholder="name@example.in"
+              />
+              <PasswordField
+                id="cand-password"
+                label="Password"
+                value={form.password}
+                onChange={(e) => handleFieldChange('password', e.target.value)}
+                error={errors.password}
+                showStrength
+              />
+              <PasswordField
+                id="cand-confirm-password"
+                label="Confirm Password"
+                value={form.confirmPassword}
+                onChange={(e) => handleFieldChange('confirmPassword', e.target.value)}
+                error={errors.confirmPassword}
+                placeholder="Re-enter password"
+              />
             </div>
           </div>
+        )}
 
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 md:gap-5">
-            <FormSelect
-              id="cand-state"
-              label="State"
-              required
-              placeholder="Select state"
-              options={INDIAN_STATES}
-              value={form.state}
-              onChange={(e) => handleFieldChange('state', e.target.value)}
-              error={errors.state}
-            />
-
-            <FormInput
-              id="cand-city"
-              label="City"
-              required
-              autoComplete="address-level2"
-              value={form.city}
-              onChange={(e) => handleFieldChange('city', e.target.value)}
-              error={errors.city}
-              placeholder="e.g., Pune"
-            />
-
-            <FormInput
-              id="cand-pin"
-              label="PIN Code"
-              inputMode="numeric"
-              required
-              maxLength={6}
-              autoComplete="postal-code"
-              className="md:col-span-2 lg:col-span-1"
-              value={form.pinCode}
-              onChange={(e) => handleFieldChange('pinCode', e.target.value.replace(/\D/g, '').slice(0, 6))}
-              error={errors.pinCode}
-              placeholder="6-digit PIN"
-            />
-          </div>
-        </section>
-
-        {/* SECTION 02 – RECORDING DEVICE */}
-        <section id="candidate-section-device" className="scroll-mt-24 bg-[#F5F8FA]/55 px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
-          <div className="flex items-start gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] font-display text-xs font-extrabold text-[#159BD7]">
-              02
-            </span>
+        {/* STEP 2: LOCATION */}
+        {step === 2 && (
+          <div className="space-y-5">
             <div>
-              <h3 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Your Recording Device</h3>
-              <p className="mt-0.5 text-xs text-[#64748B] sm:text-sm">
-                Select the smartphone you will use for project recording activities.
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Your Location</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Used to match you with regional, remote, and field AI training programs.
               </p>
             </div>
-          </div>
 
-          {/* Step 1: Visual Android / iPhone Cards */}
-          <div className="mt-5">
-            <p className="mb-2.5 text-sm font-semibold text-[#16324F]">
-              Smartphone Platform <span className="text-[#FF8A35]">*</span>
-            </p>
-            <div className="grid grid-cols-2 gap-3 sm:gap-4 max-w-2xl">
-              {[
-                {
-                  id: 'Android',
-                  title: 'Android',
-                  subtitle: 'Samsung, Pixel, OnePlus, Redmi & more',
-                  Icon: AndroidMark,
-                },
-                {
-                  id: 'iPhone',
-                  title: 'iPhone',
-                  subtitle: 'Apple iPhone 6 through latest models',
-                  Icon: AppleMark,
-                },
-              ].map((opt) => {
-                const selected = recordingDevice.deviceType === opt.id;
-                const IconComp = opt.Icon;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => handleDeviceTypeSelect(opt.id)}
-                    className={`group relative flex flex-col items-start rounded-2xl border-2 p-3.5 text-left transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#159BD7] sm:flex-row sm:items-center sm:gap-4 sm:p-5 ${
-                      selected
-                        ? 'border-[#159BD7] bg-[#EAF7FF] shadow-soft'
-                        : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/50 hover:bg-[#EAF7FF]/25'
-                    }`}
-                  >
-                    <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors sm:h-12 sm:w-12 ${
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormSelect
+                id="cand-state"
+                label="State"
+                required
+                placeholder="Select state"
+                options={INDIAN_STATES}
+                value={form.state}
+                onChange={(e) => handleFieldChange('state', e.target.value)}
+                error={errors.state}
+              />
+              <FormInput
+                id="cand-city"
+                label="City"
+                required
+                autoComplete="address-level2"
+                value={form.city}
+                onChange={(e) => handleFieldChange('city', e.target.value)}
+                error={errors.city}
+                placeholder="e.g., Pune"
+              />
+              <FormInput
+                id="cand-pin"
+                label="PIN Code"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                autoComplete="postal-code"
+                className="sm:col-span-2 sm:max-w-xs"
+                value={form.pinCode}
+                onChange={(e) =>
+                  handleFieldChange('pinCode', e.target.value.replace(/\D/g, '').slice(0, 6))
+                }
+                error={errors.pinCode}
+                placeholder="6-digit PIN code"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3: RECORDING DEVICE & WORK PREFERENCES */}
+        {step === 3 && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">
+                Device &amp; Work Preferences
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Select the smartphone you will use for recordings and tell us your work preferences.
+              </p>
+            </div>
+
+            {/* Recording Device Selector */}
+            <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 sm:p-5">
+              <p className="mb-2.5 text-sm font-semibold text-[#16324F]">
+                Recording Smartphone <span className="text-[#FF8A35]">*</span>
+              </p>
+              <div className="grid grid-cols-1 gap-3 xs:grid-cols-2 sm:grid-cols-2">
+                {[
+                  {
+                    id: 'Android',
+                    title: 'Android',
+                    subtitle: 'Samsung, Pixel, OnePlus, Redmi & more',
+                    Icon: AndroidMark,
+                  },
+                  {
+                    id: 'iPhone',
+                    title: 'iPhone',
+                    subtitle: 'Apple iPhone models',
+                    Icon: AppleMark,
+                  },
+                ].map((opt) => {
+                  const selected = recordingDevice.deviceType === opt.id;
+                  const IconComp = opt.Icon;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleDeviceTypeSelect(opt.id)}
+                      className={`relative flex items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
                         selected
-                          ? 'bg-[#159BD7] text-white shadow-sm'
-                          : 'bg-[#F5F8FA] text-[#16324F] group-hover:bg-[#EAF7FF] group-hover:text-[#159BD7]'
+                          ? 'border-[#159BD7] bg-[#EAF7FF]'
+                          : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/50'
                       }`}
                     >
-                      <IconComp className="h-6 w-6" />
-                    </div>
-                    <div className="mt-2.5 min-w-0 sm:mt-0">
-                      <div className="font-display text-sm font-extrabold text-[#16324F] sm:text-base">
-                        {opt.title}
-                      </div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-[#64748B] sm:text-xs">
-                        {opt.subtitle}
-                      </div>
-                    </div>
-
-                    {selected && (
-                      <span
-                        className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#159BD7] text-white sm:right-3.5 sm:top-3.5"
-                        aria-hidden="true"
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                          selected
+                            ? 'bg-[#159BD7] text-white'
+                            : 'bg-[#F5F8FA] text-[#16324F]'
+                        }`}
                       >
-                        <Check className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-            {errors.deviceType && <p className="mt-1.5 text-xs font-medium text-rose-600">{errors.deviceType}</p>}
-          </div>
-
-          {/* Dependent Dropdown Area */}
-          {recordingDevice.deviceType && (
-            <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-white p-4 sm:p-6">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
-                {/* Android Brand Dropdown */}
-                {isAndroid && (
-                  <SearchableSelect
-                    id="cand-android-brand"
-                    label="Android Brand"
-                    required
-                    options={ANDROID_BRANDS}
-                    value={recordingDevice.brand}
-                    onChange={handleBrandChange}
-                    placeholder="Select your smartphone brand"
-                    searchPlaceholder="Search brand (e.g., Samsung, OnePlus, Redmi)..."
-                    error={errors.brand}
-                    emptyHint="No matching brand. Select 'Other Android Brand'."
-                  />
-                )}
-
-                {/* iPhone Auto-selected Brand Readout + Model Selector */}
-                {isIphone && (
-                  <div>
-                    <label className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                      Device Brand
-                    </label>
-                    <div className="flex min-h-[46px] items-center justify-between rounded-xl border border-[#159BD7]/30 bg-[#EAF7FF]/50 px-3.5 py-2.5 text-sm font-semibold text-[#16324F]">
-                      <span className="inline-flex items-center gap-2">
-                        <AppleMark className="h-4 w-4 text-[#16324F]" />
-                        Apple
-                      </span>
-                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#159BD7]">
-                        Auto-selected
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Android Model Dropdown (only when a named brand is selected) */}
-                {isAndroid && recordingDevice.brand && !isOtherAndroidBrand && (
-                  <SearchableSelect
-                    id="cand-device-model"
-                    label={`${recordingDevice.brand} Device Model`}
-                    required
-                    options={availableModels}
-                    value={recordingDevice.model}
-                    onChange={handleModelChange}
-                    placeholder={`Search or select ${recordingDevice.brand} model`}
-                    searchPlaceholder={`Type ${recordingDevice.brand} model name...`}
-                    error={errors.model}
-                    emptyHint={`Model not listed? Clear search and choose "Other ${recordingDevice.brand} Model".`}
-                  />
-                )}
-
-                {/* iPhone Model Dropdown */}
-                {isIphone && (
-                  <SearchableSelect
-                    id="cand-iphone-model"
-                    label="iPhone Model"
-                    required
-                    options={IPHONE_MODELS}
-                    value={recordingDevice.model}
-                    onChange={handleModelChange}
-                    placeholder="Search or select your iPhone model"
-                    searchPlaceholder="Type iPhone model (e.g., 16 Pro, 15, 13 mini)..."
-                    error={errors.model}
-                    emptyHint='Model not listed? Clear search and choose "Other iPhone Model".'
-                  />
-                )}
-
-                {/* Custom Device Model Input for Other Brand or Other Model */}
-                {needsCustomModel && (
-                  <FormInput
-                    id="cand-custom-model"
-                    label="Enter Your Device Model"
-                    required
-                    className={isOtherAndroidBrand ? '' : 'md:col-span-2'}
-                    value={recordingDevice.customModel}
-                    onChange={(e) => handleCustomModelChange(e.target.value)}
-                    error={errors.customModel}
-                    placeholder={
-                      isOtherAndroidBrand
-                        ? 'e.g., iQOO Neo 9 Pro, Tecno Camon 30, Lava Agni 3'
-                        : `Enter exact ${isIphone ? 'iPhone' : recordingDevice.brand} model name`
-                    }
-                  />
-                )}
+                        <IconComp className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display text-sm font-bold text-[#16324F]">
+                          {opt.title}
+                        </div>
+                        <div className="hidden text-[11px] text-[#64748B] sm:block truncate">
+                          {opt.subtitle}
+                        </div>
+                      </div>
+                      {selected && (
+                        <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#159BD7] text-white">
+                          <Check className="h-3 w-3" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
+              {errors.deviceType && (
+                <p className="mt-1.5 text-xs font-medium text-rose-600">{errors.deviceType}</p>
+              )}
 
-              {/* Helpful Reassurance Pill */}
+              {recordingDevice.deviceType && (
+                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {isAndroid && (
+                    <SearchableSelect
+                      id="cand-android-brand"
+                      label="Android Brand"
+                      required
+                      options={ANDROID_BRANDS}
+                      value={recordingDevice.brand}
+                      onChange={handleBrandChange}
+                      placeholder="Select brand"
+                      searchPlaceholder="Search brand (Samsung, OnePlus, Redmi)..."
+                      error={errors.brand}
+                      emptyHint="No matching brand. Select 'Other Android Brand'."
+                    />
+                  )}
+
+                  {isIphone && (
+                    <div>
+                      <label className="mb-1.5 block text-sm font-semibold text-[#16324F]">
+                        Device Brand
+                      </label>
+                      <div className="flex min-h-[44px] items-center justify-between rounded-xl border border-[#159BD7]/30 bg-white px-3.5 py-2 text-sm font-semibold text-[#16324F]">
+                        <span className="inline-flex items-center gap-2">
+                          <AppleMark className="h-4 w-4" /> Apple
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#159BD7]">Auto</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {isAndroid && recordingDevice.brand && !isOtherAndroidBrand && (
+                    <SearchableSelect
+                      id="cand-device-model"
+                      label={`${recordingDevice.brand} Model`}
+                      required
+                      options={availableModels}
+                      value={recordingDevice.model}
+                      onChange={handleModelChange}
+                      placeholder={`Search ${recordingDevice.brand} model`}
+                      searchPlaceholder={`Type ${recordingDevice.brand} model...`}
+                      error={errors.model}
+                      emptyHint={`Not listed? Choose "Other ${recordingDevice.brand} Model".`}
+                    />
+                  )}
+
+                  {isIphone && (
+                    <SearchableSelect
+                      id="cand-iphone-model"
+                      label="iPhone Model"
+                      required
+                      options={IPHONE_MODELS}
+                      value={recordingDevice.model}
+                      onChange={handleModelChange}
+                      placeholder="Search or select iPhone model"
+                      searchPlaceholder="Type iPhone model (e.g., 16 Pro, 15)..."
+                      error={errors.model}
+                      emptyHint='Not listed? Choose "Other iPhone Model".'
+                    />
+                  )}
+
+                  {needsCustomModel && (
+                    <FormInput
+                      id="cand-custom-model"
+                      label="Enter Your Device Model"
+                      required
+                      className={isOtherAndroidBrand ? '' : 'sm:col-span-2'}
+                      value={recordingDevice.customModel}
+                      onChange={(e) => handleCustomModelChange(e.target.value)}
+                      error={errors.customModel}
+                      placeholder="Enter exact smartphone model name"
+                    />
+                  )}
+                </div>
+              )}
+
               {selectedDeviceSummary && (
-                <div className="mt-4 inline-flex max-w-full items-center gap-2 rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-3.5 py-2 text-xs font-semibold text-[#16324F]">
-                  <Smartphone className="h-4 w-4 shrink-0 text-[#159BD7]" />
-                  <span className="truncate">Selected recording device: {selectedDeviceSummary}</span>
+                <div className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-[#159BD7]/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#16324F]">
+                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+                  <span className="truncate">{selectedDeviceSummary}</span>
                 </div>
               )}
             </div>
-          )}
-        </section>
 
-        {/* SECTION 03 – WORK PREFERENCES */}
-        <section id="candidate-section-work" className="scroll-mt-24 px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
-          <div className="flex items-start gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] font-display text-xs font-extrabold text-[#159BD7]">
-              03
-            </span>
-            <div>
-              <h3 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Work Preferences</h3>
-              <p className="mt-0.5 text-xs text-[#64748B] sm:text-sm">
-                Tell us your background and preferred project environment so we can recommend suitable opportunities.
-              </p>
+            {/* Education & Work Preferences */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormSelect
+                id="cand-education"
+                label="Education"
+                required
+                placeholder="Select education level"
+                options={EDUCATION_OPTIONS}
+                value={form.education}
+                onChange={(e) => handleFieldChange('education', e.target.value)}
+                error={errors.education}
+              />
+              <FormSelect
+                id="cand-work-pref"
+                label="Work Preference"
+                required
+                placeholder="Select work mode"
+                options={WORK_PREFERENCE_OPTIONS}
+                value={form.workPreference}
+                onChange={(e) => handleFieldChange('workPreference', e.target.value)}
+                error={errors.workPreference}
+              />
+              <FormSelect
+                id="cand-industry"
+                label="Preferred Industry"
+                required
+                placeholder="Select primary industry"
+                className="sm:col-span-2"
+                options={INDUSTRIES.map((i) => i.fullTitle)}
+                value={form.preferredIndustry}
+                onChange={(e) => handleFieldChange('preferredIndustry', e.target.value)}
+                error={errors.preferredIndustry}
+              />
             </div>
           </div>
+        )}
 
-          <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 md:gap-5">
-            <FormSelect
-              id="cand-education"
-              label="Education"
-              required
-              placeholder="Select qualification"
-              options={EDUCATION_OPTIONS}
-              value={form.education}
-              onChange={(e) => handleFieldChange('education', e.target.value)}
-              error={errors.education}
+        {/* STEP 4: REVIEW & SUBMIT */}
+        {step === 4 && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Review &amp; Submit</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Verify your details below before creating your Contributor account.
+              </p>
+            </div>
+
+            <ReviewSectionCard
+              title="Basic Information"
+              onEdit={() => jumpToStep(1)}
+              items={[
+                { label: 'Full Name', value: form.fullName },
+                { label: 'Mobile Number', value: form.mobile },
+                { label: 'Email Address', value: form.email, fullWidth: true },
+              ]}
             />
 
-            <FormSelect
-              id="cand-work-pref"
-              label="Work Preference"
-              required
-              placeholder="Select work mode"
-              options={WORK_PREFERENCE_OPTIONS}
-              value={form.workPreference}
-              onChange={(e) => handleFieldChange('workPreference', e.target.value)}
-              error={errors.workPreference}
+            <ReviewSectionCard
+              title="Location"
+              onEdit={() => jumpToStep(2)}
+              items={[
+                { label: 'State', value: form.state },
+                { label: 'City', value: form.city },
+                { label: 'PIN Code', value: form.pinCode },
+              ]}
             />
 
-            <FormSelect
-              id="cand-industry"
-              label="Preferred Industry"
-              required
-              className="md:col-span-2 lg:col-span-1"
-              placeholder="Select preferred industry"
-              options={INDUSTRIES.map((i) => i.fullTitle)}
-              value={form.preferredIndustry}
-              onChange={(e) => handleFieldChange('preferredIndustry', e.target.value)}
-              error={errors.preferredIndustry}
+            <ReviewSectionCard
+              title="Device & Work Preferences"
+              onEdit={() => jumpToStep(3)}
+              items={[
+                { label: 'Recording Device', value: selectedDeviceSummary || recordingDevice.deviceType },
+                { label: 'Education', value: form.education },
+                { label: 'Work Preference', value: form.workPreference },
+                { label: 'Preferred Industry', value: form.preferredIndustry },
+              ]}
             />
+
+            <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
+              <FormCheckbox
+                id="cand-terms"
+                checked={form.terms}
+                onChange={(e) => handleFieldChange('terms', e.target.checked)}
+                error={errors.terms}
+                label={
+                  <span className="text-xs leading-relaxed text-[#64748B]">
+                    I agree to FutureZar&apos;s{' '}
+                    <Link to="/terms-and-conditions" target="_blank" className="font-semibold text-[#159BD7] hover:underline">
+                      Terms &amp; Conditions
+                    </Link>{' '}
+                    and{' '}
+                    <Link to="/privacy-policy" target="_blank" className="font-semibold text-[#159BD7] hover:underline">
+                      Privacy Policy
+                    </Link>
+                    , and understand that participation is project-based with no registration fee.
+                  </span>
+                }
+              />
+            </div>
           </div>
+        )}
 
-          {/* Terms Acceptance */}
-          <div className="mt-6 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-            <FormCheckbox
-              id="candidate-terms"
-              checked={form.terms}
-              onChange={(e) => handleFieldChange('terms', e.target.checked)}
-              error={errors.terms}
-              label={
-                <span className="block break-words text-xs leading-relaxed text-[#64748B] sm:text-sm">
-                  I agree to the{' '}
-                  <Link to="/terms-and-conditions" className="font-semibold text-[#159BD7] hover:underline">
-                    Terms &amp; Conditions
-                  </Link>{' '}
-                  and{' '}
-                  <Link to="/privacy-policy" className="font-semibold text-[#159BD7] hover:underline">
-                    Privacy Policy
-                  </Link>
-                  , and understand that AI training opportunities on FutureZar are project-based and subject to quality review.
-                </span>
-              }
-            />
-          </div>
-
-          {/* Footer Action Row */}
-          <div className="mt-6 flex flex-col-reverse items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-center text-sm text-[#64748B] sm:text-left">
-              Already registered?{' '}
-              <Link to="/login" className="font-semibold text-[#159BD7] hover:underline">
-                Login here
-              </Link>
-            </p>
-
-            <Button
-              type="submit"
-              variant="cta"
-              size="lg"
-              disabled={submitting}
-              className="w-full py-3.5 text-base shadow-md hover:-translate-y-0.5 hover:shadow-lg sm:w-auto sm:px-8"
-            >
-              <Briefcase className="h-4 w-4" />
-              {submitting ? 'Creating Account...' : 'Create Candidate Profile'}
-              <ArrowRight className="h-4 w-4" />
+        {/* Wizard Footer Navigation */}
+        <div className="mt-7 flex flex-col-reverse items-center justify-between gap-3 border-t border-[#E5EAF0] pt-5 sm:flex-row">
+          {step > 1 ? (
+            <Button type="button" variant="outline" size="md" className="w-full sm:w-auto" onClick={handleBack} disabled={submitting}>
+              <ArrowLeft className="h-4 w-4" /> Back
             </Button>
-          </div>
-        </section>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
+              <ShieldCheck className="h-4 w-4 text-[#159BD7]" />
+              <span>No registration fee • Email verification required</span>
+            </div>
+          )}
+
+          {step < 4 ? (
+            <Button key="cand-next" type="button" variant="primary" size="md" className="w-full sm:w-auto" onClick={handleNext}>
+              Continue <ArrowRight className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button key="cand-submit" type="submit" variant="cta" size="lg" className="w-full sm:w-auto" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Creating Account...
+                </>
+              ) : (
+                <>
+                  Create Contributor Account <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </Button>
+          )}
+        </div>
       </form>
     </div>
   );

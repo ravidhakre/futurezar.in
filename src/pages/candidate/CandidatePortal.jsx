@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { Suspense, lazy, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
+  ClipboardList,
   FileBarChart2,
   LayoutDashboard,
   Loader2,
@@ -28,13 +29,18 @@ import CandidateReportsPage from './sections/CandidateReportsPage';
 import CandidateWalletPage from './sections/CandidateWalletPage';
 import CandidateSimplifiedProfile from './sections/CandidateSimplifiedProfile';
 
+// Lazy-loaded Phase 2 & Phase 3 modules — mount dataset listeners & MediaRecorder ONLY when opened
+const CandidateRecordingTasksPage = lazy(() => import('./sections/CandidateRecordingTasksPage'));
+const CandidateTaskRecorderPage = lazy(() => import('./sections/CandidateTaskRecorderPage'));
+
 /**
- * Candidate Portal Navigation (5 Core Sections)
+ * Candidate Portal Navigation (Core Sections + Lazy My Recording Tasks)
  * Live Firestore `onSnapshot()` powered — zero manual refresh required.
  */
 export const CANDIDATE_PRIMARY_NAV = [
   { id: 'overview', path: '/candidate/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'recording-app', path: '/candidate/recording-app', label: 'Recording App & Instructions', icon: Smartphone },
+  { id: 'recording-tasks', path: '/candidate/tasks', label: 'My Recording Tasks', icon: ClipboardList },
   { id: 'reports', path: '/candidate/reports', label: 'Reports', icon: FileBarChart2 },
   { id: 'wallet', path: '/candidate/wallet', label: 'Wallet', icon: Wallet },
   { id: 'profile', path: '/candidate/profile', label: 'My Profile', icon: User },
@@ -45,6 +51,8 @@ export const CANDIDATE_ROUTE_MAP = {
   '/candidate/recording-app': 'recording-app',
   '/candidate/tutorials': 'recording-app',
   '/candidate/app-download': 'recording-app',
+  '/candidate/tasks': 'recording-tasks',
+  '/candidate/recording-tasks': 'recording-tasks',
   '/candidate/reports': 'reports',
   '/candidate/wallet': 'wallet',
   '/candidate/profile': 'profile',
@@ -64,6 +72,7 @@ export const CANDIDATE_ROUTE_MAP = {
 const TAB_TO_ROUTE = {
   overview: '/candidate/dashboard',
   'recording-app': '/candidate/recording-app',
+  'recording-tasks': '/candidate/tasks',
   reports: '/candidate/reports',
   wallet: '/candidate/wallet',
   profile: '/candidate/profile',
@@ -71,6 +80,7 @@ const TAB_TO_ROUTE = {
 
 const CANDIDATE_PROFILE_MENU = [
   { label: 'My Profile', icon: User, tabId: 'profile' },
+  { label: 'My Recording Tasks', icon: ClipboardList, tabId: 'recording-tasks' },
   { label: 'Recording App & Guides', icon: Smartphone, tabId: 'recording-app' },
   { label: 'Wallet & Withdrawals', icon: Wallet, tabId: 'wallet' },
   { label: 'Work Reports', icon: FileBarChart2, tabId: 'reports' },
@@ -197,7 +207,10 @@ export default function CandidatePortal() {
       .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')));
   }, [raw.withdrawalRequestsRaw, user?.uid]);
 
-  const activeTab = CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
+  const isTaskRecorderRoute = /^\/candidate\/tasks\/[^/]+\/record\/?$/.test(location.pathname);
+  const activeTab = isTaskRecorderRoute
+    ? 'recording-tasks'
+    : CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
 
   const activeProfile = useMemo(() => {
     const p = raw.profile || {};
@@ -311,6 +324,23 @@ export default function CandidatePortal() {
           instructions={raw.publishedInstructions || []}
           onNavigate={navigate}
         />
+      )}
+
+      {activeTab === 'recording-tasks' && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>{isTaskRecorderRoute ? 'Loading Video Recording Studio...' : 'Loading My Recording Tasks...'}</span>
+            </div>
+          }
+        >
+          {isTaskRecorderRoute ? (
+            <CandidateTaskRecorderPage authUid={user?.uid || null} />
+          ) : (
+            <CandidateRecordingTasksPage authUid={user?.uid || null} />
+          )}
+        </Suspense>
       )}
 
       {activeTab === 'reports' && (

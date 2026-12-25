@@ -82,6 +82,7 @@ export function resolveDefaultPortalForRole(role) {
   if (norm === 'vendor') return '/vendor/dashboard';
   if (norm === 'vendor_applicant') return '/vendor/status';
   if (norm === 'corporate') return '/corporate/dashboard';
+  if (norm === 'corporate_applicant') return '/corporate/status';
   return '/candidate/dashboard';
 }
 
@@ -95,6 +96,7 @@ export function getPortalLabelForRole(role) {
   if (norm === 'vendor') return 'Vendor Portal';
   if (norm === 'vendor_applicant') return 'Vendor Application Status';
   if (norm === 'corporate') return 'Corporate Portal';
+  if (norm === 'corporate_applicant') return 'Client Application Status';
   return 'Candidate Portal';
 }
 
@@ -127,6 +129,9 @@ export function isRedirectAllowedForRole(redirectPath, role) {
   }
   if (redirectPath.startsWith('/vendor')) {
     return norm === 'super_admin' || norm === 'admin' || norm === 'vendor';
+  }
+  if (redirectPath.startsWith('/corporate/status') || redirectPath.startsWith('/corporate/activate')) {
+    return norm === 'super_admin' || norm === 'admin' || norm === 'corporate' || norm === 'corporate_applicant';
   }
   if (redirectPath.startsWith('/corporate')) {
     return norm === 'super_admin' || norm === 'admin' || norm === 'corporate';

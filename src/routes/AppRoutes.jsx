@@ -29,6 +29,7 @@ import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/Candida
 import VendorDashboard from '../pages/vendor/VendorDashboard';
 import VendorStatusPage from '../pages/vendor/VendorStatusPage';
 import CorporateDashboard from '../pages/corporate/CorporateDashboard';
+import CorporateStatusPage from '../pages/corporate/CorporateStatusPage';
 import HrDashboard from '../pages/hr/HrDashboard';
 import ManagementDashboard from '../pages/management/ManagementDashboard';
 import SuperAdminDashboard from '../pages/superadmin/SuperAdminDashboard';
@@ -83,6 +84,14 @@ export default function AppRoutes() {
           }
         />
       ))}
+      <Route
+        path="/candidate/tasks/:assignmentId/record"
+        element={
+          <ProtectedCandidateRoute>
+            <CandidatePortal />
+          </ProtectedCandidateRoute>
+        }
+      />
 
       {/* Super Admin Root Command Center */}
       <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
@@ -122,6 +131,8 @@ export default function AppRoutes() {
           </ProtectedRoleRoute>
         }
       />
+      <Route path="/corporate/status" element={<CorporateStatusPage />} />
+      <Route path="/corporate/activate" element={<CorporateStatusPage />} />
       <Route
         path="/corporate/dashboard"
         element={

@@ -34,6 +34,12 @@ export function validatePassword(value) {
   return '';
 }
 
+export function validateConfirmPassword(password, confirmPassword) {
+  if (!confirmPassword) return 'Please confirm your password.';
+  if (password !== confirmPassword) return 'Passwords do not match.';
+  return '';
+}
+
 export function runValidators(fields) {
   const errors = {};
   Object.entries(fields).forEach(([key, errorMsg]) => {

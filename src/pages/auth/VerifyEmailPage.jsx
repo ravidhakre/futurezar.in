@@ -14,7 +14,7 @@ import { mapAuthError, verifyEmailActionCode } from '../../lib/firebaseAuth';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 export default function VerifyEmailPage() {
-  useDocumentTitle('Email Verification');
+  useDocumentTitle('Email Verification — FutureZar');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const mode = searchParams.get('mode');
@@ -33,7 +33,7 @@ export default function VerifyEmailPage() {
   const userRef = useRef(user);
   userRef.current = user;
 
-  // Effect 1: Handle Firebase verification links (?mode=verifyEmail|verifyAndChangeEmail&oobCode=...) cleanly without auth-loading cancellation
+  // Effect 1: Handle Firebase verification links (?mode=verifyEmail|verifyAndChangeEmail&oobCode=...) cleanly
   useEffect(() => {
     if (!oobCode || (mode && mode !== 'verifyEmail' && mode !== 'verifyAndChangeEmail')) return undefined;
     let cancelled = false;
@@ -67,7 +67,7 @@ export default function VerifyEmailPage() {
     };
   }, [oobCode, mode]);
 
-  // Effect 2: Direct visit or refresh without oobCode — never trust client-only flags; query Auth session
+  // Effect 2: Direct visit or refresh without oobCode — query live Auth session
   useEffect(() => {
     if (oobCode && (!mode || mode === 'verifyEmail' || mode === 'verifyAndChangeEmail')) return undefined;
     if (loading) return undefined;
@@ -131,7 +131,7 @@ export default function VerifyEmailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-xl">
+    <div className="mx-auto max-w-lg">
       <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 text-center shadow-card sm:p-10">
         {(status === 'verifying' || status === 'checking') && (
           <>
@@ -162,11 +162,7 @@ export default function VerifyEmailPage() {
               Your email address has been verified successfully. You can now sign in to your FutureZar account.
             </p>
             <div className="mt-7 flex justify-center">
-              <Button
-                variant="cta"
-                size="lg"
-                onClick={() => navigate('/login', { replace: true })}
-              >
+              <Button variant="cta" size="lg" onClick={() => navigate('/login', { replace: true })}>
                 Go to Login <ArrowRight className="h-4 w-4" />
               </Button>
             </div>

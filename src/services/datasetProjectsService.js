@@ -1,0 +1,618 @@
+/**
+ * FutureZar Phase 2 — Dataset Projects, Recording Tasks & Candidate Assignment Service
+ * (100% Firebase Spark-Compatible — Strictly Additive Collections, Zero Blaze Cloud Functions)
+ *
+ * Security & Architecture Invariants:
+ * 1. Two explicit ownership types: `CLIENT_PROJECT` and `FUTUREZAR_OWNED_DATASET`.
+ *    Any legacy/existing record without `ownershipType` resolves safely to `CLIENT_PROJECT`.
+ * 2. Sensitive project owner / client contact fields (`ownerName`, `ownerOrganization`, `ownerEmail`)
+ *    live ONLY in `dataset_projects` (readable strictly by Admin / Super Admin) and are NEVER
+ *    copied into `dataset_task_assignments` or exposed to candidates.
+ * 3. Deterministic assignment document IDs (`${taskId}_${candidateUid}`) prevent duplicate
+ *    assignments per candidate per task and power task-level candidate read isolation in rules.
+ * 4. Candidates can read ONLY their own assignments and can only transition `Pending`/`Assigned`
+ *    to `In Progress` — they can NEVER alter `ownershipType`, `approvalStatus`, `qcStatus`,
+ *    or mark tasks `Submitted`/`Completed`.
+ */
+
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
+import { logPlatformActivity } from './superAdminService';
+
+export const PROJECT_OWNERSHIP_TYPES = [
+  'FUTUREZAR_OWNED_DATASET',
+  'CLIENT_PROJECT',
+];
+
+export const OWNERSHIP_TYPE_META = {
+  FUTUREZAR_OWNED_DATASET: {
+    value: 'FUTUREZAR_OWNED_DATASET',
+    label: 'FutureZar Owned Dataset',
+    shortLabel: 'FutureZar Dataset',
+    description: 'Internal FutureZar-owned dataset collection with managed recording tasks.',
+  },
+  CLIENT_PROJECT: {
+    value: 'CLIENT_PROJECT',
+    label: 'Client Project',
+    shortLabel: 'Client Project',
+    description: 'Client-commissioned project (existing external recording app & report workflow preserved).',
+  },
+};
+
+export const DATASET_PROJECT_STATUSES = ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED'];
+export const DATASET_TASK_STATUSES = ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED'];
+export const DATASET_ASSIGNMENT_STATUSES = [
+  'Pending',
+  'Assigned',
+  'In Progress',
+  'Submitted',
+  'Revision Requested',
+  'Rejected',
+  'Completed',
+];
+
+export const DATASET_CATEGORIES = [
+  'Household Activities',
+  'Retail & Merchandising',
+  'Logistics & Warehousing',
+  'Manufacturing & Assembly',
+  'Hospitality & Kitchen',
+  'Agriculture & Field Ops',
+  'Corporate & Office Workflows',
+  'Multilingual Speech & Audio',
+  'General Real-World AI',
+];
+
+export const VIDEO_RESOLUTIONS = ['720p HD', '1080p Full HD', '4K UHD', 'Audio Only'];
+export const VIDEO_ORIENTATIONS = ['Landscape (16:9)', 'Portrait (9:16)', 'POV / Wearable', 'Any'];
+
+export const DEFAULT_RECORDING_REQUIREMENTS = {
+  resolution: '1080p Full HD',
+  orientation: 'Landscape (16:9)',
+  videoFormat: 'MP4 (H.264)',
+  fps: '30 fps',
+  audioRequired: true,
+  minDurationSec: 60,
+  maxDurationSec: 600,
+  notes: '',
+};
+
+/**
+ * Backward-compatible ownership resolver:
+ * Any existing/legacy project or report without `ownershipType` is treated as `CLIENT_PROJECT`.
+ */
+export function resolveProjectOwnershipType(record) {
+  const raw = String(record?.ownershipType || '').trim().toUpperCase();
+  if (raw === 'FUTUREZAR_OWNED_DATASET') return 'FUTUREZAR_OWNED_DATASET';
+  return 'CLIENT_PROJECT';
+}
+
+/**
+ * Deterministic assignment document ID guaranteeing one assignment per (taskId, candidateUid).
+ */
+export function buildDatasetAssignmentId(taskId, candidateUid) {
+  const t = String(taskId || '').trim();
+  const c = String(candidateUid || '').trim();
+  if (!t || !c) throw new Error('Both taskId and candidateUid are required.');
+  return `${t}_${c}`;
+}
+
+export function normalizeRecordingRequirements(raw = {}) {
+  const minDur = Number(raw.minDurationSec);
+  const maxDur = Number(raw.maxDurationSec);
+  return {
+    resolution: String(raw.resolution || DEFAULT_RECORDING_REQUIREMENTS.resolution).trim(),
+    orientation: String(raw.orientation || DEFAULT_RECORDING_REQUIREMENTS.orientation).trim(),
+    videoFormat: String(raw.videoFormat || DEFAULT_RECORDING_REQUIREMENTS.videoFormat).trim(),
+    fps: String(raw.fps || DEFAULT_RECORDING_REQUIREMENTS.fps).trim(),
+    audioRequired: Boolean(raw.audioRequired ?? DEFAULT_RECORDING_REQUIREMENTS.audioRequired),
+    minDurationSec: Number.isFinite(minDur) && minDur >= 0 ? Math.round(minDur) : 60,
+    maxDurationSec: Number.isFinite(maxDur) && maxDur > 0 ? Math.round(maxDur) : 600,
+    notes: String(raw.notes || '').trim().slice(0, 600),
+  };
+}
+
+/**
+ * Pure validation for creating/updating a dataset project.
+ */
+export function validateDatasetProjectInput(input = {}) {
+  const errors = {};
+  const name = String(input.name || '').trim();
+  const description = String(input.description || '').trim();
+  const category = String(input.category || '').trim();
+  const language = String(input.language || '').trim();
+  const instructions = String(input.instructions || '').trim();
+  const ownershipType = PROJECT_OWNERSHIP_TYPES.includes(input.ownershipType)
+    ? input.ownershipType
+    : '';
+  const status = DATASET_PROJECT_STATUSES.includes(input.status) ? input.status : '';
+  const deadline = String(input.deadline || '').trim();
+
+  if (name.length < 3) errors.name = 'Project name must be at least 3 characters.';
+  if (description.length < 10) errors.description = 'Project description must be at least 10 characters.';
+  if (!category) errors.category = 'Category is required.';
+  if (!language) errors.language = 'Primary language is required.';
+  if (instructions.length < 10) errors.instructions = 'Project instructions must be at least 10 characters.';
+  if (!ownershipType) errors.ownershipType = 'Select CLIENT_PROJECT or FUTUREZAR_OWNED_DATASET.';
+  if (!status) errors.status = 'Select a valid project status.';
+  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+    errors.deadline = 'Deadline must be in YYYY-MM-DD format.';
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+/**
+ * Pure validation for creating/updating a dataset recording task.
+ */
+export function validateDatasetTaskInput(input = {}) {
+  const errors = {};
+  const title = String(input.title || '').trim();
+  const instructions = String(input.instructions || '').trim();
+  const language = String(input.language || '').trim();
+  const expectedDurationMinutes = Number(input.expectedDurationMinutes);
+  const status = DATASET_TASK_STATUSES.includes(input.status) ? input.status : '';
+  const deadline = String(input.deadline || '').trim();
+
+  if (title.length < 3) errors.title = 'Task title must be at least 3 characters.';
+  if (instructions.length < 10) errors.instructions = 'Task instructions must be at least 10 characters.';
+  if (!language) errors.language = 'Task language is required.';
+  if (!Number.isFinite(expectedDurationMinutes) || expectedDurationMinutes <= 0 || expectedDurationMinutes > 1440) {
+    errors.expectedDurationMinutes = 'Expected duration must be between 1 and 1440 minutes.';
+  }
+  if (!status) errors.status = 'Select a valid task status.';
+  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+    errors.deadline = 'Deadline must be in YYYY-MM-DD format.';
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+/**
+ * Builds the strictly sanitized, candidate-safe assignment document.
+ * NEVER includes sensitive client owner metadata (`ownerEmail`, `ownerOrganization`, `ownerName`).
+ */
+export function buildCandidateSafeAssignmentPayload({
+  project,
+  task,
+  candidate,
+  status = 'Assigned',
+  deadline = '',
+  adminNotes = '',
+  actorUid = '',
+  actorEmail = '',
+}) {
+  const ownershipType = resolveProjectOwnershipType(task || project);
+  const safeStatus = ['Pending', 'Assigned'].includes(status) ? status : 'Assigned';
+
+  return {
+    projectId: project.id,
+    projectName: String(project.name || '').trim(),
+    projectCategory: String(project.category || '').trim(),
+    ownershipType,
+    taskId: task.id,
+    taskTitle: String(task.title || '').trim(),
+    taskInstructions: String(task.instructions || project.instructions || '').trim(),
+    language: String(task.language || project.language || 'English').trim(),
+    expectedDurationMinutes: Number(task.expectedDurationMinutes || 15),
+    recordingRequirements: normalizeRecordingRequirements(
+      task.recordingRequirements || project.recordingRequirements || {}
+    ),
+    deadline: String(deadline || task.deadline || project.deadline || '').trim(),
+    candidateUid: candidate.uid || candidate.id,
+    candidateId: candidate.candidateId || `FZ-${String(candidate.uid || candidate.id || '').slice(0, 8).toUpperCase()}`,
+    candidateName: String(candidate.fullName || candidate.displayName || 'Candidate').trim(),
+    candidateEmail: String(candidate.email || '').trim().toLowerCase(),
+    status: safeStatus,
+    qcStatus: 'NOT_SUBMITTED',
+    approvalStatus: 'Pending',
+    adminNotes: String(adminNotes || '').trim().slice(0, 500),
+    candidateNotes: '',
+    assignedByUid: actorUid,
+    assignedByEmail: actorEmail,
+  };
+}
+
+/**
+ * Aggregates live summary metrics for Admin Dataset Projects & Tasks dashboard.
+ */
+export function computeDatasetSummaryMetrics({ projects = [], tasks = [], assignments = [] }) {
+  const ownedProjects = projects.filter(
+    (p) => resolveProjectOwnershipType(p) === 'FUTUREZAR_OWNED_DATASET'
+  ).length;
+  const clientProjects = projects.filter(
+    (p) => resolveProjectOwnershipType(p) === 'CLIENT_PROJECT'
+  ).length;
+  const activeProjects = projects.filter((p) => p.status === 'ACTIVE').length;
+  const activeTasks = tasks.filter((t) => t.status === 'ACTIVE').length;
+  const assignedCount = assignments.length;
+  const completedAssignments = assignments.filter((a) => a.status === 'Completed').length;
+
+  return {
+    totalProjects: projects.length,
+    ownedProjects,
+    clientProjects,
+    activeProjects,
+    totalTasks: tasks.length,
+    activeTasks,
+    totalAssignments: assignedCount,
+    completedAssignments,
+  };
+}
+
+/**
+ * Filters candidate recording task assignments cleanly by status, language, or search term.
+ */
+export function filterCandidateAssignments(assignments = [], filters = {}) {
+  const { status = 'ALL', ownershipType = 'ALL', search = '' } = filters;
+  const q = String(search || '').trim().toLowerCase();
+
+  return assignments.filter((a) => {
+    if (status !== 'ALL' && a.status !== status) return false;
+    if (ownershipType !== 'ALL' && resolveProjectOwnershipType(a) !== ownershipType) return false;
+    if (q) {
+      const hay = `${a.taskTitle || ''} ${a.projectName || ''} ${a.projectCategory || ''} ${a.language || ''} ${a.status || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+// ============================================================================
+// Firestore Mutations — Admin / Super Admin Only (Enforced in firestore.rules)
+// ============================================================================
+export async function createDatasetProject(input) {
+  if (!db) throw new Error('Cloud Firestore is not initialized.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  const check = validateDatasetProjectInput(input);
+  if (!check.valid) {
+    throw new Error(Object.values(check.errors)[0] || 'Invalid project details.');
+  }
+
+  const ownershipType = input.ownershipType;
+  const payload = {
+    name: String(input.name).trim(),
+    description: String(input.description).trim(),
+    category: String(input.category).trim(),
+    language: String(input.language).trim(),
+    instructions: String(input.instructions).trim(),
+    ownershipType,
+    ownerName:
+      ownershipType === 'FUTUREZAR_OWNED_DATASET'
+        ? String(input.ownerName || 'FutureZar Dataset Operations').trim()
+        : String(input.ownerName || '').trim(),
+    ownerOrganization:
+      ownershipType === 'FUTUREZAR_OWNED_DATASET'
+        ? 'FutureZar Technologies'
+        : String(input.ownerOrganization || '').trim(),
+    ownerEmail: String(input.ownerEmail || '').trim().toLowerCase(),
+    recordingRequirements: normalizeRecordingRequirements(input.recordingRequirements),
+    deadline: String(input.deadline || '').trim(),
+    status: input.status || 'ACTIVE',
+    createdByUid: actor.uid,
+    createdByEmail: actor.email || '',
+    updatedByUid: actor.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const ref = await addDoc(collection(db, 'dataset_projects'), payload);
+
+  await logPlatformActivity({
+    action: 'DATASET_PROJECT_CREATED',
+    targetCollection: 'dataset_projects',
+    targetId: ref.id,
+    summary: `Created ${ownershipType} project "${payload.name}" (${payload.status}).`,
+  });
+
+  return { ok: true, projectId: ref.id };
+}
+
+export async function updateDatasetProject(projectId, input) {
+  if (!db || !projectId) throw new Error('Project ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  const check = validateDatasetProjectInput(input);
+  if (!check.valid) {
+    throw new Error(Object.values(check.errors)[0] || 'Invalid project details.');
+  }
+
+  const ownershipType = input.ownershipType;
+  await updateDoc(doc(db, 'dataset_projects', projectId), {
+    name: String(input.name).trim(),
+    description: String(input.description).trim(),
+    category: String(input.category).trim(),
+    language: String(input.language).trim(),
+    instructions: String(input.instructions).trim(),
+    ownershipType,
+    ownerName:
+      ownershipType === 'FUTUREZAR_OWNED_DATASET'
+        ? String(input.ownerName || 'FutureZar Dataset Operations').trim()
+        : String(input.ownerName || '').trim(),
+    ownerOrganization:
+      ownershipType === 'FUTUREZAR_OWNED_DATASET'
+        ? 'FutureZar Technologies'
+        : String(input.ownerOrganization || '').trim(),
+    ownerEmail: String(input.ownerEmail || '').trim().toLowerCase(),
+    recordingRequirements: normalizeRecordingRequirements(input.recordingRequirements),
+    deadline: String(input.deadline || '').trim(),
+    status: input.status,
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: 'DATASET_PROJECT_UPDATED',
+    targetCollection: 'dataset_projects',
+    targetId: projectId,
+    summary: `Updated project "${String(input.name).trim()}" (${ownershipType}, ${input.status}).`,
+  });
+
+  return { ok: true };
+}
+
+export async function setDatasetProjectStatus(projectId, nextStatus, projectName = '') {
+  if (!db || !projectId) throw new Error('Project ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+  if (!DATASET_PROJECT_STATUSES.includes(nextStatus)) {
+    throw new Error(`Invalid project status: ${nextStatus}`);
+  }
+
+  await updateDoc(doc(db, 'dataset_projects', projectId), {
+    status: nextStatus,
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: `DATASET_PROJECT_${nextStatus}`,
+    targetCollection: 'dataset_projects',
+    targetId: projectId,
+    summary: `Changed project "${projectName || projectId}" status to ${nextStatus}.`,
+  });
+
+  return { ok: true, status: nextStatus };
+}
+
+export async function createDatasetTask(project, input) {
+  if (!db || !project?.id) throw new Error('Valid project is required to create a task.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  const check = validateDatasetTaskInput(input);
+  if (!check.valid) {
+    throw new Error(Object.values(check.errors)[0] || 'Invalid task details.');
+  }
+
+  const ownershipType = resolveProjectOwnershipType(project);
+  const payload = {
+    projectId: project.id,
+    projectName: String(project.name || '').trim(),
+    projectCategory: String(project.category || '').trim(),
+    ownershipType,
+    title: String(input.title).trim(),
+    instructions: String(input.instructions).trim(),
+    language: String(input.language).trim(),
+    expectedDurationMinutes: Math.round(Number(input.expectedDurationMinutes)),
+    recordingRequirements: normalizeRecordingRequirements(
+      input.recordingRequirements || project.recordingRequirements
+    ),
+    deadline: String(input.deadline || project.deadline || '').trim(),
+    status: input.status || 'ACTIVE',
+    createdByUid: actor.uid,
+    createdByEmail: actor.email || '',
+    updatedByUid: actor.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const ref = await addDoc(collection(db, 'dataset_tasks'), payload);
+
+  await logPlatformActivity({
+    action: 'DATASET_TASK_CREATED',
+    targetCollection: 'dataset_tasks',
+    targetId: ref.id,
+    summary: `Created task "${payload.title}" under project "${payload.projectName}".`,
+  });
+
+  return { ok: true, taskId: ref.id };
+}
+
+export async function updateDatasetTask(taskId, input) {
+  if (!db || !taskId) throw new Error('Task ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  const check = validateDatasetTaskInput(input);
+  if (!check.valid) {
+    throw new Error(Object.values(check.errors)[0] || 'Invalid task details.');
+  }
+
+  await updateDoc(doc(db, 'dataset_tasks', taskId), {
+    title: String(input.title).trim(),
+    instructions: String(input.instructions).trim(),
+    language: String(input.language).trim(),
+    expectedDurationMinutes: Math.round(Number(input.expectedDurationMinutes)),
+    recordingRequirements: normalizeRecordingRequirements(input.recordingRequirements),
+    deadline: String(input.deadline || '').trim(),
+    status: input.status,
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: 'DATASET_TASK_UPDATED',
+    targetCollection: 'dataset_tasks',
+    targetId: taskId,
+    summary: `Updated task "${String(input.title).trim()}" (${input.status}).`,
+  });
+
+  return { ok: true };
+}
+
+export async function setDatasetTaskStatus(taskId, nextStatus, taskTitle = '') {
+  if (!db || !taskId) throw new Error('Task ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+  if (!DATASET_TASK_STATUSES.includes(nextStatus)) {
+    throw new Error(`Invalid task status: ${nextStatus}`);
+  }
+
+  await updateDoc(doc(db, 'dataset_tasks', taskId), {
+    status: nextStatus,
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: `DATASET_TASK_${nextStatus}`,
+    targetCollection: 'dataset_tasks',
+    targetId: taskId,
+    summary: `Changed task "${taskTitle || taskId}" status to ${nextStatus}.`,
+  });
+
+  return { ok: true, status: nextStatus };
+}
+
+/**
+ * Assigns a candidate to a recording task using a deterministic ID `${taskId}_${candidateUid}`
+ * so duplicate assignments are cleanly blocked.
+ */
+export async function assignCandidateToDatasetTask({
+  project,
+  task,
+  candidate,
+  status = 'Assigned',
+  deadline = '',
+  adminNotes = '',
+}) {
+  if (!db) throw new Error('Cloud Firestore is not initialized.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+  if (!project?.id || !task?.id || !(candidate?.uid || candidate?.id)) {
+    throw new Error('Project, task, and candidate are all required.');
+  }
+
+  const candidateUid = candidate.uid || candidate.id;
+  const assignmentId = buildDatasetAssignmentId(task.id, candidateUid);
+  const assignRef = doc(db, 'dataset_task_assignments', assignmentId);
+
+  const existing = await getDoc(assignRef);
+  if (existing.exists()) {
+    throw new Error(
+      `${candidate.fullName || candidate.email || 'This candidate'} is already assigned to "${task.title}".`
+    );
+  }
+
+  const safePayload = buildCandidateSafeAssignmentPayload({
+    project,
+    task,
+    candidate,
+    status,
+    deadline,
+    adminNotes,
+    actorUid: actor.uid,
+    actorEmail: actor.email || '',
+  });
+
+  await setDoc(assignRef, {
+    ...safePayload,
+    assignedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: 'DATASET_TASK_CANDIDATE_ASSIGNED',
+    targetCollection: 'dataset_task_assignments',
+    targetId: assignmentId,
+    summary: `Assigned ${safePayload.candidateName} to task "${safePayload.taskTitle}" (${safePayload.projectName}).`,
+  });
+
+  return { ok: true, assignmentId };
+}
+
+export async function updateDatasetAssignmentStatusByAdmin({
+  assignmentId,
+  status,
+  adminNotes = '',
+}) {
+  if (!db || !assignmentId) throw new Error('Assignment ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+  if (!DATASET_ASSIGNMENT_STATUSES.includes(status)) {
+    throw new Error(`Invalid assignment status: ${status}`);
+  }
+
+  await updateDoc(doc(db, 'dataset_task_assignments', assignmentId), {
+    status,
+    adminNotes: String(adminNotes || '').trim().slice(0, 500),
+    updatedByUid: actor.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  await logPlatformActivity({
+    action: 'DATASET_ASSIGNMENT_STATUS_UPDATED',
+    targetCollection: 'dataset_task_assignments',
+    targetId: assignmentId,
+    summary: `Updated task assignment ${assignmentId} status to ${status}.`,
+  });
+
+  return { ok: true, status };
+}
+
+export async function removeDatasetAssignment(assignmentId, summaryLabel = '') {
+  if (!db || !assignmentId) throw new Error('Assignment ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Admin authentication required.');
+
+  await deleteDoc(doc(db, 'dataset_task_assignments', assignmentId));
+
+  await logPlatformActivity({
+    action: 'DATASET_ASSIGNMENT_REMOVED',
+    targetCollection: 'dataset_task_assignments',
+    targetId: assignmentId,
+    summary: `Removed task assignment ${summaryLabel || assignmentId}.`,
+  });
+
+  return { ok: true };
+}
+
+/**
+ * Candidate-safe action: lets the assigned candidate acknowledge/start a `Pending` or `Assigned` task
+ * (`In Progress`). Candidates can NEVER set `Submitted`, `Completed`, `approvalStatus`, `qcStatus`,
+ * or `ownershipType` (enforced here and in `firestore.rules`).
+ */
+export async function markCandidateTaskInProgress(assignmentId, candidateNotes = '') {
+  if (!db || !assignmentId) throw new Error('Assignment ID is required.');
+  const actor = auth?.currentUser;
+  if (!actor) throw new Error('Sign in to update your task progress.');
+
+  await updateDoc(doc(db, 'dataset_task_assignments', assignmentId), {
+    status: 'In Progress',
+    candidateNotes: String(candidateNotes || '').trim().slice(0, 500),
+    startedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  return { ok: true, status: 'In Progress' };
+}

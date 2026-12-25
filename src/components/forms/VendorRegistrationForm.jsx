@@ -1,0 +1,511 @@
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Loader2,
+  MailCheck,
+  ShieldCheck,
+} from 'lucide-react';
+import Button from '../common/Button';
+import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
+import {
+  GuidedStepHeader,
+  PasswordField,
+  ReviewSectionCard,
+} from '../auth/GuidedStepHeader';
+import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
+import {
+  runValidators,
+  validateConfirmPassword,
+  validateEmail,
+  validateMobile,
+  validatePassword,
+  validateRequired,
+} from '../../utils/validation';
+import { mapAuthError } from '../../lib/firebaseAuth';
+import { submitVendorApplication } from '../../services/vendorApplicationService';
+
+const BUSINESS_TYPES = [
+  'Proprietorship',
+  'Partnership Firm',
+  'LLP',
+  'Private Limited Company',
+];
+
+const TEAM_SIZES = [
+  '10 – 25 Workers',
+  '26 – 75 Workers',
+  '76 – 200 Workers',
+  '200+ Workers',
+];
+
+const VENDOR_STEPS = [
+  { id: 'contact', title: 'Account Info', shortTitle: 'Account' },
+  { id: 'business', title: 'Business Info', shortTitle: 'Business' },
+  { id: 'workforce', title: 'Workforce', shortTitle: 'Workforce' },
+  { id: 'review', title: 'Review', shortTitle: 'Review' },
+];
+
+export default function VendorRegistrationForm() {
+  const [step, setStep] = useState(1);
+  const [errors, setErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmation, setConfirmation] = useState(null);
+
+  const [vendor, setVendor] = useState({
+    ownerName: '',
+    email: '',
+    mobile: '',
+    password: '',
+    confirmPassword: '',
+    businessName: '',
+    businessType: '',
+    gstNumber: '',
+    state: '',
+    city: '',
+    teamSize: '',
+    industryExperience: '',
+    terms: false,
+  });
+
+  const updateField = (key, value) => {
+    setVendor((prev) => ({ ...prev, [key]: value }));
+    if (errors[key]) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const validateStep = (targetStep) => {
+    if (targetStep === 1) {
+      return runValidators({
+        ownerName: validateRequired(vendor.ownerName, 'Contact Person / Owner Name'),
+        email: validateEmail(vendor.email),
+        mobile: validateMobile(vendor.mobile),
+        password: validatePassword(vendor.password),
+        confirmPassword: validateConfirmPassword(vendor.password, vendor.confirmPassword),
+      });
+    }
+    if (targetStep === 2) {
+      return runValidators({
+        businessName: validateRequired(vendor.businessName, 'Business / Agency Name'),
+        businessType: validateRequired(vendor.businessType, 'Business Type'),
+        state: validateRequired(vendor.state, 'State'),
+        city: validateRequired(vendor.city, 'City'),
+      });
+    }
+    if (targetStep === 3) {
+      return runValidators({
+        teamSize: validateRequired(vendor.teamSize, 'Team Size'),
+        industryExperience: validateRequired(vendor.industryExperience, 'Industry Experience'),
+      });
+    }
+    return runValidators({
+      terms: vendor.terms ? '' : 'Please accept the Terms & Conditions and Privacy Policy to submit.',
+    });
+  };
+
+  const handleNext = (e) => {
+    e?.preventDefault();
+    setSubmitError('');
+    const stepErrs = validateStep(step);
+    setErrors(stepErrs);
+    if (Object.keys(stepErrs).length > 0) return;
+    setStep((prev) => Math.min(4, prev + 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBack = () => {
+    setSubmitError('');
+    setErrors({});
+    setStep((prev) => Math.max(1, prev - 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const jumpToStep = (target) => {
+    setSubmitError('');
+    setErrors({});
+    setStep(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+
+    const allErrs = {
+      ...validateStep(1),
+      ...validateStep(2),
+      ...validateStep(3),
+      ...validateStep(4),
+    };
+    setErrors(allErrs);
+    if (Object.keys(allErrs).length > 0) {
+      if (allErrs.ownerName || allErrs.email || allErrs.mobile || allErrs.password || allErrs.confirmPassword) {
+        setStep(1);
+      } else if (allErrs.businessName || allErrs.businessType || allErrs.state || allErrs.city) {
+        setStep(2);
+      } else if (allErrs.teamSize || allErrs.industryExperience) {
+        setStep(3);
+      }
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await submitVendorApplication(vendor);
+      setConfirmation({
+        applicationRef: result.applicationRef,
+        businessName: vendor.businessName.trim(),
+        email: vendor.email.trim().toLowerCase(),
+        verificationEmailSent: result.verificationEmailSent,
+        emailResult: result.emailResult,
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setSubmitError(mapAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (confirmation) {
+    return (
+      <div className="mx-auto max-w-xl rounded-3xl border border-[#E5EAF0] bg-white p-6 text-center shadow-card sm:p-10">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7] ring-8 ring-[#EAF7FF]/60">
+          <MailCheck className="h-8 w-8" />
+        </div>
+        <span className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3.5 py-1 text-xs font-bold text-[#E67420]">
+          Pending Admin Approval
+        </span>
+        <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
+          Vendor Application Submitted
+        </h2>
+        <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
+          Your Vendor Partner application for <strong className="text-[#16324F]">{confirmation.businessName}</strong> has been saved for Super Admin review. We will notify you at <strong className="text-[#16324F]">{confirmation.email}</strong> once reviewed.
+        </p>
+
+        <div className="mt-5 space-y-2 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 text-left text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#64748B]">Application Reference</span>
+            <span className="font-mono font-extrabold text-[#16324F]">{confirmation.applicationRef}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#64748B]">Application Status</span>
+            <span className="font-bold text-[#E67420]">Pending Admin Approval</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#64748B]">Email Verification</span>
+            <span className="font-semibold text-[#16324F]">
+              {confirmation.verificationEmailSent
+                ? 'Verification link sent — check inbox & spam'
+                : 'Sign in anytime to request verification link'}
+            </span>
+          </div>
+          {confirmation.emailResult && (
+            <div className="flex items-center justify-between gap-2 border-t border-[#E5EAF0] pt-2">
+              <span className="text-[#64748B]">Official Confirmation Email</span>
+              <span className="font-semibold text-[#16324F]">
+                {confirmation.emailResult.delivered
+                  ? 'Sent from admin@futurezar.ai'
+                  : 'Queued (Pending email provider setup)'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+          <Button to="/vendor/status" variant="primary" size="lg" className="w-full sm:w-auto">
+            Track Application Status
+          </Button>
+          <Button to="/login" variant="cta" size="lg" className="w-full sm:w-auto">
+            Sign In <ArrowRight className="h-4 w-4" />
+          </Button>
+        </div>
+        <div className="mt-4">
+          <Button to="/" variant="ghost" size="sm">
+            <ArrowLeft className="h-4 w-4" /> Back to Website
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-[#E5EAF0] bg-white shadow-card">
+      <GuidedStepHeader
+        badge="Vendor / Partner Onboarding"
+        title="Apply as a FutureZar Vendor Partner"
+        subtitle="Deploy and manage your regional workforce across enterprise AI projects. Super Admin approval is required before activation."
+        steps={VENDOR_STEPS}
+        currentStep={step}
+        onStepClick={jumpToStep}
+      />
+
+      <form onSubmit={handleSubmit} noValidate className="p-5 sm:p-8">
+        {submitError && (
+          <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        {step === 1 && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Contact &amp; Account</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Enter the primary agency representative&apos;s details and credentials.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormInput
+                id="vend-ownerName"
+                label="Contact Person / Owner Name"
+                required
+                value={vendor.ownerName}
+                onChange={(e) => updateField('ownerName', e.target.value)}
+                error={errors.ownerName}
+                placeholder="Proprietor / Director name"
+              />
+              <FormInput
+                id="vend-mobile"
+                label="Mobile Number"
+                type="tel"
+                inputMode="numeric"
+                required
+                value={vendor.mobile}
+                onChange={(e) => updateField('mobile', e.target.value)}
+                error={errors.mobile}
+                placeholder="10-digit mobile number"
+              />
+              <FormInput
+                id="vend-email"
+                label="Business Email"
+                type="email"
+                required
+                className="sm:col-span-2"
+                value={vendor.email}
+                onChange={(e) => updateField('email', e.target.value)}
+                error={errors.email}
+                placeholder="ops@agency.in"
+              />
+              <PasswordField
+                id="vend-password"
+                label="Password"
+                value={vendor.password}
+                onChange={(e) => updateField('password', e.target.value)}
+                error={errors.password}
+                showStrength
+              />
+              <PasswordField
+                id="vend-confirm-password"
+                label="Confirm Password"
+                value={vendor.confirmPassword}
+                onChange={(e) => updateField('confirmPassword', e.target.value)}
+                error={errors.confirmPassword}
+                placeholder="Re-enter password"
+              />
+            </div>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Business &amp; Location</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Provide your registered agency name, entity type, and operating headquarters.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormInput
+                id="vend-businessName"
+                label="Business / Agency Name"
+                required
+                className="sm:col-span-2"
+                value={vendor.businessName}
+                onChange={(e) => updateField('businessName', e.target.value)}
+                error={errors.businessName}
+                placeholder="e.g., ApexField Workforce Services"
+              />
+              <FormSelect
+                id="vend-businessType"
+                label="Business Type"
+                required
+                placeholder="Select entity type"
+                options={BUSINESS_TYPES}
+                value={vendor.businessType}
+                onChange={(e) => updateField('businessType', e.target.value)}
+                error={errors.businessType}
+              />
+              <FormInput
+                id="vend-gst"
+                label="GST Number (Optional)"
+                value={vendor.gstNumber}
+                onChange={(e) => updateField('gstNumber', e.target.value.toUpperCase())}
+                placeholder="15-character GSTIN (optional)"
+              />
+              <FormSelect
+                id="vend-state"
+                label="State"
+                required
+                placeholder="Select state"
+                options={INDIAN_STATES}
+                value={vendor.state}
+                onChange={(e) => updateField('state', e.target.value)}
+                error={errors.state}
+              />
+              <FormInput
+                id="vend-city"
+                label="City"
+                required
+                value={vendor.city}
+                onChange={(e) => updateField('city', e.target.value)}
+                error={errors.city}
+                placeholder="Primary operations city"
+              />
+            </div>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Workforce &amp; Domain</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Share your team capacity and primary industry experience for project matching.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormSelect
+                id="vend-teamSize"
+                label="Team Size"
+                required
+                placeholder="Select workforce capacity"
+                options={TEAM_SIZES}
+                value={vendor.teamSize}
+                onChange={(e) => updateField('teamSize', e.target.value)}
+                error={errors.teamSize}
+              />
+              <FormSelect
+                id="vend-industry"
+                label="Industry Experience"
+                required
+                placeholder="Select primary domain"
+                options={INDUSTRIES.map((i) => i.fullTitle)}
+                value={vendor.industryExperience}
+                onChange={(e) => updateField('industryExperience', e.target.value)}
+                error={errors.industryExperience}
+              />
+            </div>
+          </div>
+        )}
+
+        {step === 4 && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Review &amp; Submit Application</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Confirm all business details before submitting to FutureZar Super Admin for review.
+              </p>
+            </div>
+
+            <ReviewSectionCard
+              title="Contact & Account"
+              onEdit={() => jumpToStep(1)}
+              items={[
+                { label: 'Contact Person / Owner', value: vendor.ownerName },
+                { label: 'Mobile Number', value: vendor.mobile },
+                { label: 'Business Email', value: vendor.email, fullWidth: true },
+              ]}
+            />
+
+            <ReviewSectionCard
+              title="Business & Location"
+              onEdit={() => jumpToStep(2)}
+              items={[
+                { label: 'Business / Agency Name', value: vendor.businessName },
+                { label: 'Business Type', value: vendor.businessType },
+                { label: 'GST Number', value: vendor.gstNumber || 'Not provided' },
+                { label: 'Location', value: `${vendor.city}, ${vendor.state}` },
+              ]}
+            />
+
+            <ReviewSectionCard
+              title="Workforce & Domain"
+              onEdit={() => jumpToStep(3)}
+              items={[
+                { label: 'Team Size', value: vendor.teamSize },
+                { label: 'Industry Experience', value: vendor.industryExperience },
+              ]}
+            />
+
+            <div className="rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/50 px-4 py-3 text-xs text-[#16324F]">
+              <strong>Approval Workflow:</strong> Your Vendor account starts in <strong>Pending Admin Approval</strong>. Vendor Dashboard access unlocks only after FutureZar Super Admin approval and email verification.
+            </div>
+
+            <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4">
+              <FormCheckbox
+                id="vend-terms"
+                checked={vendor.terms}
+                onChange={(e) => updateField('terms', e.target.checked)}
+                error={errors.terms}
+                label={
+                  <span className="text-xs leading-relaxed text-[#64748B]">
+                    I confirm the submitted agency details are accurate and agree to FutureZar&apos;s{' '}
+                    <Link to="/terms-and-conditions" target="_blank" className="font-semibold text-[#159BD7] hover:underline">
+                      Terms &amp; Conditions
+                    </Link>{' '}
+                    and{' '}
+                    <Link to="/privacy-policy" target="_blank" className="font-semibold text-[#159BD7] hover:underline">
+                      Privacy Policy
+                    </Link>
+                    .
+                  </span>
+                }
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="mt-7 flex flex-col-reverse items-center justify-between gap-3 border-t border-[#E5EAF0] pt-5 sm:flex-row">
+          {step > 1 ? (
+            <Button type="button" variant="outline" size="md" className="w-full sm:w-auto" onClick={handleBack} disabled={submitting}>
+              <ArrowLeft className="h-4 w-4" /> Back
+            </Button>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
+              <ShieldCheck className="h-4 w-4 text-[#159BD7]" />
+              <span>Reviewed by FutureZar Super Admin</span>
+            </div>
+          )}
+
+          {step < 4 ? (
+            <Button key="vend-next" type="button" variant="primary" size="md" className="w-full sm:w-auto" onClick={handleNext}>
+              Continue <ArrowRight className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button key="vend-submit" type="submit" variant="cta" size="lg" className="w-full sm:w-auto" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Submitting Application...
+                </>
+              ) : (
+                <>
+                  Submit Vendor Application <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}

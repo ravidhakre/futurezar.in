@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Loader2,
+  Lock,
   LogOut,
   MailCheck,
   RefreshCw,
@@ -29,21 +31,21 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const DEMO_ROLES = [
   {
-    label: 'Candidate Dashboard',
-    desc: 'Profile, open projects, tasks, attendance & earnings',
+    label: 'Contributor Dashboard',
+    desc: 'Profile, recording guides, reports & wallet',
     icon: UserCheck,
     to: '/candidate/dashboard',
     tone: 'bg-[#EAF7FF] text-[#159BD7]',
   },
   {
     label: 'Vendor Dashboard',
-    desc: 'Team roster, allocations, daily reports & statements',
+    desc: 'Team roster, work management & statements',
     icon: Users,
     to: '/vendor/dashboard',
     tone: 'bg-orange-50 text-[#FF8A35]',
   },
   {
-    label: 'Corporate Dashboard',
+    label: 'Client Portal',
     desc: 'Submit projects, workforce charts & QA digests',
     icon: Building2,
     to: '/corporate/dashboard',
@@ -51,7 +53,7 @@ const DEMO_ROLES = [
   },
   {
     label: 'Management / Admin Dashboard',
-    desc: 'Enterprise KPIs, KYC queue, operations & finance',
+    desc: 'Enterprise KPIs, governance & operations',
     icon: ShieldCheck,
     to: '/management/dashboard',
     tone: 'bg-emerald-50 text-emerald-600',
@@ -66,7 +68,7 @@ function resolveLoginDestination(explicitRedirect, roleClaim) {
 }
 
 export default function LoginPage() {
-  useDocumentTitle('Login');
+  useDocumentTitle('Sign In — FutureZar');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const explicitRedirect = searchParams.get('redirect');
@@ -118,7 +120,6 @@ export default function LoginPage() {
     try {
       const result = await login({ email, password, rememberMe: remember });
       if (!result.emailVerified) {
-        // Keep unverified user on /login with clear verification instructions and resend option
         setVerificationFeedback({
           type: 'info',
           text: 'Please verify your email address before accessing your FutureZar portal.',
@@ -196,24 +197,28 @@ export default function LoginPage() {
   };
 
   return (
-    <div className={import.meta.env.DEV ? 'mx-auto max-w-5xl' : 'mx-auto max-w-lg'}>
-      <div className={import.meta.env.DEV ? 'grid grid-cols-1 gap-8 lg:grid-cols-12' : ''}>
-        {/* Login Card */}
+    <div className={import.meta.env.DEV ? 'mx-auto max-w-5xl' : 'mx-auto max-w-md'}>
+      <div className={import.meta.env.DEV ? 'grid grid-cols-1 gap-8 lg:grid-cols-12 items-start' : ''}>
+        {/* Primary Sign-In Card */}
         <div className={import.meta.env.DEV ? 'lg:col-span-6' : ''}>
-          <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
-            <span className="inline-flex rounded-full bg-[#EAF7FF] px-3 py-1 text-xs font-semibold text-[#159BD7]">
-              {isUsingEmulators ? 'Local Dev Sign In' : 'FutureZar Portal Sign In'}
-            </span>
-            <h1 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
-              Welcome Back to FutureZar
+          <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-9 shadow-card">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#159BD7]">
+                <Lock className="h-3 w-3" />
+                {isUsingEmulators ? 'Local Dev Sign In' : 'FutureZar Portal'}
+              </span>
+            </div>
+
+            <h1 className="mt-4 font-display text-2xl font-extrabold tracking-tight text-[#16324F] sm:text-3xl">
+              Sign in to FutureZar
             </h1>
             <p className="mt-1.5 text-sm text-[#64748B]">
-              Sign in with your registered email address and password.
+              Enter your registered email and password to continue to your workspace.
             </p>
 
             {loading ? (
-              <div className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-6 text-sm font-medium text-[#64748B]">
-                <span className="h-5 w-5 animate-spin rounded-full border-2 border-[#EAF7FF] border-t-[#159BD7]" />
+              <div className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-6 text-sm font-medium text-[#64748B]">
+                <Loader2 className="h-5 w-5 animate-spin text-[#159BD7]" />
                 <span>Checking your session...</span>
               </div>
             ) : isAuthenticated && user && !emailVerified ? (
@@ -230,7 +235,7 @@ export default function LoginPage() {
                       Verify Your Email Address to Continue
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-[#64748B] break-words">
-                      Your account (<strong className="text-[#16324F]">{user.email}</strong>) has not been verified yet. Please check your inbox and spam folder for the verification link before accessing your portal.
+                      Your account (<strong className="text-[#16324F]">{user.email}</strong>) has not been verified yet. Please open the verification link sent to your inbox or spam folder.
                     </p>
 
                     {verificationFeedback && (
@@ -274,23 +279,21 @@ export default function LoginPage() {
                 </div>
               </div>
             ) : isAuthenticated && user && emailVerified ? (
-              <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
+              <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                   <div className="min-w-0 flex-1">
-                    <h2 className="font-display text-base font-bold text-emerald-900">Signed In</h2>
+                    <h2 className="font-display text-base font-bold text-emerald-950">Signed In</h2>
                     <p className="mt-1 text-xs text-emerald-800 break-words">
-                      Signed in as <strong>{user.email}</strong> (Email verified).
+                      Authenticated as <strong>{user.email}</strong>.
                     </p>
                     <div className="mt-4 flex flex-wrap gap-2">
                       <Button
                         size="sm"
                         variant="primary"
-                        onClick={() =>
-                          navigate(resolveLoginDestination(explicitRedirect, role))
-                        }
+                        onClick={() => navigate(resolveLoginDestination(explicitRedirect, role))}
                       >
-                        Open {getPortalLabelForRole(role)}
+                        Open {getPortalLabelForRole(role)} <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleLogout}>
                         <LogOut className="h-3.5 w-3.5" /> Sign Out
@@ -300,38 +303,56 @@ export default function LoginPage() {
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+              <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
                 {authError && (
-                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-medium text-rose-700">
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-medium text-rose-700"
+                  >
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>{authError}</span>
                   </div>
                 )}
 
                 <FormInput
+                  id="login-email"
                   label="Email Address"
                   type="email"
                   required
                   autoComplete="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (errors.email) setErrors((prev) => ({ ...prev, email: '' }));
+                  }}
                   error={errors.email}
-                  placeholder="name@example.in"
+                  placeholder="name@company.com"
                 />
 
                 <div>
-                  <label htmlFor="login-password" className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                    Password <span className="text-[#FF8A35]">*</span>
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="login-password" className="block text-sm font-semibold text-[#16324F]">
+                      Password <span className="text-[#FF8A35]">*</span>
+                    </label>
+                    <Link
+                      to="/forgot-password"
+                      className="text-xs font-semibold text-[#159BD7] hover:text-[#0F82B8] hover:underline"
+                    >
+                      Forgot password?
+                    </Link>
+                  </div>
                   <div className="relative">
                     <input
                       id="login-password"
                       type={showPassword ? 'text' : 'password'}
                       autoComplete="current-password"
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                      className={`w-full rounded-xl border bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] focus:outline-none focus:ring-2 ${
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (errors.password) setErrors((prev) => ({ ...prev, password: '' }));
+                      }}
+                      placeholder="Enter your password"
+                      className={`w-full rounded-xl border bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] placeholder-[#64748B]/70 transition-colors focus:outline-none focus:ring-2 ${
                         errors.password
                           ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200'
                           : 'border-[#E5EAF0] focus:border-[#159BD7] focus:ring-[#159BD7]/20'
@@ -341,110 +362,118 @@ export default function LoginPage() {
                       type="button"
                       onClick={() => setShowPassword((s) => !s)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#16324F]"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#64748B] hover:bg-[#F5F8FA] hover:text-[#16324F]"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
-                  {errors.password && <p className="mt-1 text-xs font-medium text-rose-600">{errors.password}</p>}
+                  {errors.password && (
+                    <p className="mt-1 text-xs font-medium text-rose-600">{errors.password}</p>
+                  )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="pt-0.5">
                   <FormCheckbox
                     id="remember-me"
                     checked={remember}
                     onChange={(e) => setRemember(e.target.checked)}
                     label="Keep me signed in on this device"
                   />
-                  <Link
-                    to="/forgot-password"
-                    className="shrink-0 text-xs font-semibold text-[#159BD7] hover:text-[#0F82B8]"
-                  >
-                    Forgot password?
-                  </Link>
                 </div>
 
                 <Button type="submit" variant="cta" size="lg" className="w-full" disabled={submitting}>
-                  {submitting ? 'Signing in...' : 'Sign In'} <ArrowRight className="h-4 w-4" />
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> Signing in...
+                    </>
+                  ) : (
+                    <>
+                      Sign In <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
                 </Button>
               </form>
             )}
 
-            <div className="mt-6 border-t border-[#E5EAF0] pt-5 text-center text-sm text-[#64748B]">
-              New to FutureZar?{' '}
-              <Link to="/register" className="font-semibold text-[#159BD7] hover:underline">
-                Create an account
-              </Link>
+            <div className="mt-6 space-y-3 border-t border-[#E5EAF0] pt-5 text-center">
+              <p className="text-sm text-[#64748B]">
+                New to FutureZar?{' '}
+                <Link to="/register" className="whitespace-nowrap font-semibold text-[#159BD7] hover:underline">
+                  Create an account
+                </Link>
+              </p>
+              <p className="text-[11px] text-[#64748B]">
+                Contributors, Vendors, Clients, Staff &amp; Administrators sign in here with role-based routing.
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Role Portal Preview Panel — Local DEV Only (removed in production) */}
+        {/* Local DEV Portal Shortcuts — Stripped Automatically in Production */}
         {import.meta.env.DEV && (
-        <div className="lg:col-span-6">
-          <div className="rounded-3xl border border-[#E5EAF0] bg-[#16324F] p-6 sm:p-8 text-white shadow-card">
-            <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-              Local Dev Quick Access
-            </span>
-            <h2 className="mt-3 font-display text-2xl font-bold">
-              Role Dashboard Previews
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              Local development shortcuts. All portals enforce verified account sign-in and role-based access control.
-            </p>
+          <div className="lg:col-span-6">
+            <div className="rounded-3xl border border-[#E5EAF0] bg-[#16324F] p-6 sm:p-8 text-white shadow-card">
+              <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
+                Local Dev Quick Access
+              </span>
+              <h2 className="mt-3 font-display text-2xl font-bold">Role Portal Previews</h2>
+              <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                Development-only shortcuts. Production builds enforce verified sign-in and strict role guards across every route.
+              </p>
 
-            <div className="mt-6 space-y-3">
-              {isDevDemoAllowed && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    activateDemoMode('Work Active');
-                    navigate('/candidate/dashboard');
-                  }}
-                  className="group flex w-full items-center justify-between gap-4 rounded-2xl border border-[#FF8A35]/50 bg-[#FF8A35]/15 p-4 text-left transition-all hover:border-[#FF8A35] hover:bg-[#FF8A35]/25"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF8A35] text-white">
-                      <UserCheck className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-display text-sm font-bold text-white">
-                        Launch DEV Demo Candidate Portal
-                      </div>
-                      <div className="text-xs text-orange-100 truncate">
-                        Dev-only synthetic candidate (17 pages + 11 lifecycle states • disabled in prod)
-                      </div>
-                    </div>
-                  </div>
-                  <ArrowRight className="h-4 w-4 shrink-0 text-[#FF8A35] transition-transform group-hover:translate-x-0.5" />
-                </button>
-              )}
-              {DEMO_ROLES.map((r) => {
-                const Icon = r.icon;
-                return (
-                  <Link
-                    key={r.to}
-                    to={r.to}
-                    className="group flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-white/5 p-4 transition-all hover:border-[#159BD7] hover:bg-white/10"
+              <div className="mt-6 space-y-3">
+                {isDevDemoAllowed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      activateDemoMode('Work Active');
+                      navigate('/candidate/dashboard');
+                    }}
+                    className="group flex w-full items-center justify-between gap-4 rounded-2xl border border-[#FF8A35]/50 bg-[#FF8A35]/15 p-4 text-left transition-all hover:border-[#FF8A35] hover:bg-[#FF8A35]/25"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${r.tone}`}>
-                        <Icon className="h-5 w-5" />
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF8A35] text-white">
+                        <UserCheck className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <div className="font-display text-sm font-bold text-white group-hover:text-[#EAF7FF]">
-                          {r.label}
+                        <div className="font-display text-sm font-bold text-white">
+                          Launch DEV Demo Contributor Portal
                         </div>
-                        <div className="text-xs text-slate-300 truncate">{r.desc}</div>
+                        <div className="text-xs text-orange-100 truncate">
+                          Dev-only synthetic account (disabled in production)
+                        </div>
                       </div>
                     </div>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#FF8A35]" />
-                  </Link>
-                );
-              })}
+                    <ArrowRight className="h-4 w-4 shrink-0 text-[#FF8A35] transition-transform group-hover:translate-x-0.5" />
+                  </button>
+                )}
+
+                {DEMO_ROLES.map((r) => {
+                  const Icon = r.icon;
+                  return (
+                    <Link
+                      key={r.to}
+                      to={r.to}
+                      className="group flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-white/5 p-4 transition-all hover:border-[#159BD7] hover:bg-white/10"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${r.tone}`}>
+                          <Icon className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-display text-sm font-bold text-white group-hover:text-[#EAF7FF]">
+                            {r.label}
+                          </div>
+                          <div className="text-xs text-slate-300 truncate">{r.desc}</div>
+                        </div>
+                      </div>
+                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#FF8A35]" />
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
         )}
       </div>
     </div>

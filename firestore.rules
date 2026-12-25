@@ -52,8 +52,16 @@ service cloud.firestore {
       return hasRole('vendor') || isApprovedActiveVendor();
     }
 
+    function isApprovedActiveCorporate() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && exists(/databases/$(database)/documents/approved_corporate_clients/$(uid()))
+        && get(/databases/$(database)/documents/approved_corporate_clients/$(uid())).data.get('status', '') == 'APPROVED'
+        && get(/databases/$(database)/documents/approved_corporate_clients/$(uid())).data.get('accountStatus', '') == 'ACTIVE';
+    }
+
     function isCorporate() {
-      return hasRole('corporate');
+      return hasRole('corporate') || isApprovedActiveCorporate();
     }
 
     function isHr() {
@@ -480,7 +488,7 @@ service cloud.firestore {
     // 5. corporate_clients/{clientId} — Corporate Client Records (Isolated per Client)
     // -------------------------------------------------------------------------
     match /corporate_clients/{clientId} {
-      allow read: if (isCorporate() && resource.data.ownerUid == uid())
+      allow read: if (isCorporate() && (clientId == uid() || (resource != null && resource.data.ownerUid == uid())))
         || hasAnyRole(['management', 'admin', 'super_admin']);
 
       allow create: if isCorporate()
@@ -1165,6 +1173,132 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // 13d. Corporate / Client Applications, Approval Registry & History
+    //      - Applicants submit `Pending` applications bound to their own Firebase Auth UID.
+    //      - Duplicate pending/approved applications are prevented atomically via
+    //        `corporate_application_locks/{applicantUid}`.
+    //      - Only verified Super Admin (`role == 'super_admin'`) may approve, reject,
+    //        request additional info, or create `approved_corporate_clients/{uid}` records.
+    //      - Approved clients activate ONLY after `email_verified == true`.
+    // -------------------------------------------------------------------------
+    match /corporate_application_locks/{applicantUid} {
+      allow read: if isOwner(applicantUid) || isSuperAdmin();
+
+      allow create: if isOwner(applicantUid)
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.applicationId is string
+        && existsAfter(/databases/$(database)/documents/corporate_applications/$(request.resource.data.applicationId))
+        && hasOnlyKeys(['applicantUid', 'applicationId', 'applicationRef', 'createdAt']);
+
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /corporate_applications/{applicationId} {
+      allow read: if isSuperAdmin()
+        || (isSignedIn() && resource != null && resource.data.applicantUid == uid());
+
+      allow create: if isSignedIn()
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.businessEmail == request.auth.token.email
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.activationStatus == 'NOT_APPROVED'
+        && !exists(/databases/$(database)/documents/corporate_application_locks/$(uid()))
+        && existsAfter(/databases/$(database)/documents/corporate_application_locks/$(uid()))
+        && hasNoProtectedKeys(request.resource.data)
+        && hasOnlyKeys([
+          'applicantUid',
+          'applicationRef',
+          'companyName',
+          'contactPerson',
+          'businessEmail',
+          'mobile',
+          'industry',
+          'companySize',
+          'location',
+          'projectSummary',
+          'status',
+          'activationStatus',
+          'submittedAt',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          isSuperAdmin()
+          && request.resource.data.applicantUid == resource.data.applicantUid
+          && request.resource.data.businessEmail == resource.data.businessEmail
+          && request.resource.data.applicationRef == resource.data.applicationRef
+          && request.resource.data.status in [
+            'Pending',
+            'Under Review',
+            'Approved',
+            'Rejected',
+            'Additional Information Required'
+          ]
+        ) || (
+          isOwner(resource.data.applicantUid)
+          && request.auth.token.get('email_verified', false) == true
+          && resource.data.status == 'Approved'
+          && resource.data.get('activationStatus', '') == 'AWAITING_CLIENT_LINK'
+          && resource.data.businessEmail == request.auth.token.email
+          && changedKeysOnly(['activationStatus', 'linkedUid', 'linkedAt', 'updatedAt'])
+          && request.resource.data.activationStatus == 'LINKED'
+          && request.resource.data.linkedUid == uid()
+        ) || (
+          isOwner(resource.data.applicantUid)
+          && resource.data.status == 'Additional Information Required'
+          && changedKeysOnly(['additionalInfoResponse', 'status', 'updatedAt'])
+          && request.resource.data.status == 'Pending'
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /corporate_application_history/{historyId} {
+      allow read: if isSuperAdmin()
+        || (isSignedIn() && resource != null && resource.data.applicantUid == uid());
+
+      allow create: if isSuperAdmin() || (
+        isSignedIn()
+        && request.resource.data.applicantUid == uid()
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.action in [
+          'APPLICATION_SUBMITTED',
+          'ADDITIONAL_INFO_SUBMITTED',
+          'CORPORATE_ACCOUNT_LINKED'
+        ]
+      );
+
+      allow update, delete: if false;
+    }
+
+    match /approved_corporate_clients/{clientUid} {
+      allow read: if isOwner(clientUid)
+        || isSuperAdmin()
+        || hasAnyRole(['admin', 'management']);
+
+      allow create: if isSuperAdmin();
+
+      allow update: if resource != null && (
+        isSuperAdmin()
+        || (
+          isOwner(clientUid)
+          && request.auth.token.get('email_verified', false) == true
+          && resource.data.status == 'APPROVED'
+          && resource.data.accountStatus == 'PENDING_ACTIVATION'
+          && resource.data.businessEmail == request.auth.token.email
+          && changedKeysOnly(['accountStatus', 'activatedAt', 'updatedAt'])
+          && request.resource.data.accountStatus == 'ACTIVE'
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
     // 14. Notifications & Support Tickets (Strict Ownership & Server-Controlled Writes)
     // -------------------------------------------------------------------------
     match /notifications/{notificationId} {
@@ -1274,8 +1408,386 @@ service cloud.firestore {
     match /platform_activity_logs/{logId} {
       allow read: if isSuperAdmin();
       allow create: if (isSuperAdmin() || isInternalStaff() || isActiveStaff() || isVendor())
-        && request.resource.data.actorUid == uid();
+        && request.resource.data.actorUid == uid()
+        && (!request.resource.data.action.matches('^DATASET_.*') || isAdminOrAbove());
       allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 16. Phase 2 — Dataset Projects, Recording Tasks & Candidate Task Assignments
+    //     Strict Security & Privacy Controls:
+    //     - `dataset_projects`: Admin / Super Admin ONLY (protects sensitive client owner details).
+    //     - `dataset_tasks`: Admin / Super Admin OR explicitly assigned candidate ONLY.
+    //     - `dataset_task_assignments`: Deterministic ID `{taskId}_{candidateUid}`; sanitized
+    //       candidate-safe fields only (never contains client ownerEmail / ownerOrganization);
+    //       candidates read only their own assignments and can NEVER edit ownershipType,
+    //       approvalStatus, qcStatus, or mark tasks Completed/Submitted.
+    // -------------------------------------------------------------------------
+    match /dataset_projects/{projectId} {
+      allow read: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && request.resource.data.createdByUid == uid()
+        && hasOnlyKeys([
+          'name',
+          'description',
+          'category',
+          'language',
+          'instructions',
+          'ownershipType',
+          'ownerName',
+          'ownerOrganization',
+          'ownerEmail',
+          'recordingRequirements',
+          'deadline',
+          'status',
+          'createdByUid',
+          'createdByEmail',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && changedKeysExclude(['createdAt', 'createdByUid', 'createdByEmail']);
+
+      allow delete: if false;
+    }
+
+    match /dataset_tasks/{taskId} {
+      allow read: if isAdminOrAbove()
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/dataset_task_assignments/$(taskId + '_' + uid()))
+        );
+
+      allow create: if isAdminOrAbove()
+        && request.resource.data.projectId is string
+        && exists(/databases/$(database)/documents/dataset_projects/$(request.resource.data.projectId))
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && request.resource.data.createdByUid == uid()
+        && hasOnlyKeys([
+          'projectId',
+          'projectName',
+          'projectCategory',
+          'ownershipType',
+          'title',
+          'instructions',
+          'language',
+          'expectedDurationMinutes',
+          'recordingRequirements',
+          'deadline',
+          'status',
+          'createdByUid',
+          'createdByEmail',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && request.resource.data.projectId == resource.data.projectId
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && changedKeysExclude(['projectId', 'createdAt', 'createdByUid', 'createdByEmail']);
+
+      allow delete: if false;
+    }
+
+    match /dataset_task_assignments/{assignmentId} {
+      allow read: if isAdminOrAbove()
+        || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow create: if isAdminOrAbove()
+        && request.resource.data.projectId is string
+        && request.resource.data.taskId is string
+        && request.resource.data.candidateUid is string
+        && assignmentId == request.resource.data.taskId + '_' + request.resource.data.candidateUid
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.status in ['Pending', 'Assigned']
+        && request.resource.data.qcStatus == 'NOT_SUBMITTED'
+        && request.resource.data.approvalStatus == 'Pending'
+        && request.resource.data.assignedByUid == uid()
+        && hasOnlyKeys([
+          'projectId',
+          'projectName',
+          'projectCategory',
+          'ownershipType',
+          'taskId',
+          'taskTitle',
+          'taskInstructions',
+          'language',
+          'expectedDurationMinutes',
+          'recordingRequirements',
+          'deadline',
+          'candidateUid',
+          'candidateId',
+          'candidateName',
+          'candidateEmail',
+          'status',
+          'qcStatus',
+          'approvalStatus',
+          'adminNotes',
+          'candidateNotes',
+          'assignedByUid',
+          'assignedByEmail',
+          'assignedAt',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if resource != null && (
+        (
+          (isAdminOrAbove() || hasStaffPermission('qc.review'))
+          && request.resource.data.candidateUid == resource.data.candidateUid
+          && request.resource.data.taskId == resource.data.taskId
+          && request.resource.data.projectId == resource.data.projectId
+          && request.resource.data.ownershipType == resource.data.ownershipType
+          && request.resource.data.status in [
+            'Pending',
+            'Assigned',
+            'In Progress',
+            'Submitted',
+            'Revision Requested',
+            'Rejected',
+            'Completed'
+          ]
+          && changedKeysExclude(['candidateUid', 'taskId', 'projectId', 'ownershipType', 'createdAt', 'assignedAt', 'assignedByUid', 'assignedByEmail'])
+        ) || (
+          isSignedIn()
+          && resource.data.candidateUid == uid()
+          && (isCandidate() || tokenRole() == null)
+          && resource.data.status in ['Pending', 'Assigned', 'In Progress', 'Revision Requested']
+          && request.resource.data.status == 'In Progress'
+          && changedKeysOnly(['status', 'candidateNotes', 'startedAt', 'updatedAt'])
+        ) || (
+          isSignedIn()
+          && resource.data.candidateUid == uid()
+          && (isCandidate() || tokenRole() == null)
+          && resource.data.status in ['Pending', 'Assigned', 'In Progress', 'Revision Requested']
+          && request.resource.data.status == 'Submitted'
+          && request.resource.data.latestSubmissionId == assignmentId
+          && existsAfter(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId))
+          && changedKeysOnly(['status', 'candidateNotes', 'latestSubmissionId', 'submittedAt', 'updatedAt'])
+        )
+      );
+
+      allow delete: if isAdminOrAbove();
+    }
+
+    // -------------------------------------------------------------------------
+    // 17. Phase 3 — Dataset Video Submission Metadata (`dataset_video_submissions`)
+    //     Strict Security & Storage Invariants:
+    //     - Metadata ONLY (zero binary video fields, zero data:/blob: URLs).
+    //     - Deterministic doc ID `{taskId}_{candidateUid}` matching `dataset_task_assignments`
+    //       prevents duplicate submissions atomically.
+    //     - Candidate can ONLY create once for their own active assignment with fixed
+    //       `qcStatus == 'PENDING_QC'` and `approvalStatus == 'Pending'`.
+    //     - Candidate can NEVER edit QC status, approval status, admin fields, or overwrite/delete.
+    // -------------------------------------------------------------------------
+    match /dataset_video_submissions/{submissionId} {
+      allow read: if isSuperAdmin()
+        || hasStaffPermission('qc.review')
+        || isAdminOrAbove()
+        || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow create: if isSignedIn()
+        && (isCandidate() || tokenRole() == null)
+        && request.resource.data.assignmentId is string
+        && request.resource.data.taskId is string
+        && request.resource.data.projectId is string
+        && request.resource.data.candidateUid == uid()
+        && submissionId == request.resource.data.assignmentId
+        && submissionId == request.resource.data.taskId + '_' + uid()
+        && exists(/databases/$(database)/documents/dataset_task_assignments/$(submissionId))
+        && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.candidateUid == uid()
+        && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.projectId == request.resource.data.projectId
+        && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.taskId == request.resource.data.taskId
+        && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.ownershipType == request.resource.data.ownershipType
+        && get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data.status in ['Pending', 'Assigned', 'In Progress']
+        && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
+        && request.resource.data.storageProvider == 'backblaze_b2'
+        && request.resource.data.storageStatus == 'UPLOADED'
+        && request.resource.data.storageBucket is string
+        && request.resource.data.storageBucket.size() > 0
+        && request.resource.data.storageBucket.size() <= 128
+        && request.resource.data.storageObjectKey is string
+        && request.resource.data.storageObjectKey.size() > 10
+        && request.resource.data.storageObjectKey.size() <= 512
+        && request.resource.data.storageObjectKey.matches('^datasets/.*')
+        && request.resource.data.mimeType is string
+        && request.resource.data.mimeType.matches('^video/(webm|mp4|quicktime)(;.*)?$')
+        && request.resource.data.fileSizeBytes is number
+        && request.resource.data.fileSizeBytes >= 1024
+        && request.resource.data.fileSizeBytes <= 524288000
+        && request.resource.data.durationSec is number
+        && request.resource.data.durationSec > 0
+        && request.resource.data.durationSec <= 7200
+        && request.resource.data.qcStatus == 'PENDING_QC'
+        && request.resource.data.approvalStatus == 'Pending'
+        && hasOnlyKeys([
+          'assignmentId',
+          'projectId',
+          'projectName',
+          'taskId',
+          'taskTitle',
+          'ownershipType',
+          'language',
+          'candidateUid',
+          'candidateId',
+          'candidateName',
+          'candidateEmail',
+          'storageProvider',
+          'storageBucket',
+          'storageObjectKey',
+          'storageEtag',
+          'storageStatus',
+          'mimeType',
+          'codec',
+          'fileExtension',
+          'fileSizeBytes',
+          'durationSec',
+          'width',
+          'height',
+          'hasAudio',
+          'cameraFacingMode',
+          'recordedAtClientIso',
+          'candidateNotes',
+          'qcStatus',
+          'approvalStatus',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if (isSuperAdmin() || hasStaffPermission('qc.review'))
+        && resource != null
+        && request.resource.data.assignmentId == resource.data.assignmentId
+        && request.resource.data.candidateUid == resource.data.candidateUid
+        && request.resource.data.taskId == resource.data.taskId
+        && request.resource.data.projectId == resource.data.projectId
+        && request.resource.data.ownershipType == resource.data.ownershipType
+        && request.resource.data.storageObjectKey == resource.data.storageObjectKey
+        && request.resource.data.qcStatus in [
+          'PENDING_QC',
+          'UNDER_REVIEW',
+          'APPROVED',
+          'REJECTED',
+          'REVISION_REQUESTED'
+        ]
+        && changedKeysExclude([
+          'assignmentId',
+          'candidateUid',
+          'taskId',
+          'projectId',
+          'ownershipType',
+          'storageProvider',
+          'storageBucket',
+          'storageObjectKey',
+          'createdAt'
+        ]);
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 18. Phase 4 — Immutable QC Review Audit History (`dataset_qc_history`)
+    //     - Super Admin / explicitly authorized QC staff can create append-only logs.
+    //     - Candidates can read ONLY their own submission QC history.
+    //     - Updates & deletes are permanently denied for everyone.
+    // -------------------------------------------------------------------------
+    match /dataset_qc_history/{historyId} {
+      allow read: if isSuperAdmin()
+        || hasStaffPermission('qc.review')
+        || isAdminOrAbove()
+        || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow create: if (isSuperAdmin() || hasStaffPermission('qc.review'))
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.submissionId is string
+        && request.resource.data.candidateUid is string
+        && request.resource.data.newQcStatus in [
+          'PENDING_QC',
+          'UNDER_REVIEW',
+          'APPROVED',
+          'REJECTED',
+          'REVISION_REQUESTED'
+        ]
+        && hasOnlyKeys([
+          'submissionId',
+          'assignmentId',
+          'projectId',
+          'taskId',
+          'candidateUid',
+          'action',
+          'previousQcStatus',
+          'newQcStatus',
+          'reason',
+          'qcNotes',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'revisionNumber',
+          'createdAt'
+        ]);
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 19. Phase 4 — Server-Only Upload Sessions (`dataset_upload_sessions`)
+    //     Strictly written & read by Cloudflare Worker via Firebase service account.
+    // -------------------------------------------------------------------------
+    match /dataset_upload_sessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 20. Phase 4 — Spark-Compatible Corporate Project Briefs (`corporate_project_requests`)
+    //     - Approved active Corporate clients can submit & read ONLY their own CLIENT_PROJECT briefs.
+    //     - Admin / Super Admin can read and review all corporate project requests.
+    // -------------------------------------------------------------------------
+    match /corporate_project_requests/{requestId} {
+      allow read: if isAdminOrAbove()
+        || (isCorporate() && resource != null && resource.data.clientUid == uid());
+
+      allow create: if isCorporate()
+        && request.resource.data.clientUid == uid()
+        && request.resource.data.ownershipType == 'CLIENT_PROJECT'
+        && request.resource.data.status == 'SUBMITTED_FOR_REVIEW'
+        && hasOnlyKeys([
+          'clientUid',
+          'clientEmail',
+          'companyName',
+          'ownershipType',
+          'title',
+          'industry',
+          'description',
+          'workType',
+          'workMode',
+          'location',
+          'requiredWorkers',
+          'startDate',
+          'endDate',
+          'specialRequirements',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && request.resource.data.clientUid == resource.data.clientUid
+        && request.resource.data.ownershipType == 'CLIENT_PROJECT'
+        && changedKeysExclude(['clientUid', 'ownershipType', 'createdAt']);
+
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------

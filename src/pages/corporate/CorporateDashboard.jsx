@@ -37,9 +37,9 @@ import { runValidators, validateRequired } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useAuth } from '../../context/AuthContext';
 import {
-  callGetCorporatePortalData,
-  callSubmitCorporateProjectBrief,
-} from '../../services/partnerPortalService';
+  fetchCorporatePortalDataSpark,
+  submitCorporateProjectBriefSpark,
+} from '../../services/corporatePortalSparkService';
 
 const NAV_GROUPS = [
   {
@@ -76,9 +76,9 @@ export default function CorporateDashboard() {
   const [liveCorpProfile, setLiveCorpProfile] = useState(import.meta.env.DEV ? corporateProfile : null);
 
   useEffect(() => {
-    if (!isCorporateLive) return;
+    if (!isCorporateLive || !user?.uid) return;
     let active = true;
-    callGetCorporatePortalData()
+    fetchCorporatePortalDataSpark(user.uid)
       .then((res) => {
         if (!active || !res?.ok) return;
         if (res.profile) {
@@ -92,33 +92,17 @@ export default function CorporateDashboard() {
             companySize: res.profile.companySize || '—',
           });
         }
-        if (Array.isArray(res.projects) && res.projects.length > 0) {
-          setProjects(
-            res.projects.map((p) => ({
-              id: p.projectId || p.id,
-              title: p.title || 'Project',
-              industry: p.industry || 'AI Training',
-              workType: 'Structured Capture',
-              workMode: p.workMode || 'Hybrid',
-              location: p.location || 'Pan-India',
-              workersAllocated:
-                res.operationalSummaries?.find((s) => s.projectId === (p.projectId || p.id))
-                  ?.assignedWorkers || 0,
-              requiredWorkers: p.requiredWorkers || 20,
-              startDate: p.startDate || '—',
-              endDate: p.endDate || '—',
-              qaPassRate: 'Monitored',
-              completion: 50,
-              status: p.status || 'ACTIVE',
-            }))
-          );
+        if (Array.isArray(res.projects)) {
+          if (res.projects.length > 0 || !import.meta.env.DEV) {
+            setProjects(res.projects);
+          }
         }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [isCorporateLive]);
+  }, [isCorporateLive, user?.uid, user?.displayName, user?.email]);
 
   // Submit New Project Form
   const [newProj, setNewProj] = useState({
@@ -153,22 +137,29 @@ export default function CorporateDashboard() {
     if (Object.keys(errs).length > 0) return;
 
     let createdId = `CRP-PRJ-0${projects.length + 1}`;
-    if (!import.meta.env.DEV || (user && role === 'corporate')) {
+    if (!import.meta.env.DEV || (user && ['corporate', 'admin', 'super_admin'].includes(role || ''))) {
       try {
-        const res = await callSubmitCorporateProjectBrief({
-          title: newProj.title.trim(),
-          industry: newProj.industry,
-          description: newProj.description.trim(),
-          workMode: newProj.workMode,
-          location: newProj.location.trim(),
-          requiredWorkers: Number(newProj.requiredWorkers) || 20,
-        });
+        const res = await submitCorporateProjectBriefSpark(
+          {
+            title: newProj.title.trim(),
+            industry: newProj.industry,
+            description: newProj.description.trim(),
+            workType: newProj.workType.trim(),
+            workMode: newProj.workMode,
+            location: newProj.location.trim(),
+            requiredWorkers: Number(newProj.requiredWorkers) || 20,
+            startDate: newProj.startDate,
+            endDate: newProj.endDate,
+            specialRequirements: newProj.specialRequirements.trim(),
+          },
+          { companyName: liveCorpProfile?.companyName || '' }
+        );
         createdId = res.requestId || createdId;
       } catch (err) {
         setProjErrors({
           title:
             err?.message ||
-            'Corporate project brief submission requires deployed Cloud Functions v2 (Blaze plan).',
+            'Unable to save corporate project brief to Cloud Firestore. Ensure your corporate account is approved and active.',
         });
         return;
       }

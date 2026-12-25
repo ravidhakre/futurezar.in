@@ -4,12 +4,11 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
-  Eye,
-  EyeOff,
   KeyRound,
   Loader2,
 } from 'lucide-react';
 import Button from '../../components/common/Button';
+import { PasswordField } from '../../components/auth/GuidedStepHeader';
 import {
   confirmPasswordResetWithCode,
   evaluatePasswordStrength,
@@ -19,7 +18,7 @@ import {
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 export default function ResetPasswordPage() {
-  useDocumentTitle('Reset Password');
+  useDocumentTitle('Set New Password — FutureZar');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const oobCode = searchParams.get('oobCode');
@@ -30,8 +29,6 @@ export default function ResetPasswordPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const strength = evaluatePasswordStrength(newPassword);
@@ -94,7 +91,7 @@ export default function ResetPasswordPage() {
 
   return (
     <div className="mx-auto max-w-md">
-      <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-8">
+      <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-9">
         {stage === 'verifying' && (
           <div className="py-8 text-center">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7]">
@@ -110,33 +107,33 @@ export default function ResetPasswordPage() {
         )}
 
         {stage === 'invalid' && (
-          <div className="py-6 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
+          <div className="py-4 text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 ring-8 ring-amber-50/60">
               <AlertCircle className="h-7 w-7" />
             </div>
-            <h1 className="mt-4 font-display text-2xl font-extrabold text-[#16324F]">
+            <h1 className="mt-5 font-display text-2xl font-extrabold text-[#16324F]">
               Reset Link Expired or Invalid
             </h1>
             <p className="mt-2 text-sm text-[#64748B]">
               {errorMessage || 'This password reset link is invalid, expired, or has already been used.'}
             </p>
             <div className="mt-6 flex flex-col gap-2.5">
-              <Button to="/forgot-password" variant="cta" className="w-full">
+              <Button to="/forgot-password" variant="cta" size="lg" className="w-full">
                 Request New Reset Link
               </Button>
-              <Button to="/login" variant="outline" className="w-full">
-                Back to Login
+              <Button to="/login" variant="outline" size="md" className="w-full">
+                Back to Sign In
               </Button>
             </div>
           </div>
         )}
 
         {stage === 'success' && (
-          <div className="py-6 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+          <div className="py-4 text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 ring-8 ring-emerald-50/60">
               <CheckCircle2 className="h-7 w-7" />
             </div>
-            <h1 className="mt-4 font-display text-2xl font-extrabold text-[#16324F]">
+            <h1 className="mt-5 font-display text-2xl font-extrabold text-[#16324F]">
               Password Updated Successfully
             </h1>
             <p className="mt-2 text-sm text-[#64748B]">
@@ -148,17 +145,17 @@ export default function ResetPasswordPage() {
               className="mt-6 w-full"
               onClick={() => navigate('/login', { replace: true })}
             >
-              Go to Login <ArrowRight className="h-4 w-4" />
+              Go to Sign In <ArrowRight className="h-4 w-4" />
             </Button>
           </div>
         )}
 
         {stage === 'form' && (
           <>
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7]">
               <KeyRound className="h-5 w-5" />
             </div>
-            <h1 className="mt-4 font-display text-2xl font-extrabold text-[#16324F]">
+            <h1 className="mt-4 font-display text-2xl font-extrabold tracking-tight text-[#16324F]">
               Set a New Password
             </h1>
             {targetEmail && (
@@ -168,89 +165,44 @@ export default function ResetPasswordPage() {
             )}
 
             {errorMessage && (
-              <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-medium text-rose-700">
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-medium text-rose-700"
+              >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{errorMessage}</span>
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-              <div>
-                <label htmlFor="reset-new-pw" className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                  New Password <span className="text-[#FF8A35]">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    id="reset-new-pw"
-                    type={showNew ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] focus:border-[#159BD7] focus:outline-none focus:ring-2 focus:ring-[#159BD7]/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNew((s) => !s)}
-                    aria-label={showNew ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#16324F]"
-                  >
-                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                {newPassword && (
-                  <div className="mt-2 flex items-center justify-between text-xs">
-                    <span className="text-[#64748B]">Strength:</span>
-                    <span
-                      className={`font-bold ${
-                        strength.score >= 4
-                          ? 'text-emerald-600'
-                          : strength.score === 3
-                            ? 'text-amber-600'
-                            : 'text-rose-600'
-                      }`}
-                    >
-                      {strength.label}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="reset-confirm-pw" className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                  Confirm New Password <span className="text-[#FF8A35]">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    id="reset-confirm-pw"
-                    type={showConfirm ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] focus:border-[#159BD7] focus:outline-none focus:ring-2 focus:ring-[#159BD7]/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirm((s) => !s)}
-                    aria-label={showConfirm ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#16324F]"
-                  >
-                    {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
+              <PasswordField
+                id="reset-new-pw"
+                label="New Password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                showStrength
+              />
+              <PasswordField
+                id="reset-confirm-pw"
+                label="Confirm New Password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+              />
               <Button type="submit" variant="cta" size="lg" className="w-full" disabled={submitting}>
-                {submitting ? 'Updating Password...' : 'Update Password'}
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Updating Password...
+                  </>
+                ) : (
+                  'Update Password'
+                )}
               </Button>
             </form>
 
-            <div className="mt-5 text-center">
+            <div className="mt-6 border-t border-[#E5EAF0] pt-5 text-center">
               <Link to="/login" className="text-xs font-semibold text-[#159BD7] hover:underline">
-                Back to Login
+                Back to Sign In
               </Link>
             </div>
           </>
