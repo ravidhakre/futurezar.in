@@ -75,14 +75,17 @@ const CorporateApplicationReviewPanel = lazy(() => import('./CorporateApplicatio
 const NAV_GROUPS = [
   {
     title: 'COMMAND CENTER',
+    accent: 'navy',
     items: [
       { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
       { id: 'staff', label: 'Staff Management', icon: Users },
-      { id: 'roles', label: 'Role & Permission Management', icon: KeyRound },
+      { id: 'roles', label: 'Roles & Permissions', icon: KeyRound },
     ],
   },
   {
     title: 'FUTUREZAR DATASETS',
+    badge: 'Part 1',
+    accent: 'sky',
     items: [
       { id: 'dataset-projects', label: 'Dataset Projects & Tasks', icon: Database },
       { id: 'video-qc', label: 'Video QC Review', icon: Video },
@@ -90,18 +93,22 @@ const NAV_GROUPS = [
     ],
   },
   {
-    title: 'WORK REPORTS & RECORDING APP',
+    title: 'CLIENT PROJECTS',
+    badge: 'Part 2',
+    accent: 'orange',
     items: [
-      { id: 'report-upload', label: 'Work Report Upload Center', icon: FileSpreadsheet },
+      { id: 'report-upload', label: 'Excel Upload Center', icon: FileSpreadsheet },
       { id: 'upload-history', label: 'Upload History', icon: History },
-      { id: 'unmatched-reports', label: 'Unmatched Report Records', icon: AlertTriangle },
-      { id: 'candidate-reports', label: 'Candidate Report Overview', icon: FileBarChart2 },
+      { id: 'unmatched-reports', label: 'Unmatched Reports', icon: AlertTriangle },
+      { id: 'candidate-reports', label: 'Candidate Reports', icon: FileBarChart2 },
       { id: 'recording-app', label: 'Recording App Settings', icon: Smartphone },
-      { id: 'instructions', label: 'Instruction & Tutorial Management', icon: BookOpen },
+      { id: 'instructions', label: '22-Language Guides', icon: BookOpen },
     ],
   },
   {
     title: 'WORKFORCE & TEAMS',
+    badge: 'Part 3',
+    accent: 'default',
     items: [
       { id: 'candidates', label: 'Candidate Management', icon: UserCheck },
       { id: 'hr', label: 'HR Management', icon: Briefcase },
@@ -110,9 +117,10 @@ const NAV_GROUPS = [
   },
   {
     title: 'PARTNERS & COMPLIANCE',
+    accent: 'default',
     items: [
       { id: 'vendors', label: 'Vendor Management', icon: Building2 },
-      { id: 'corporate', label: 'Corporate Client Management', icon: ShieldCheck },
+      { id: 'corporate', label: 'Corporate Clients', icon: ShieldCheck },
       { id: 'kyc', label: 'KYC Management', icon: ShieldAlert },
       { id: 'finance', label: 'Finance & Withdrawals', icon: CreditCard },
       { id: 'support', label: 'Support Management', icon: HelpCircle },
@@ -120,6 +128,7 @@ const NAV_GROUPS = [
   },
   {
     title: 'GOVERNANCE',
+    accent: 'default',
     items: [
       { id: 'settings', label: 'Platform Settings', icon: Settings },
       { id: 'logs', label: 'Activity Logs', icon: ScrollText },
@@ -128,6 +137,7 @@ const NAV_GROUPS = [
   },
   {
     title: 'ACCOUNT SETTINGS',
+    accent: 'default',
     items: [
       { id: 'account-overview', label: 'My Account', icon: User },
       { id: 'account-profile', label: 'Personal Information', icon: UserCog },
@@ -180,7 +190,9 @@ export default function SuperAdminDashboard() {
   const [detailHr, setDetailHr] = useState(null);
 
   const notify = useCallback((msg) => {
-    setToast(msg);
+    const text = typeof msg === 'string' ? msg : msg?.text || '';
+    if (!text) return;
+    setToast(text);
     setTimeout(() => setToast(''), 5000);
   }, []);
 
@@ -320,9 +332,9 @@ export default function SuperAdminDashboard() {
       notifications={[]}
     >
       {toast && (
-        <div className="mb-5 flex items-center justify-between rounded-2xl border border-[#159BD7]/30 bg-[#EAF7FF] px-4 py-3 text-sm font-semibold text-[#16324F]">
+        <div className="mb-4 flex items-center justify-between rounded-2xl border border-[#159BD7]/30 bg-white/85 px-4 py-2.5 text-xs font-semibold text-[#16324F] shadow-sm backdrop-blur-md">
           <span>{toast}</span>
-          <button type="button" onClick={() => setToast('')} className="text-xs font-bold underline">
+          <button type="button" onClick={() => setToast('')} className="text-[11px] font-bold text-[#159BD7] hover:underline">
             Dismiss
           </button>
         </div>
@@ -330,59 +342,207 @@ export default function SuperAdminDashboard() {
 
       {/* 1. OVERVIEW DASHBOARD */}
       {activeTab === 'overview' && (
-        <div className="space-y-6">
-          <div className="flex flex-col justify-between gap-4 rounded-3xl bg-[#16324F] p-6 text-white shadow-card md:flex-row md:items-center">
-            <div>
-              <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-                Super Admin Root Authority • Live Cloud Firestore (Spark)
+        <div className="space-y-5">
+          {/* Compact Frosted Glass Hero */}
+          <div className="fz-glass-hero flex flex-col justify-between gap-4 rounded-2xl p-4 text-white sm:p-5 md:flex-row md:items-center">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] backdrop-blur-md">
+                Super Admin Root Authority • Live Cloud Firestore
               </span>
-              <h1 className="mt-2.5 font-display text-2xl font-extrabold sm:text-3xl">
+              <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
                 FutureZar Platform Command Center
               </h1>
-              <p className="mt-1 text-sm text-slate-300">
-                Real-time telemetry across candidates, staff, teams, task assignments, compliance, and platform governance.
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
+                Unified control across FutureZar Owned Datasets, Client Project Reports, Workforce, Vendors, and Corporate Approvals.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button variant="primary" size="sm" onClick={() => setActiveTab('dataset-projects')}>
+                <Database className="h-3.5 w-3.5" /> Dataset Projects
+              </Button>
               <Button variant="cta" size="sm" onClick={() => setActiveTab('report-upload')}>
-                Upload Excel Report
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Upload Excel
               </Button>
-              <Button variant="primary" size="sm" onClick={() => setActiveTab('recording-app')}>
-                Recording App &amp; Guides
-              </Button>
-              <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('candidates')}>
-                Candidates
+              <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('video-qc')}>
+                <Video className="h-3.5 w-3.5" /> Video QC
               </Button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {/* 3-Part Separated Platform Workspace Hub */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {/* PART 1: FUTUREZAR OWNED DATASETS */}
+            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#159BD7]/25 p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#159BD7]/25 bg-[#159BD7]/12 text-[#0E76A8]">
+                    <Database className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[#0E76A8]">
+                      Part 1 • Own Datasets
+                    </div>
+                    <h2 className="truncate font-display text-sm font-bold text-[#16324F]">
+                      FutureZar Owned Datasets
+                    </h2>
+                  </div>
+                </div>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#159BD7]/12 px-2 py-0.5 text-[10px] font-bold text-[#0E76A8]">
+                  B2 + QC
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#64748B]">
+                Create projects &amp; recording tasks, review candidate videos in Manual QC, and export approved datasets.
+              </p>
+              <div className="mt-3.5 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('dataset-projects')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-[#159BD7]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#0E76A8] transition hover:bg-[#159BD7] hover:text-white"
+                >
+                  <Database className="h-3.5 w-3.5" /> Projects &amp; Tasks
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('video-qc')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7]/50 hover:bg-[#EAF7FF]"
+                >
+                  <Video className="h-3.5 w-3.5 text-[#159BD7]" /> Video QC Review
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('dataset-library')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7]/50 hover:bg-[#EAF7FF]"
+                >
+                  <FolderArchive className="h-3.5 w-3.5 text-[#159BD7]" /> Dataset Library
+                </button>
+              </div>
+            </div>
+
+            {/* PART 2: CLIENT PROJECTS & EXTERNAL RECORDING */}
+            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#FF8A35]/25 p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#FF8A35]/25 bg-[#FF8A35]/12 text-[#D96814]">
+                    <FileSpreadsheet className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[#D96814]">
+                      Part 2 • Client Flow
+                    </div>
+                    <h2 className="truncate font-display text-sm font-bold text-[#16324F]">
+                      Client Projects &amp; Reports
+                    </h2>
+                  </div>
+                </div>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#FF8A35]/12 px-2 py-0.5 text-[10px] font-bold text-[#D96814]">
+                  {workspace.workReportBatches.length} batches
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#64748B]">
+                Import client Excel recording reports, manage the external recording app link, and maintain 22-language guides.
+              </p>
+              <div className="mt-3.5 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('report-upload')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-[#FF8A35]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#C2590C] transition hover:bg-[#FF8A35] hover:text-white"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Excel Upload Center
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('recording-app')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#FF8A35]/50 hover:bg-[#FFF5EC]"
+                >
+                  <Smartphone className="h-3.5 w-3.5 text-[#FF8A35]" /> Recording App
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('instructions')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#FF8A35]/50 hover:bg-[#FFF5EC]"
+                >
+                  <BookOpen className="h-3.5 w-3.5 text-[#FF8A35]" /> 22-Lang Guides
+                </button>
+              </div>
+            </div>
+
+            {/* PART 3: WORKFORCE, VENDORS & CORPORATE CLIENTS */}
+            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#16324F]/15 p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#16324F]/15 bg-[#16324F]/10 text-[#16324F]">
+                    <Building2 className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[#475569]">
+                      Part 3 • People &amp; Approvals
+                    </div>
+                    <h2 className="truncate font-display text-sm font-bold text-[#16324F]">
+                      Workforce, Vendors &amp; Clients
+                    </h2>
+                  </div>
+                </div>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#16324F]/10 px-2 py-0.5 text-[10px] font-bold text-[#16324F]">
+                  {workspace.vendors.length}V • {workspace.corporateClients.length}C
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#64748B]">
+                Manage contributors, allocate HR staff, approve Vendor/Partner agencies, and review Corporate Client applications.
+              </p>
+              <div className="mt-3.5 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('candidates')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-[#16324F]/8 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-[#16324F] hover:text-white"
+                >
+                  <UserCheck className="h-3.5 w-3.5" /> Candidates ({metrics.totalCandidates})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('vendors')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-slate-100"
+                >
+                  <Building2 className="h-3.5 w-3.5 text-[#159BD7]" /> Vendors
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('corporate')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-slate-100"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#0E76A8]" /> Corporate Review
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Total Candidates" value={String(metrics.totalCandidates)} subtitle={`${metrics.activeCandidates} active`} tone="sky" icon={UserCheck} />
             <KpiCard label="Pending Verification" value={String(metrics.pendingVerification)} subtitle="Registration / HR queue" tone="orange" icon={Clock} />
             <KpiCard label="Total Staff / Active" value={`${metrics.totalStaff} / ${metrics.activeStaff}`} subtitle="Super Admin provisioned" tone="navy" icon={Users} />
             <KpiCard label="HR Pending Tasks" value={String(metrics.hrPendingTasks)} subtitle="Open HR task items" tone="orange" icon={Briefcase} />
-            <KpiCard label="Assigned / Unassigned Candidates" value={`${metrics.assignedCandidates} / ${metrics.unassignedCandidates}`} subtitle="HR allocation split" tone="sky" icon={Activity} />
+            <KpiCard label="Assigned / Unassigned" value={`${metrics.assignedCandidates} / ${metrics.unassignedCandidates}`} subtitle="HR allocation split" tone="sky" icon={Activity} />
             <KpiCard label="Pending KYC Reviews" value={String(metrics.pendingKyc)} subtitle="Live Firestore queue" tone="navy" icon={ShieldAlert} />
             <KpiCard label="Pending Support Tickets" value={String(metrics.pendingSupport)} subtitle="Open / In Progress" tone="orange" icon={HelpCircle} />
             <KpiCard label="Task Completion Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks} of ${metrics.totalTasks} tasks approved`} tone="sky" icon={CheckCircle2} />
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Registered Candidates</h2>
+                <h2 className="font-display text-sm font-bold text-[#16324F] sm:text-base">Recent Registered Candidates</h2>
                 <Button size="sm" variant="ghost" onClick={() => setActiveTab('candidates')}>Manage All</Button>
               </div>
-              <div className="mt-4 space-y-2.5">
+              <div className="mt-3.5 space-y-2">
                 {workspace.candidates.length === 0 ? (
                   <p className="text-xs text-[#64748B]">No registered candidates in Firestore yet.</p>
                 ) : (
                   workspace.candidates.slice(0, 5).map((c) => (
-                    <div key={c.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
-                      <div>
-                        <div className="font-bold text-[#16324F]">{c.fullName || c.email}</div>
-                        <div className="text-[#64748B]">{c.email || '—'} • {c.mobile || '—'}</div>
-                        <div className="text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • Staff: {c.assignedStaffName || c.assignedHrName || 'Unassigned'}</div>
+                    <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-2.5 text-xs backdrop-blur-sm transition hover:bg-white/95">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[#16324F]">{c.fullName || c.email}</div>
+                        <div className="truncate text-[11px] text-[#64748B]">{c.email || '—'} • {c.mobile || '—'}</div>
+                        <div className="truncate text-[11px] text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • Staff: {c.assignedStaffName || c.assignedHrName || 'Unassigned'}</div>
                       </div>
                       <Badge autoStatus>{c.lifecycleState || 'Registration Pending'}</Badge>
                     </div>
@@ -393,18 +553,18 @@ export default function SuperAdminDashboard() {
 
             <Card>
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-[#16324F]">Recent Excel Report Uploads</h2>
+                <h2 className="font-display text-sm font-bold text-[#16324F] sm:text-base">Recent Excel Report Uploads</h2>
                 <Button size="sm" variant="ghost" onClick={() => setActiveTab('report-upload')}>Upload Center</Button>
               </div>
-              <div className="mt-4 space-y-2.5">
+              <div className="mt-3.5 space-y-2">
                 {workspace.workReportBatches.length === 0 ? (
-                  <p className="text-xs text-[#64748B]">No Excel reports uploaded yet. Open Work Report Upload Center to import and auto-distribute candidate reports.</p>
+                  <p className="text-xs text-[#64748B]">No Excel reports uploaded yet. Open Excel Upload Center to import and auto-distribute candidate reports.</p>
                 ) : (
                   workspace.workReportBatches.slice(0, 5).map((b) => (
-                    <div key={b.id} className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
-                      <div>
-                        <div className="font-bold text-[#16324F]">{b.fileName || b.uploadId || b.id}</div>
-                        <div className="text-[#64748B]">Imported: {b.importedCount ?? 0} • Unmatched/Conflict: {(b.unmatchedCount ?? 0) + (b.conflictCount ?? 0)}</div>
+                    <div key={b.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-2.5 text-xs backdrop-blur-sm transition hover:bg-white/95">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[#16324F]">{b.fileName || b.uploadId || b.id}</div>
+                        <div className="text-[11px] text-[#64748B]">Imported: {b.importedCount ?? 0} • Unmatched/Conflict: {(b.unmatchedCount ?? 0) + (b.conflictCount ?? 0)}</div>
                       </div>
                       <Badge autoStatus>{b.batchStatus || 'COMPLETED'}</Badge>
                     </div>
@@ -545,8 +705,8 @@ export default function SuperAdminDashboard() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">HR Management</h1>
-              <p className="mt-1 text-sm text-[#64748B]">Monitor HR Executives &amp; Managers, candidate screening load, and open HR tasks.</p>
+              <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">HR Management</h1>
+              <p className="mt-0.5 text-xs text-[#64748B]">Monitor HR Executives &amp; Managers, candidate screening load, and open HR tasks.</p>
             </div>
             <Button variant="cta" size="sm" onClick={() => setActiveTab('candidates')}>Assign Candidates to HR</Button>
           </div>
@@ -617,8 +777,8 @@ export default function SuperAdminDashboard() {
       {activeTab === 'kyc' && (
         <div className="space-y-4">
           <div>
-            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">KYC Management</h1>
-            <p className="mt-1 text-sm text-[#64748B]">
+            <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">KYC Management</h1>
+            <p className="mt-0.5 text-xs text-[#64748B]">
               Live Firestore read view of `kyc_submissions`. Private document uploads, malware scan gating, and KYC approval mutations require Firebase Storage + Cloud Functions v2 (Blaze plan) and remain securely fail-closed on Spark.
             </p>
           </div>
@@ -647,8 +807,8 @@ export default function SuperAdminDashboard() {
       {activeTab === 'support' && (
         <div className="space-y-4">
           <div>
-            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Support Management</h1>
-            <p className="mt-1 text-sm text-[#64748B]">
+            <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Support Management</h1>
+            <p className="mt-0.5 text-xs text-[#64748B]">
               Live Firestore read view of `support_tickets`. Server-audited ticket replies require Cloud Functions v2 (Blaze plan).
             </p>
           </div>
@@ -671,19 +831,19 @@ export default function SuperAdminDashboard() {
       {/* 14. ACTIVITY LOGS */}
       {activeTab === 'logs' && (
         <Card>
-          <h1 className="font-display text-xl font-bold text-[#16324F]">Platform &amp; Governance Activity Logs</h1>
-          <p className="mt-1 text-xs text-[#64748B]">Immutable append-only activity trail from `platform_activity_logs` and `audit_logs`.</p>
-          <div className="mt-5 space-y-2.5">
+          <h1 className="font-display text-base font-bold text-[#16324F] sm:text-lg">Platform &amp; Governance Activity Logs</h1>
+          <p className="mt-0.5 text-xs text-[#64748B]">Immutable append-only activity trail from `platform_activity_logs` and `audit_logs`.</p>
+          <div className="mt-4 space-y-2">
             {workspace.activityLogs.length === 0 ? (
-              <p className="text-sm text-[#64748B]">No activity log entries recorded yet.</p>
+              <p className="text-xs text-[#64748B]">No activity log entries recorded yet.</p>
             ) : (
               workspace.activityLogs.map((log) => (
-                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3.5 text-xs sm:flex-row sm:items-center">
+                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-3 text-xs backdrop-blur-sm sm:flex-row sm:items-center">
                   <div>
-                    <div className="font-bold text-[#16324F]">{log.action}</div>
-                    <div className="text-[#64748B]">{log.summary || `${log.targetCollection}/${log.targetId}`} • Actor: {log.actorEmail || log.actorUid}</div>
+                    <div className="font-semibold text-[#16324F]">{log.action}</div>
+                    <div className="text-[11px] text-[#64748B]">{log.summary || `${log.targetCollection}/${log.targetId}`} • Actor: {log.actorEmail || log.actorUid}</div>
                   </div>
-                  <span className="shrink-0 text-[#64748B]">{log.createdAtIso ? new Date(log.createdAtIso).toLocaleString() : 'Recorded'}</span>
+                  <span className="shrink-0 text-[11px] text-[#64748B]">{log.createdAtIso ? new Date(log.createdAtIso).toLocaleString() : 'Recorded'}</span>
                 </div>
               ))
             )}
@@ -693,24 +853,24 @@ export default function SuperAdminDashboard() {
 
       {/* 15. REPORTS & ANALYTICS */}
       {activeTab === 'reports' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <div>
-            <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Reports &amp; Analytics</h1>
-            <p className="mt-1 text-sm text-[#64748B]">Live operational metrics computed strictly from Cloud Firestore records.</p>
+            <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Reports &amp; Analytics</h1>
+            <p className="mt-0.5 text-xs text-[#64748B]">Live operational metrics computed strictly from Cloud Firestore records.</p>
           </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Candidate Assignment Coverage" value={metrics.totalCandidates ? `${Math.round((metrics.assignedCandidates / metrics.totalCandidates) * 100)}%` : '0%'} subtitle={`${metrics.assignedCandidates}/${metrics.totalCandidates} assigned`} tone="sky" icon={UserCheck} />
             <KpiCard label="Active Staff Utilization" value={metrics.totalStaff ? `${Math.round((metrics.activeStaff / metrics.totalStaff) * 100)}%` : '0%'} subtitle={`${metrics.activeStaff}/${metrics.totalStaff} active`} tone="navy" icon={Users} />
             <KpiCard label="Task Approval Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks}/${metrics.totalTasks} approved`} tone="orange" icon={CheckCircle2} />
             <KpiCard label="Operational Teams" value={String(workspace.teams.length)} subtitle="Configured teams" tone="sky" icon={UsersRound} />
           </div>
           <Card>
-            <h2 className="font-display text-lg font-bold text-[#16324F]">Task Status Breakdown</h2>
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <h2 className="font-display text-sm font-bold text-[#16324F] sm:text-base">Task Status Breakdown</h2>
+            <div className="mt-3.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               {['Assigned', 'Accepted', 'In Progress', 'Submitted', 'Under Review', 'Approved', 'Rejected', 'Reassigned'].map((st) => (
-                <div key={st} className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                  <div className="text-xs font-semibold text-[#64748B]">{st}</div>
-                  <div className="mt-1 font-display text-2xl font-extrabold text-[#16324F]">
+                <div key={st} className="rounded-xl border border-slate-200/70 bg-white/75 p-3.5 backdrop-blur-sm">
+                  <div className="text-[11px] font-semibold text-[#64748B]">{st}</div>
+                  <div className="mt-1 font-display text-lg font-bold text-[#16324F]">
                     {workspace.tasks.filter((t) => t.status === st).length}
                   </div>
                 </div>

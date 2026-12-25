@@ -8,10 +8,11 @@
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     color: #16324F;
     background-color: #FFFFFF;
+    font-size: 15px;
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Manrope', 'Inter', system-ui, sans-serif;
+    font-family: 'Manrope', 'Inter', system-ui, -apple-system, sans-serif;
     letter-spacing: -0.02em;
   }
 }
@@ -26,11 +27,66 @@
   }
 
   .card-fz {
-    @apply rounded-2xl border border-[#E5EAF0] bg-white shadow-card transition-all duration-200;
+    @apply rounded-2xl border border-white/80 bg-white/80 backdrop-blur-xl shadow-card transition-all duration-200;
   }
 
   .card-fz-hover {
-    @apply card-fz hover:-translate-y-0.5 hover:border-[#159BD7]/30 hover:shadow-card-hover;
+    @apply card-fz hover:-translate-y-0.5 hover:border-[#159BD7]/35 hover:shadow-card-hover;
+  }
+
+  /* Frosted Glass Dashboard Ambient Canvas */
+  .fz-glass-canvas {
+    background-color: #F2F7FC;
+    background-image:
+      radial-gradient(at 8% 6%, rgba(21, 155, 215, 0.13) 0px, transparent 42%),
+      radial-gradient(at 92% 10%, rgba(255, 138, 53, 0.1) 0px, transparent 38%),
+      radial-gradient(at 52% 96%, rgba(21, 155, 215, 0.08) 0px, transparent 48%);
+    background-attachment: fixed;
+  }
+
+  /* Frosted Glass Surface Card */
+  .fz-glass-surface {
+    background: rgba(255, 255, 255, 0.74);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow:
+      0 8px 28px -10px rgba(22, 50, 79, 0.08),
+      0 1px 2px rgba(22, 50, 79, 0.04),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  /* Frosted Glass Hero Header */
+  .fz-glass-hero {
+    background: linear-gradient(
+      135deg,
+      rgba(22, 50, 79, 0.92) 0%,
+      rgba(17, 68, 108, 0.88) 58%,
+      rgba(21, 118, 168, 0.86) 100%
+    );
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 16px 36px -14px rgba(14, 34, 56, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+
+  /* Frosted Light Glass Sidebar */
+  .fz-glass-sidebar {
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-right: 1px solid rgba(22, 50, 79, 0.08);
+    box-shadow: 4px 0 24px -12px rgba(22, 50, 79, 0.08);
+  }
+
+  /* Frosted Sticky Top Bar */
+  .fz-glass-topbar {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-bottom: 1px solid rgba(22, 50, 79, 0.08);
   }
 }
 
@@ -41,14 +97,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #F5F8FA;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #CBD5E1;
+  background: rgba(148, 163, 184, 0.55);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94A3B8;
+  background: rgba(100, 116, 139, 0.75);
 }

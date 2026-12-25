@@ -815,14 +815,14 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   return (
     <div className="space-y-5">
       {/* Top Header Bar */}
-      <div className="rounded-3xl bg-[#16324F] p-5 text-white shadow-card sm:p-6">
+      <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => requestDiscardAction('back')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF] transition hover:bg-white/20"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
               >
                 <ArrowLeft className="h-3.5 w-3.5" /> My Recording Tasks
               </button>
@@ -833,10 +833,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               {isDevDemoTask && <Badge variant="warning">DEV DEMO TASK</Badge>}
             </div>
 
-            <h1 className="mt-2.5 font-display text-xl font-extrabold sm:text-2xl">
+            <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
               {assignment.taskTitle}
             </h1>
-            <p className="mt-0.5 text-xs text-slate-300">
+            <p className="mt-0.5 text-xs text-slate-200/90">
               {assignment.projectName} • {assignment.language || 'English'} • Required clip:{' '}
               {formatRecordingDuration(minDurationSec)} – {formatRecordingDuration(maxDurationSec)}
             </p>

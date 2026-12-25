@@ -406,32 +406,32 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header Banner */}
-      <div className="flex flex-col justify-between gap-4 rounded-3xl bg-[#16324F] p-6 text-white shadow-card md:flex-row md:items-center">
+      <div className="fz-glass-hero flex flex-col justify-between gap-4 rounded-2xl p-4 text-white sm:p-5 md:flex-row md:items-center">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-              <Database className="h-3.5 w-3.5 text-[#159BD7]" /> FutureZar Datasets • Phase 2 (Spark)
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF]">
+              <Database className="h-3.5 w-3.5 text-[#38BDF8]" /> Part 1 • FutureZar Datasets
             </span>
             <LiveStatusBadge status={syncStatus} />
           </div>
-          <h1 className="mt-2.5 font-display text-2xl font-extrabold sm:text-3xl">
+          <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
             Dataset Projects &amp; Recording Tasks
           </h1>
-          <p className="mt-1 max-w-2xl text-xs text-slate-300">
-            Create FutureZar-owned dataset projects and client projects, define recording tasks &amp; technical specs, and assign tasks to candidates — without disturbing the existing Client Recording App or Excel Report Upload Center.
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
+            Create FutureZar-owned dataset projects and client projects, define recording tasks &amp; technical specs, and assign tasks to candidates — completely separate from the external Client Recording App and Excel Upload Center.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="cta" size="sm" onClick={openCreateProject}>
-            <Plus className="h-4 w-4" /> New Project
+            <Plus className="h-3.5 w-3.5" /> New Project
           </Button>
           <Button variant="primary" size="sm" onClick={() => openCreateTask(null)} disabled={projects.length === 0}>
-            <Plus className="h-4 w-4" /> New Task
+            <Plus className="h-3.5 w-3.5" /> New Task
           </Button>
           <Button variant="outlineLight" size="sm" onClick={() => openAssignModal(null)} disabled={tasks.length === 0}>
-            <UserPlus className="h-4 w-4" /> Assign Candidate
+            <UserPlus className="h-3.5 w-3.5" /> Assign Candidate
           </Button>
         </div>
       </div>

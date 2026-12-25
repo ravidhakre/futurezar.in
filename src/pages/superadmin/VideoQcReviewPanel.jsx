@@ -287,18 +287,18 @@ export default function VideoQcReviewPanel({ onNotify }) {
   const selectedHistory = selectedSub ? historyBySubmission.get(selectedSub.id) || [] : [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header Banner */}
-      <div className="rounded-3xl bg-[#16324F] p-6 text-white shadow-card">
+      <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-[#EAF7FF]">
-                <Video className="h-3.5 w-3.5 text-[#159BD7]" /> FUTUREZAR DATASETS • Manual QC
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF]">
+                <Video className="h-3.5 w-3.5 text-[#38BDF8]" /> Part 1 • Manual Video QC
               </span>
               <LiveStatusBadge status={syncStatus} />
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                   workerHealth.configured
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
                     : 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
@@ -315,10 +315,10 @@ export default function VideoQcReviewPanel({ onNotify }) {
                 )}
               </span>
             </div>
-            <h1 className="mt-2.5 font-display text-2xl font-extrabold sm:text-3xl">
+            <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
               Video QC Review Queue
             </h1>
-            <p className="mt-1 max-w-2xl text-xs text-slate-300">
+            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
               Manually inspect contributor video submissions via short-lived Backblaze B2 signed URLs, approve verified clips, reject defective recordings, or request targeted revisions with a full immutable audit trail.
             </p>
           </div>

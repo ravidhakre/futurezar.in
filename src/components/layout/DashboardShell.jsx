@@ -26,6 +26,29 @@ const ROLE_SWITCHER_OPTIONS = [
   { id: 'management', label: 'Management / Admin', path: '/management/dashboard' },
 ];
 
+const GROUP_ACCENT_STYLES = {
+  sky: {
+    box: 'rounded-2xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 p-2',
+    label: 'text-[#0F82B8]',
+    dot: 'bg-[#159BD7]',
+  },
+  orange: {
+    box: 'rounded-2xl border border-[#FF8A35]/20 bg-orange-50/55 p-2',
+    label: 'text-[#D96B1B]',
+    dot: 'bg-[#FF8A35]',
+  },
+  navy: {
+    box: 'rounded-2xl border border-[#16324F]/10 bg-white/55 p-2',
+    label: 'text-[#475569]',
+    dot: 'bg-[#16324F]',
+  },
+  default: {
+    box: '',
+    label: 'text-[#64748B]',
+    dot: 'bg-[#94A3B8]',
+  },
+};
+
 export default function DashboardShell({
   roleId,
   roleLabel,
@@ -62,6 +85,7 @@ export default function DashboardShell({
     }
     navigate('/login');
   };
+
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -100,18 +124,18 @@ export default function DashboardShell({
   };
 
   const renderSidebarContent = (isMobile = false) => (
-    <div className="flex h-full flex-col bg-[#16324F] text-slate-200">
+    <div className="fz-glass-sidebar flex h-full flex-col text-[#16324F]">
       {/* Sidebar Header */}
-      <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#16324F]/[0.08] px-4">
         {!sidebarCollapsed || isMobile ? (
-          <Logo variant="light" size="sm" to="/" />
+          <Logo variant="dark" size="sm" to="/" />
         ) : (
           <Link
             to="/"
-            className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-white font-display text-sm font-extrabold text-[#16324F]"
+            className="mx-auto flex h-8 w-8 items-center justify-center rounded-xl bg-[#16324F] font-display text-xs font-extrabold text-white shadow-sm"
             title="FutureZar Home"
           >
-            F<span className="text-[#159BD7]">Z</span>
+            F<span className="text-[#38BDF8]">Z</span>
           </Link>
         )}
 
@@ -119,16 +143,16 @@ export default function DashboardShell({
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+            className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#16324F]/5 hover:text-[#16324F]"
             aria-label="Close sidebar"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         ) : (
           <button
             type="button"
             onClick={() => setSidebarCollapsed((c) => !c)}
-            className="hidden lg:inline-flex rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+            className="hidden lg:inline-flex rounded-lg p-1.5 text-[#64748B] hover:bg-[#16324F]/5 hover:text-[#16324F]"
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
@@ -139,68 +163,83 @@ export default function DashboardShell({
 
       {/* Role Tag */}
       {(!sidebarCollapsed || isMobile) && (
-        <div className="border-b border-white/10 px-4 py-3">
-          <div className="rounded-xl bg-white/10 px-3 py-2">
+        <div className="border-b border-[#16324F]/[0.06] px-3.5 py-2.5">
+          <div className="rounded-xl border border-[#159BD7]/20 bg-gradient-to-r from-[#EAF7FF]/80 to-white/70 px-3 py-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#159BD7]">Workspace Portal</div>
-            <div className="mt-0.5 text-xs font-bold text-white truncate">{roleLabel}</div>
+            <div className="mt-0.5 text-xs font-bold text-[#16324F] truncate">{roleLabel}</div>
           </div>
         </div>
       )}
 
-      {/* Navigation Links */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Dashboard Sidebar">
-        {navGroups.map((group) => (
-          <div key={group.title || 'default'}>
-            {group.title && (!sidebarCollapsed || isMobile) && (
-              <div className="mb-2 px-2.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                {group.title}
+      {/* Navigation Links with Clean Separated Module Parts */}
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-3" aria-label="Dashboard Sidebar">
+        {navGroups.map((group) => {
+          const accentStyle =
+            GROUP_ACCENT_STYLES[group.accent || 'default'] || GROUP_ACCENT_STYLES.default;
+          const useCardWrap = Boolean(group.accent && (!sidebarCollapsed || isMobile));
+          return (
+            <div key={group.title || 'default'} className={useCardWrap ? accentStyle.box : ''}>
+              {group.title && (!sidebarCollapsed || isMobile) && (
+                <div className="mb-1.5 flex items-center justify-between gap-1 px-1.5 pt-0.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${accentStyle.dot}`} />
+                    <span className={`truncate text-[9.5px] font-bold uppercase tracking-wide ${accentStyle.label}`}>
+                      {group.title}
+                    </span>
+                  </div>
+                  {group.badge && (
+                    <span className="shrink-0 whitespace-nowrap rounded-md bg-white/85 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-tight text-[#475569] border border-slate-200/80">
+                      {group.badge}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectNav(item.id)}
+                      title={sidebarCollapsed && !isMobile ? item.label : undefined}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition-all ${
+                        isActive
+                          ? 'bg-[#159BD7] text-white shadow-sm shadow-[#159BD7]/25 font-semibold'
+                          : 'text-[#334155] hover:bg-white/90 hover:text-[#16324F]'
+                      } ${sidebarCollapsed && !isMobile ? 'justify-center px-2' : ''}`}
+                    >
+                      <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-white' : 'text-[#64748B]'}`} />
+                      {(!sidebarCollapsed || isMobile) && <span className="truncate">{item.label}</span>}
+                      {(!sidebarCollapsed || isMobile) && item.badge && (
+                        <span
+                          className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            isActive ? 'bg-white/25 text-white' : 'bg-[#FF8A35] text-white'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-            )}
-            <div className="space-y-1">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectNav(item.id)}
-                    title={sidebarCollapsed && !isMobile ? item.label : undefined}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-all ${
-                      isActive
-                        ? 'bg-[#159BD7] text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                    } ${sidebarCollapsed && !isMobile ? 'justify-center px-2' : ''}`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    {(!sidebarCollapsed || isMobile) && <span className="truncate">{item.label}</span>}
-                    {(!sidebarCollapsed || isMobile) && item.badge && (
-                      <span
-                        className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          isActive ? 'bg-white/20 text-white' : 'bg-[#FF8A35] text-white'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
             </div>
-          </div>
-        ))}
+          );
+        })}
       </nav>
 
       {/* Sidebar Footer */}
-      <div className="border-t border-white/10 p-3">
+      <div className="border-t border-[#16324F]/[0.08] p-2.5">
         <Link
           to="/"
-          className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white ${
+          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold text-[#475569] hover:bg-white/80 hover:text-[#16324F] ${
             sidebarCollapsed && !isMobile ? 'justify-center px-2' : ''
           }`}
           title="Return to Public Website"
         >
-          <ExternalLink className="h-4 w-4 shrink-0 text-[#159BD7]" />
+          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
           {(!sidebarCollapsed || isMobile) && <span>Public Website</span>}
         </Link>
       </div>
@@ -208,11 +247,11 @@ export default function DashboardShell({
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F5F8FA] text-[#16324F]">
-      {/* Desktop Sticky Sidebar */}
+    <div className="fz-glass-canvas flex min-h-screen text-[#16324F]">
+      {/* Desktop Sticky Frosted Glass Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${
-          sidebarCollapsed ? 'w-[76px]' : 'w-64'
+          sidebarCollapsed ? 'w-[68px]' : 'w-64'
         }`}
       >
         {renderSidebarContent(false)}
@@ -221,8 +260,8 @@ export default function DashboardShell({
       {/* Mobile Sidebar Overlay */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-[#16324F]/60 backdrop-blur-xs" onClick={() => setMobileOpen(false)} />
-          <div className="relative z-10 w-72 max-w-[85vw] h-full shadow-2xl">
+          <div className="fixed inset-0 bg-[#16324F]/45 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
+          <div className="relative z-10 h-full w-72 max-w-[85vw] shadow-2xl">
             {renderSidebarContent(true)}
           </div>
         </div>
@@ -232,17 +271,17 @@ export default function DashboardShell({
       <div className="flex min-w-0 flex-1 flex-col">
         {/* DEV-ONLY DEMO MODE Banner & Switcher (compiled out in production builds) */}
         {import.meta.env.DEV && (
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EAF7FF] border-b border-[#159BD7]/20 px-4 py-1.5 text-xs text-[#16324F] sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#159BD7]/20 bg-[#EAF7FF]/80 px-4 py-1.5 text-xs text-[#16324F] backdrop-blur-md sm:px-6">
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#FF8A35] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FF8A35] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
                 <FlaskConical className="h-3 w-3" /> LOCAL DEV PREVIEW
               </span>
-              <span className="text-[#16324F]/80">
+              <span className="text-[11px] text-[#16324F]/80">
                 Development workspace only — hidden in production builds.
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <label htmlFor="role-switcher" className="hidden sm:inline font-semibold text-[#64748B]">
+              <label htmlFor="role-switcher" className="hidden sm:inline text-[11px] font-semibold text-[#64748B]">
                 Switch Portal:
               </label>
               <select
@@ -252,7 +291,7 @@ export default function DashboardShell({
                   const target = ROLE_SWITCHER_OPTIONS.find((r) => r.id === e.target.value);
                   if (target) navigate(target.path);
                 }}
-                className="rounded-lg border border-[#159BD7]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+                className="rounded-lg border border-[#159BD7]/30 bg-white/90 px-2 py-0.5 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
               >
                 {ROLE_SWITCHER_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -264,22 +303,22 @@ export default function DashboardShell({
           </div>
         )}
 
-        {/* Sticky Top Header */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-[#E5EAF0] bg-white px-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Sticky Frosted Glass Top Header */}
+        <header className="fz-glass-topbar sticky top-0 z-30 flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex lg:hidden h-9 w-9 items-center justify-center rounded-xl border border-[#E5EAF0] text-[#16324F] hover:bg-[#F5F8FA]"
+              className="inline-flex lg:hidden h-8 w-8 items-center justify-center rounded-xl border border-[#16324F]/10 bg-white/80 text-[#16324F] hover:bg-white"
               aria-label="Open dashboard menu"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-4 w-4" />
             </button>
 
             {/* Breadcrumbs */}
-            <div className="flex items-center gap-1.5 text-xs sm:text-sm min-w-0">
+            <div className="flex items-center gap-1.5 text-xs sm:text-[13px] min-w-0">
               <span className="hidden sm:inline font-medium text-[#64748B] truncate">{roleLabel}</span>
-              <ChevronRight className="hidden sm:inline h-4 w-4 shrink-0 text-[#64748B]" />
+              <ChevronRight className="hidden sm:inline h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
               <span className="font-display font-bold text-[#16324F] truncate">
                 {activeNavItem?.label || 'Overview'}
               </span>
@@ -287,8 +326,9 @@ export default function DashboardShell({
           </div>
 
           {/* Right Header Controls */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             {syncStatus && <LiveStatusBadge status={syncStatus} />}
+
             {/* Notifications Popover */}
             <div className="relative" ref={notifRef}>
               <button
@@ -297,7 +337,7 @@ export default function DashboardShell({
                   setNotifOpen((o) => !o);
                   setProfileOpen(false);
                 }}
-                className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] text-[#16324F] hover:border-[#159BD7] hover:text-[#159BD7]"
+                className="relative flex h-8 w-8 items-center justify-center rounded-xl border border-white/80 bg-white/75 text-[#16324F] shadow-sm backdrop-blur-md hover:border-[#159BD7]/40 hover:text-[#159BD7]"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />
@@ -309,32 +349,36 @@ export default function DashboardShell({
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#E5EAF0] bg-white p-3 shadow-card-hover">
-                  <div className="flex items-center justify-between border-b border-[#E5EAF0] pb-2.5 px-1">
-                    <span className="font-display text-sm font-bold text-[#16324F]">Notifications</span>
+                <div className="fz-glass-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl p-3 shadow-card-hover">
+                  <div className="flex items-center justify-between border-b border-[#E5EAF0] pb-2 px-1">
+                    <span className="font-display text-xs font-bold text-[#16324F]">Notifications</span>
                     {unreadCount > 0 && (
                       <button
                         type="button"
                         onClick={markAllRead}
-                        className="text-xs font-semibold text-[#159BD7] hover:underline"
+                        className="text-[11px] font-semibold text-[#159BD7] hover:underline"
                       >
                         Mark all read
                       </button>
                     )}
                   </div>
                   <div className="mt-2 max-h-72 space-y-1.5 overflow-y-auto">
-                    {notifList.map((n) => (
-                      <div
-                        key={n.id}
-                        className={`rounded-xl p-2.5 text-xs ${n.unread ? 'bg-[#EAF7FF]/70' : 'bg-[#F5F8FA]/60'}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[#16324F]">{n.title}</span>
-                          <span className="shrink-0 text-[10px] text-[#64748B]">{n.time}</span>
+                    {notifList.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-[#64748B]">No new notifications.</p>
+                    ) : (
+                      notifList.map((n) => (
+                        <div
+                          key={n.id}
+                          className={`rounded-xl p-2.5 text-xs ${n.unread ? 'bg-[#EAF7FF]/80' : 'bg-white/60'}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#16324F]">{n.title}</span>
+                            <span className="shrink-0 text-[10px] text-[#64748B]">{n.time}</span>
+                          </div>
+                          <p className="mt-1 text-[#64748B] leading-snug">{n.detail}</p>
                         </div>
-                        <p className="mt-1 text-[#64748B] leading-snug">{n.detail}</p>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 </div>
               )}
@@ -348,9 +392,9 @@ export default function DashboardShell({
                   setProfileOpen((o) => !o);
                   setNotifOpen(false);
                 }}
-                className="flex items-center gap-2.5 rounded-xl border border-[#E5EAF0] bg-white px-2.5 py-1.5 text-left hover:border-[#159BD7]"
+                className="flex items-center gap-2 rounded-xl border border-white/80 bg-white/80 px-2 py-1 text-left shadow-sm backdrop-blur-md hover:border-[#159BD7]/40"
               >
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#16324F] font-display text-xs font-bold text-white">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#16324F] font-display text-[11px] font-bold text-white">
                   {(effectiveProfile?.name || 'FZ')
                     .split(' ')
                     .map((s) => s[0])
@@ -358,17 +402,17 @@ export default function DashboardShell({
                     .join('')}
                 </div>
                 <div className="hidden md:block leading-tight">
-                  <div className="text-xs font-bold text-[#16324F] max-w-[140px] truncate">{effectiveProfile?.name}</div>
-                  <div className="text-[10px] text-[#64748B] max-w-[140px] truncate">{effectiveProfile?.subtitle}</div>
+                  <div className="max-w-[130px] truncate text-xs font-bold text-[#16324F]">{effectiveProfile?.name}</div>
+                  <div className="max-w-[130px] truncate text-[10px] text-[#64748B]">{effectiveProfile?.subtitle}</div>
                 </div>
                 <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" />
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 top-full mt-2 w-60 rounded-2xl border border-[#E5EAF0] bg-white p-2 shadow-card-hover">
-                  <div className="border-b border-[#E5EAF0] px-3 py-2.5">
-                    <div className="text-sm font-bold text-[#16324F]">{effectiveProfile?.name}</div>
-                    <div className="text-xs text-[#64748B] truncate">{effectiveProfile?.email}</div>
+                <div className="fz-glass-surface absolute right-0 top-full mt-2 w-56 rounded-2xl p-2 shadow-card-hover">
+                  <div className="border-b border-[#E5EAF0] px-3 py-2">
+                    <div className="text-xs font-bold text-[#16324F]">{effectiveProfile?.name}</div>
+                    <div className="truncate text-[11px] text-[#64748B]">{effectiveProfile?.email}</div>
                   </div>
                   <div className="mt-1 space-y-0.5">
                     {Array.isArray(profileMenuItems) && profileMenuItems.length > 0 ? (
@@ -383,9 +427,9 @@ export default function DashboardShell({
                               if (menuItem.tabId) handleSelectNav(menuItem.tabId);
                               if (menuItem.onClick) menuItem.onClick();
                             }}
-                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-white/90"
                           >
-                            <MenuIcon className="h-4 w-4 text-[#64748B]" /> {menuItem.label}
+                            <MenuIcon className="h-3.5 w-3.5 text-[#64748B]" /> {menuItem.label}
                           </button>
                         );
                       })
@@ -397,15 +441,15 @@ export default function DashboardShell({
                             setProfileOpen(false);
                             onSelectTab('settings');
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-white/90"
                         >
-                          <Settings className="h-4 w-4 text-[#64748B]" /> Portal Settings
+                          <Settings className="h-3.5 w-3.5 text-[#64748B]" /> Portal Settings
                         </button>
                         <Link
                           to="/"
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-[#F5F8FA]"
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#16324F] hover:bg-white/90"
                         >
-                          <User className="h-4 w-4 text-[#64748B]" /> Visit Public Website
+                          <User className="h-3.5 w-3.5 text-[#64748B]" /> Visit Public Website
                         </Link>
                       </>
                     )}
@@ -413,9 +457,9 @@ export default function DashboardShell({
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
                     >
-                      <LogOut className="h-4 w-4" /> {isAuthenticated ? 'Sign Out' : 'Exit Demo Portal'}
+                      <LogOut className="h-3.5 w-3.5" /> {isAuthenticated ? 'Sign Out' : 'Exit Demo Portal'}
                     </button>
                   </div>
                 </div>
@@ -425,7 +469,7 @@ export default function DashboardShell({
         </header>
 
         {/* Main Scrollable Content */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-5 lg:p-6">{children}</main>
       </div>
     </div>
   );
