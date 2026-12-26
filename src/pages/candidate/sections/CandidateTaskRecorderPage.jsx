@@ -158,9 +158,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [facingMode, setFacingMode] = useState('environment');
   const [cameras, setCameras] = useState([]);
   const [activeDeviceIndex, setActiveDeviceIndex] = useState(0);
-  const [streamMeta, setStreamMeta] = useState({ width: 0, height: 0, hasAudio: false, label: '' });
+  const [streamMeta, setStreamMeta] = useState({ width: 0, height: 0, frameRate: 0, hasAudio: false, label: '' });
 
   const [recordingState, setRecordingState] = useState('idle'); // idle | recording | paused | inspecting | recorded
+  const [startingRecording, setStartingRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pauseSec, setPauseSec] = useState(0);
   const [pauseError, setPauseError] = useState('');
@@ -425,6 +426,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       setStreamMeta({
         width: settings.width || 0,
         height: settings.height || 0,
+        frameRate: Math.round(Number(settings.frameRate || 0)),
         hasAudio: audioTracks.length > 0 && audioTracks.some((t) => t.readyState === 'live'),
         label: videoTrack?.label || '',
       });
@@ -438,6 +440,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         const idx = detectedCameras.findIndex((c) => c.deviceId === settings.deviceId);
         if (idx >= 0) setActiveDeviceIndex(idx);
       }
+      return stream;
     },
     [assignment?.recordingRequirements, attachStreamToPreview, audioRequired, capabilities, facingMode, releaseCamera]
   );
@@ -479,6 +482,47 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     };
   }, [showFullScreenCamera]);
 
+  // While IDLE (never during active recording!), re-acquire camera stream if device rotates
+  // into landscape while the active video track is still stuck in portrait dimensions.
+  useEffect(() => {
+    if (
+      !showFullScreenCamera ||
+      recordingState !== 'idle' ||
+      permissionState !== 'granted' ||
+      startingRecording ||
+      typeof window === 'undefined'
+    ) {
+      return undefined;
+    }
+
+    let debounceTimer = null;
+    const handleIdleOrientationChange = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        const vTrack = streamRef.current?.getVideoTracks?.()[0];
+        const vSet = typeof vTrack?.getSettings === 'function' ? vTrack.getSettings() : {};
+        const trackW = Number(vSet.width || 0);
+        const trackH = Number(vSet.height || 0);
+        const screenIsLandscape = window.innerWidth > window.innerHeight;
+        const mismatch =
+          trackW > 0 &&
+          trackH > 0 &&
+          ((screenIsLandscape && trackH > trackW) || (!screenIsLandscape && preferLandscape === false && trackW > trackH));
+        if (mismatch) {
+          startCameraPreview({ nextFacingMode: facingMode });
+        }
+      }, 300);
+    };
+
+    window.addEventListener('orientationchange', handleIdleOrientationChange);
+    window.screen?.orientation?.addEventListener?.('change', handleIdleOrientationChange);
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('orientationchange', handleIdleOrientationChange);
+      window.screen?.orientation?.removeEventListener?.('change', handleIdleOrientationChange);
+    };
+  }, [showFullScreenCamera, recordingState, permissionState, startingRecording, preferLandscape, facingMode, startCameraPreview]);
+
   // Switch between front and rear cameras (or cycle video inputs)
   const handleSwitchCamera = async () => {
     if (recordingState === 'recording' || recordingState === 'paused') return;
@@ -507,9 +551,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
   }, [clearTimer]);
 
-  // Start MediaRecorder with full-screen/landscape lock, optimal bitrate, monotonic timer & attempt tracking
+  // Start MediaRecorder AFTER fullscreen & landscape orientation lock have fully settled
+  // (starting MediaRecorder before Android completes portrait->landscape rotation causes YUV stride corruption bands!)
   const handleStartRecording = async () => {
-    if (!streamRef.current || recordingState !== 'idle') return;
+    if (!streamRef.current || recordingState !== 'idle' || startingRecording) return;
     if (!durationMeta.isConfigured) {
       setMediaError({
         code: 'DURATION_UNCONFIGURED',
@@ -518,175 +563,219 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       });
       return;
     }
+    setStartingRecording(true);
     setSubmitBanner(null);
     setPauseError('');
 
-    // Trigger Fullscreen API + Landscape orientation lock inside the user gesture (fails gracefully on unsupported browsers)
-    enterFullscreenAndLandscape({
-      element: fullScreenStageRef.current,
-      preferLandscape,
-    }).catch(() => {});
-
-    const { options: qualityOptions, bestMime } = buildMediaRecorderOptions({
-      recordingRequirements: assignment?.recordingRequirements || {},
-      stream: streamRef.current,
-    });
-
-    let recorder;
     try {
-      recorder = new MediaRecorder(streamRef.current, qualityOptions);
-    } catch {
-      try {
-        recorder = bestMime.mimeType
-          ? new MediaRecorder(streamRef.current, { mimeType: bestMime.mimeType })
-          : new MediaRecorder(streamRef.current);
-      } catch {
-        try {
-          recorder = new MediaRecorder(streamRef.current);
-        } catch (err) {
+      // 1. AWAIT Fullscreen API + Landscape orientation lock BEFORE initializing MediaRecorder
+      const fsResult = await enterFullscreenAndLandscape({
+        element: fullScreenStageRef.current,
+        preferLandscape,
+      });
+
+      // 2. If screen rotated to landscape while the open camera track is still portrait,
+      //    re-acquire a native landscape camera stream so the recorded file is truly landscape
+      //    and MediaRecorder never encodes across a mid-stream dimension swap.
+      const preTrack = streamRef.current?.getVideoTracks?.()[0];
+      const preSet = typeof preTrack?.getSettings === 'function' ? preTrack.getSettings() : {};
+      const preW = Number(preSet.width || 0);
+      const preH = Number(preSet.height || 0);
+      const screenNowLandscape =
+        typeof window !== 'undefined' && window.innerWidth > window.innerHeight;
+      if (preferLandscape && (fsResult.orientationLocked || screenNowLandscape) && preH > preW && preW > 0) {
+        const reacquired = await startCameraPreview({ nextFacingMode: facingMode });
+        if (!reacquired) {
           exitFullscreenAndRestoreOrientation().catch(() => {});
-          setMediaError({
-            code: 'RECORDER_INIT_FAILED',
-            title: 'Unable to Start Video Recorder',
-            message: err?.message || 'Your browser could not initialize MediaRecorder for this camera stream.',
-          });
           return;
         }
+        // Allow hardware camera surface ~150ms to deliver clean landscape frames before encoder init
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      } else if (fsResult.orientationChanged) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
-    }
 
-    chunksRef.current = [];
-    attemptTokenRef.current += 1;
-    const thisAttemptToken = attemptTokenRef.current;
-    activeTimerRef.current.start();
-    const startedAttempt = attemptTrackerRef.current.startAttempt();
-    setAttemptMeta({
-      attemptNumber: startedAttempt.attemptNumber,
-      retakeCount: attemptTrackerRef.current.getAuditSummary().retakeCount,
-    });
-    setElapsedSec(0);
-    setPauseSec(0);
-
-    recorder.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) {
-        chunksRef.current.push(event.data);
+      // Wait two animation frames so preview surface & track settings are completely settled
+      if (typeof requestAnimationFrame === 'function') {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       }
-    };
 
-    recorder.onerror = (event) => {
-      clearTimer();
-      activeTimerRef.current.stop();
-      exitFullscreenAndRestoreOrientation().catch(() => {});
-      setRecordingState('idle');
-      setMediaError({
-        code: 'RECORDER_ERROR',
-        title: 'Recording Interrupted',
-        message: event?.error?.message || 'An unexpected error interrupted video recording.',
+      if (!streamRef.current) return;
+
+      const {
+        options: qualityOptions,
+        bestMime,
+        videoBitsPerSecond: requestedBitrateBps,
+        actualFrameRate: capturedFps,
+      } = buildMediaRecorderOptions({
+        recordingRequirements: assignment?.recordingRequirements || {},
+        stream: streamRef.current,
       });
-    };
 
-    recorder.onstop = async () => {
-      clearTimer();
-      const timerSnap = activeTimerRef.current.stop();
-      const activeDurationSec = Math.max(1, timerSnap.activeDurationSec);
-      const pauseDurationSec = timerSnap.pauseDurationSec;
-      const actualMime = recorder.mimeType || bestMime.mimeType || 'video/webm';
-      const blob = new Blob(chunksRef.current, { type: actualMime });
-      const { codec } = parseVideoMimeDetails(actualMime);
-
-      // Capture live track metadata BEFORE immediately releasing hardware camera/mic tracks
-      const audioTracks = streamRef.current?.getAudioTracks?.() || [];
-      const hasAudio = audioTracks.length > 0;
-      const videoTrack = streamRef.current?.getVideoTracks?.()[0];
-      const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
-
-      // Stop camera tracks immediately so camera/mic never remain active during review,
-      // and restore fullscreen / orientation cleanly
-      releaseCamera();
-      setPermissionState('idle');
-      exitFullscreenAndRestoreOrientation().catch(() => {});
-
-      if (recordedUrlRef.current) {
-        URL.revokeObjectURL(recordedUrlRef.current);
+      let recorder;
+      try {
+        recorder = new MediaRecorder(streamRef.current, qualityOptions);
+      } catch {
+        try {
+          recorder = bestMime.mimeType
+            ? new MediaRecorder(streamRef.current, { mimeType: bestMime.mimeType })
+            : new MediaRecorder(streamRef.current);
+        } catch {
+          try {
+            recorder = new MediaRecorder(streamRef.current);
+          } catch (err) {
+            exitFullscreenAndRestoreOrientation().catch(() => {});
+            setMediaError({
+              code: 'RECORDER_INIT_FAILED',
+              title: 'Unable to Start Video Recorder',
+              message: err?.message || 'Your browser could not initialize MediaRecorder for this camera stream.',
+            });
+            return;
+          }
+        }
       }
-      const objectUrl = URL.createObjectURL(blob);
-      recordedUrlRef.current = objectUrl;
 
-      setRecordingState('inspecting');
-      const inspected = await inspectRecordedVideoMetadata(blob);
-      // Guard against stale async completion if candidate already retaken or exited studio
-      if (attemptTokenRef.current !== thisAttemptToken) {
-        URL.revokeObjectURL(objectUrl);
-        return;
-      }
-      const metadataDurationSec = inspected.ok ? inspected.metadataDurationSec : null;
-      const verifiedDurationSec = metadataDurationSec || activeDurationSec;
-
-      attemptTrackerRef.current.completeAttempt({
-        activeDurationSec,
-        pauseDurationSec,
-        metadataDurationSec,
-      });
-      const auditSummary = attemptTrackerRef.current.getAuditSummary();
-
-      setElapsedSec(activeDurationSec);
-      setPauseSec(pauseDurationSec);
+      chunksRef.current = [];
+      attemptTokenRef.current += 1;
+      const thisAttemptToken = attemptTokenRef.current;
+      activeTimerRef.current.start();
+      const startedAttempt = attemptTrackerRef.current.startAttempt();
       setAttemptMeta({
-        attemptNumber: auditSummary.attemptNumber,
-        retakeCount: auditSummary.retakeCount,
+        attemptNumber: startedAttempt.attemptNumber,
+        retakeCount: attemptTrackerRef.current.getAuditSummary().retakeCount,
       });
-      setRecordedClip({
-        blob,
-        url: objectUrl,
-        mimeType: actualMime,
-        codec,
-        sizeBytes: blob.size,
-        durationSec: Math.round(verifiedDurationSec),
-        activeDurationSec,
-        pauseDurationSec,
-        metadataDurationSec,
-        metadataInspectError: inspected.ok ? '' : inspected.error,
-        width: inspected.videoWidth || vSettings.width || streamMeta.width || 0,
-        height: inspected.videoHeight || vSettings.height || streamMeta.height || 0,
-        hasAudio,
-        cameraFacingMode: facingMode,
-        recordedAtClientIso: new Date().toISOString(),
-        attemptSummary: {
-          attemptNumber: auditSummary.attemptNumber,
-          retakeCount: auditSummary.retakeCount,
-          startedAtIso: auditSummary.startedAtIso,
-          endedAtIso: auditSummary.endedAtIso,
+      setElapsedSec(0);
+      setPauseSec(0);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = (event) => {
+        clearTimer();
+        activeTimerRef.current.stop();
+        exitFullscreenAndRestoreOrientation().catch(() => {});
+        setRecordingState('idle');
+        setMediaError({
+          code: 'RECORDER_ERROR',
+          title: 'Recording Interrupted',
+          message: event?.error?.message || 'An unexpected error interrupted video recording.',
+        });
+      };
+
+      recorder.onstop = async () => {
+        clearTimer();
+        const timerSnap = activeTimerRef.current.stop();
+        const activeDurationSec = Math.max(1, timerSnap.activeDurationSec);
+        const pauseDurationSec = timerSnap.pauseDurationSec;
+        const actualMime =
+          recorder.mimeType || chunksRef.current[0]?.type || bestMime.mimeType || 'video/webm';
+        const blob = new Blob(chunksRef.current, { type: actualMime });
+        const { codec } = parseVideoMimeDetails(actualMime);
+
+        // Capture live track metadata BEFORE immediately releasing hardware camera/mic tracks
+        const audioTracks = streamRef.current?.getAudioTracks?.() || [];
+        const hasAudio = audioTracks.length > 0;
+        const videoTrack = streamRef.current?.getVideoTracks?.()[0];
+        const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
+
+        // Stop camera tracks immediately so camera/mic never remain active during review,
+        // and restore fullscreen / orientation cleanly
+        releaseCamera();
+        setPermissionState('idle');
+        exitFullscreenAndRestoreOrientation().catch(() => {});
+
+        if (recordedUrlRef.current) {
+          URL.revokeObjectURL(recordedUrlRef.current);
+        }
+        const objectUrl = URL.createObjectURL(blob);
+        recordedUrlRef.current = objectUrl;
+
+        setRecordingState('inspecting');
+        const inspected = await inspectRecordedVideoMetadata(blob);
+        // Guard against stale async completion if candidate already retaken or exited studio
+        if (attemptTokenRef.current !== thisAttemptToken) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        const metadataDurationSec = inspected.ok ? inspected.metadataDurationSec : null;
+        const verifiedDurationSec = metadataDurationSec || activeDurationSec;
+        const actualBitrateBps =
+          verifiedDurationSec > 0 ? Math.round((blob.size * 8) / verifiedDurationSec) : 0;
+
+        attemptTrackerRef.current.completeAttempt({
           activeDurationSec,
           pauseDurationSec,
           metadataDurationSec,
-        },
-      });
-      setRecordingState('recorded');
-    };
+        });
+        const auditSummary = attemptTrackerRef.current.getAuditSummary();
 
-    mediaRecorderRef.current = recorder;
-    recorder.start(1000); // Emit chunks every 1 second for resilient memory assembly
-    setRecordingState('recording');
+        setElapsedSec(activeDurationSec);
+        setPauseSec(pauseDurationSec);
+        setAttemptMeta({
+          attemptNumber: auditSummary.attemptNumber,
+          retakeCount: auditSummary.retakeCount,
+        });
+        setRecordedClip({
+          blob,
+          url: objectUrl,
+          mimeType: actualMime,
+          codec,
+          sizeBytes: blob.size,
+          durationSec: Math.round(verifiedDurationSec),
+          activeDurationSec,
+          pauseDurationSec,
+          metadataDurationSec,
+          metadataInspectError: inspected.ok ? '' : inspected.error,
+          width: inspected.videoWidth || vSettings.width || streamMeta.width || 0,
+          height: inspected.videoHeight || vSettings.height || streamMeta.height || 0,
+          frameRate: Math.round(Number(vSettings.frameRate || capturedFps || streamMeta.frameRate || 0)),
+          requestedBitrateBps,
+          actualBitrateBps,
+          hasAudio,
+          cameraFacingMode: facingMode,
+          recordedAtClientIso: new Date().toISOString(),
+          attemptSummary: {
+            attemptNumber: auditSummary.attemptNumber,
+            retakeCount: auditSummary.retakeCount,
+            startedAtIso: auditSummary.startedAtIso,
+            endedAtIso: auditSummary.endedAtIso,
+            activeDurationSec,
+            pauseDurationSec,
+            metadataDurationSec,
+          },
+        });
+        setRecordingState('recorded');
+      };
 
-    // Mark real authenticated Pending/Assigned task as In Progress non-blockingly
-    if (!isDevDemoTask && authUid && assignment && ['Pending', 'Assigned'].includes(assignment.status)) {
-      markCandidateTaskInProgress(assignment.id, candidateNotes)
-        .then(() => {
-          setAssignment((prev) => (prev ? { ...prev, status: 'In Progress' } : prev));
-        })
-        .catch(() => {});
-    }
+      mediaRecorderRef.current = recorder;
+      recorder.start(1000); // Emit chunks every 1 second for resilient memory assembly
+      setRecordingState('recording');
 
-    clearTimer();
-    timerIntervalRef.current = setInterval(() => {
-      const snap = activeTimerRef.current.getSnapshot(minDurationSec);
-      setElapsedSec(snap.activeDurationSec);
-      setPauseSec(snap.pauseDurationSec);
-
-      if (maxDurationSec > 0 && snap.activeDurationSec >= maxDurationSec) {
-        handleStopRecording();
+      // Mark real authenticated Pending/Assigned task as In Progress non-blockingly
+      if (!isDevDemoTask && authUid && assignment && ['Pending', 'Assigned'].includes(assignment.status)) {
+        markCandidateTaskInProgress(assignment.id, candidateNotes)
+          .then(() => {
+            setAssignment((prev) => (prev ? { ...prev, status: 'In Progress' } : prev));
+          })
+          .catch(() => {});
       }
-    }, 200);
+
+      clearTimer();
+      timerIntervalRef.current = setInterval(() => {
+        const snap = activeTimerRef.current.getSnapshot(minDurationSec);
+        setElapsedSec(snap.activeDurationSec);
+        setPauseSec(snap.pauseDurationSec);
+
+        if (maxDurationSec > 0 && snap.activeDurationSec >= maxDurationSec) {
+          handleStopRecording();
+        }
+      }, 200);
+    } finally {
+      setStartingRecording(false);
+    }
   };
 
   // Pause MediaRecorder (honest support verification — never silently pretends pause succeeded!)
@@ -1333,16 +1422,20 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
                 <button
                   type="button"
-                  disabled={!durationMeta.isConfigured}
+                  disabled={!durationMeta.isConfigured || startingRecording}
                   onClick={handleStartRecording}
                   aria-label="Start Recording"
                   className="flex flex-col items-center gap-1.5 disabled:opacity-40"
                 >
                   <span className="flex h-[74px] w-[74px] items-center justify-center rounded-full border-4 border-white bg-black/30 p-1.5 shadow-xl transition active:scale-95">
-                    <span className="h-full w-full rounded-full bg-rose-600" />
+                    {startingRecording ? (
+                      <Loader2 className="h-7 w-7 animate-spin text-white" />
+                    ) : (
+                      <span className="h-full w-full rounded-full bg-rose-600" />
+                    )}
                   </span>
                   <span className="text-[11px] font-bold tracking-wide text-white drop-shadow">
-                    Start Recording
+                    {startingRecording ? 'Starting...' : 'Start Recording'}
                   </span>
                 </button>
               </div>
@@ -1687,6 +1780,20 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] font-semibold text-[#16324F]">
                       <span className="rounded-lg bg-[#EAF7FF] px-2 py-0.5 text-[#0E76A8]">
                         Actual Video Duration: {formatRecordingDuration(Math.round(recordedClip.metadataDurationSec || recordedClip.durationSec))}
+                      </span>
+                      {recordedClip.width > 0 && recordedClip.height > 0 && (
+                        <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[#334155]">
+                          {recordedClip.width}×{recordedClip.height}{' '}
+                          ({recordedClip.width >= recordedClip.height ? 'Landscape' : 'Portrait'})
+                          {recordedClip.frameRate > 0 ? ` • ${recordedClip.frameRate} fps` : ''}
+                        </span>
+                      )}
+                      <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[#334155]">
+                        {parseVideoMimeDetails(recordedClip.mimeType).extension.toUpperCase()}
+                        {recordedClip.codec ? ` (${recordedClip.codec})` : ''}
+                        {recordedClip.actualBitrateBps > 0
+                          ? ` • ~${(recordedClip.actualBitrateBps / 1_000_000).toFixed(1)} Mbps`
+                          : ''}
                       </span>
                       <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[#475569]">
                         Attempt #{attemptMeta.attemptNumber || 1} ({attemptMeta.retakeCount || 0} retake{attemptMeta.retakeCount === 1 ? '' : 's'})

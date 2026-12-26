@@ -27,21 +27,35 @@ export const RECORDABLE_ASSIGNMENT_STATUSES = ['Pending', 'Assigned', 'In Progre
 export const LOCKED_ASSIGNMENT_STATUSES = ['Submitted', 'Completed'];
 
 const MP4_PREFERRED_MIME_CANDIDATES = [
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1.640028,mp4a.40.2', // H.264 High Profile Level 4.0 (1080p@30fps spec)
+  'video/mp4;codecs=avc1.4D4028,mp4a.40.2', // H.264 Main Profile Level 4.0 (1080p@30fps spec)
+  'video/mp4;codecs=avc1.42E028,mp4a.40.2', // H.264 Constrained Baseline Level 4.0
   'video/mp4;codecs=h264,aac',
   'video/mp4',
-  'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
-  'video/webm;codecs=h264,opus',
+  'video/webm;codecs=vp9,opus',
   'video/webm',
 ];
 
-const WEBM_PREFERRED_MIME_CANDIDATES = [
-  'video/webm;codecs=vp9,opus',
+// Android Chrome's experimental MP4/H.264 MediaCodec muxer exhibits green/blue/grey YUV stride
+// corruption and low-bitrate throttling across Qualcomm/MediaTek/Exynos GPUs.
+// Prefer Chromium's mature WebM VP8/VP9+Opus pipeline first on Android, falling back to Level 4.0 MP4.
+const ANDROID_SAFE_MIME_CANDIDATES = [
   'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9,opus',
+  'video/webm',
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
+  'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
+  'video/mp4;codecs=h264,aac',
+  'video/mp4',
+];
+
+const WEBM_PREFERRED_MIME_CANDIDATES = [
+  'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9,opus',
   'video/webm;codecs=h264,opus',
   'video/webm',
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
   'video/mp4',
 ];
 
@@ -693,13 +707,20 @@ export function inspectRecordedVideoMetadata(blob, { timeoutMs = 8000 } = {}) {
  */
 export function getSupportedVideoMimeTypes(
   MediaRecorderCtor = globalThis?.MediaRecorder,
-  preferredFormat = 'MP4'
+  preferredFormat = 'MP4',
+  env = globalThis
 ) {
   if (!MediaRecorderCtor || typeof MediaRecorderCtor.isTypeSupported !== 'function') {
     return [];
   }
+  const ua = String(env?.navigator?.userAgent || '');
+  const isAndroid = /android/i.test(ua);
   const wantsMp4 = String(preferredFormat || '').toUpperCase().includes('MP4');
-  const candidates = wantsMp4 ? MP4_PREFERRED_MIME_CANDIDATES : WEBM_PREFERRED_MIME_CANDIDATES;
+  const candidates = isAndroid
+    ? ANDROID_SAFE_MIME_CANDIDATES
+    : wantsMp4
+      ? MP4_PREFERRED_MIME_CANDIDATES
+      : WEBM_PREFERRED_MIME_CANDIDATES;
   const unique = [];
   for (const mime of candidates) {
     try {
@@ -718,10 +739,11 @@ export function getSupportedVideoMimeTypes(
  */
 export function selectBestRecordingMimeType(
   recordingRequirements = {},
-  MediaRecorderCtor = globalThis?.MediaRecorder
+  MediaRecorderCtor = globalThis?.MediaRecorder,
+  env = globalThis
 ) {
   const preferredFormat = recordingRequirements?.videoFormat || 'MP4 (H.264)';
-  const supported = getSupportedVideoMimeTypes(MediaRecorderCtor, preferredFormat);
+  const supported = getSupportedVideoMimeTypes(MediaRecorderCtor, preferredFormat, env);
   const mimeType = supported[0] || '';
   const { container, extension, codec } = parseVideoMimeDetails(mimeType);
   return {
@@ -888,6 +910,8 @@ export async function acquireBestCameraStream({
   }
 
   // Upgrade stream resolution/frameRate strictly within real hardware capabilities (never upscaling!)
+  // Compare long-edge vs long-edge & preserve current track orientation so we NEVER force landscape
+  // width/height onto a portrait sensor (which causes Android Camera2 odd-stride cropping/corruption).
   const videoTrack = stream.getVideoTracks?.()[0];
   if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
     const caps = typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : null;
@@ -897,14 +921,21 @@ export async function acquireBestCameraStream({
     const capMaxFps = Number(caps?.frameRate?.max || 0);
     const curW = Number(settings.width || 0);
     const curH = Number(settings.height || 0);
+    const targetLong = Math.max(targetW, targetH);
+    const targetShort = Math.min(targetW, targetH);
+    const curLong = Math.max(curW, curH);
+    const curShort = Math.min(curW, curH);
 
     const upgrade = {};
     if (capMaxW > 0 && capMaxH > 0) {
-      const clampedW = Math.min(targetW, capMaxW);
-      const clampedH = Math.min(targetH, capMaxH);
-      if (clampedW > curW || clampedH > curH) {
-        upgrade.width = { ideal: clampedW };
-        upgrade.height = { ideal: clampedH };
+      const capLong = Math.max(capMaxW, capMaxH);
+      const capShort = Math.min(capMaxW, capMaxH);
+      const clampedLong = Math.min(targetLong, capLong);
+      const clampedShort = Math.min(targetShort, capShort);
+      if (clampedLong > curLong || clampedShort > curShort) {
+        const streamIsPortrait = curH > curW && curW > 0;
+        upgrade.width = { ideal: streamIsPortrait ? clampedShort : clampedLong };
+        upgrade.height = { ideal: streamIsPortrait ? clampedLong : clampedShort };
       }
     }
     if (capMaxFps > 0) {
@@ -937,53 +968,71 @@ export function buildMediaRecorderOptions({
   recordingRequirements = {},
   stream = null,
   MediaRecorderCtor = globalThis?.MediaRecorder,
+  env = globalThis,
 } = {}) {
-  const bestMime = selectBestRecordingMimeType(recordingRequirements, MediaRecorderCtor);
+  const bestMime = selectBestRecordingMimeType(recordingRequirements, MediaRecorderCtor, env);
   const videoTrack = stream?.getVideoTracks?.()[0] || null;
   const audioTracks = stream?.getAudioTracks?.() || [];
   const settings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
-  const actualLong = Math.max(Number(settings.width || 0), Number(settings.height || 0));
-  const actualShort = Math.min(Number(settings.width || 0), Number(settings.height || 0));
+  const actualWidth = Number(settings.width || 0);
+  const actualHeight = Number(settings.height || 0);
+  const actualFrameRate = Math.round(Number(settings.frameRate || 0));
+  const actualLong = Math.max(actualWidth, actualHeight);
+  const actualShort = Math.min(actualWidth, actualHeight);
+  const isVp9 = String(bestMime.codec || '').toLowerCase().includes('vp9');
 
-  let videoBitsPerSecond = 8_000_000; // 8 Mbps for crisp 1080p capture
+  let videoBitsPerSecond = isVp9 ? 6_000_000 : 8_000_000; // Crisp 1080p capture
   if (actualLong >= 3840 || actualShort >= 2160) {
-    videoBitsPerSecond = 14_000_000; // 14 Mbps for 4K UHD
+    videoBitsPerSecond = isVp9 ? 11_000_000 : 14_000_000; // 4K UHD
   } else if (actualLong >= 1920 || actualShort >= 1080) {
-    videoBitsPerSecond = 8_000_000; // 8 Mbps for 1080p Full HD
+    videoBitsPerSecond = isVp9 ? 6_000_000 : 8_000_000; // 1080p Full HD
   } else if (actualLong >= 1280 || actualShort >= 720) {
-    videoBitsPerSecond = 4_500_000; // 4.5 Mbps for 720p HD
+    videoBitsPerSecond = isVp9 ? 3_500_000 : 4_500_000; // 720p HD
   } else if (actualLong > 0) {
-    videoBitsPerSecond = 2_500_000; // 2.5 Mbps for sub-720p native sensors (no upscaling)
+    videoBitsPerSecond = 2_500_000; // Sub-720p native sensors (no upscaling)
   }
 
   const options = { videoBitsPerSecond };
   if (bestMime.mimeType) {
     options.mimeType = bestMime.mimeType;
   }
+  let audioBitsPerSecond = 0;
   if (audioTracks.length > 0) {
-    options.audioBitsPerSecond = 128_000;
+    audioBitsPerSecond = 128_000;
+    options.audioBitsPerSecond = audioBitsPerSecond;
   }
 
   return {
     options,
     bestMime,
     videoBitsPerSecond,
+    audioBitsPerSecond,
+    actualWidth,
+    actualHeight,
+    actualFrameRate,
   };
 }
 
 /**
  * Best-effort Fullscreen API + Landscape Orientation lock for mobile full-screen camera recording.
+ * Waits briefly for Android screen rotation to settle when orientation changes from portrait -> landscape
+ * so MediaRecorder never starts mid-rotation (which causes YUV stride corruption bands).
  * Gracefully handles unsupported or restricted browsers (e.g. iOS Safari) without throwing.
  */
 export async function enterFullscreenAndLandscape({
   element = null,
   preferLandscape = true,
+  settleMs = 350,
   env = globalThis,
 } = {}) {
   let fullscreenEntered = false;
   let orientationLocked = false;
+  let orientationChanged = false;
   const doc = env?.document;
   const target = element || doc?.documentElement || null;
+  const wasPortraitBefore =
+    Number(env?.innerHeight || 0) > Number(env?.innerWidth || 0) ||
+    String(env?.screen?.orientation?.type || '').includes('portrait');
 
   if (target) {
     try {
@@ -1008,13 +1057,19 @@ export async function enterFullscreenAndLandscape({
       try {
         await orientationApi.lock('landscape');
         orientationLocked = true;
+        orientationChanged = wasPortraitBefore;
       } catch {
         orientationLocked = false;
       }
     }
   }
 
-  return { fullscreenEntered, orientationLocked };
+  // Wait briefly for Android display & Camera2 HAL rotation to complete before opening/recording
+  if (orientationLocked && orientationChanged && settleMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+  }
+
+  return { fullscreenEntered, orientationLocked, orientationChanged };
 }
 
 /**
@@ -1369,7 +1424,7 @@ export function validateRecordedVideo({
   const expectedFormat = String(req.videoFormat || '').toUpperCase();
   if (expectedFormat.includes('MP4') && baseMime === 'video/webm') {
     warnings.push(
-      'Your browser recorded in WebM because native MP4 MediaRecorder encoding is unavailable on this browser; server-side transcoding may be applied in QC.'
+      'Recorded in WebM (VP8/VP9) for clean, distortion-free mobile capture; fully supported in QC playback and dataset export.'
     );
   }
 

@@ -527,9 +527,18 @@ describe('FutureZar Phase 3 — Candidate Video Recording Engine Unit Tests', ()
         okEnv.document.fullscreenElement = mockEl;
       },
     };
-    const entered = await enterFullscreenAndLandscape({ element: mockEl, preferLandscape: true, env: okEnv });
-    expect(entered).toEqual({ fullscreenEntered: true, orientationLocked: true });
+    const entered = await enterFullscreenAndLandscape({ element: mockEl, preferLandscape: true, settleMs: 0, env: okEnv });
+    expect(entered).toEqual({ fullscreenEntered: true, orientationLocked: true, orientationChanged: false });
     expect(lockedTo).toBe('landscape');
+
+    // Rotating from portrait -> landscape marks orientationChanged: true
+    const portraitEnv = {
+      ...okEnv,
+      innerWidth: 390,
+      innerHeight: 844,
+    };
+    const rotated = await enterFullscreenAndLandscape({ element: mockEl, preferLandscape: true, settleMs: 0, env: portraitEnv });
+    expect(rotated).toEqual({ fullscreenEntered: true, orientationLocked: true, orientationChanged: true });
 
     await exitFullscreenAndRestoreOrientation({ env: okEnv });
     expect(unlocked).toBe(true);
@@ -552,12 +561,66 @@ describe('FutureZar Phase 3 — Candidate Video Recording Engine Unit Tests', ()
     const degraded = await enterFullscreenAndLandscape({
       element: { requestFullscreen: async () => { throw new Error('NotAllowedError'); } },
       preferLandscape: true,
+      settleMs: 0,
       env: restrictedEnv,
     });
-    expect(degraded).toEqual({ fullscreenEntered: false, orientationLocked: false });
+    expect(degraded).toEqual({ fullscreenEntered: false, orientationLocked: false, orientationChanged: false });
     await expect(exitFullscreenAndRestoreOrientation({ env: restrictedEnv })).resolves.toBeUndefined();
 
-    // 4. Verify CandidateTaskRecorderPage renders dedicated 100dvh/100dvw fullscreen camera studio without task header during active recording
+    // 4. Android Chrome prefers distortion-free WebM VP8/VP9 over buggy MP4 H.264 Level 3.0,
+    //    while desktop/iOS Safari uses H.264 Level 4.0 (never Level 3.0 avc1.42E01E)
+    const AndroidChromeMR = class {
+      static isTypeSupported(mime) {
+        return [
+          'video/mp4;codecs=avc1.640028,mp4a.40.2',
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9,opus',
+          'video/webm',
+        ].includes(mime);
+      }
+    };
+    const androidBest = selectBestRecordingMimeType(
+      { videoFormat: 'MP4 (H.264)' },
+      AndroidChromeMR,
+      { navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36' } }
+    );
+    expect(androidBest.mimeType).toBe('video/webm;codecs=vp8,opus');
+    expect(androidBest.container).toBe('webm');
+
+    const iosBest = selectBestRecordingMimeType(
+      { videoFormat: 'MP4 (H.264)' },
+      AndroidChromeMR,
+      { navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 Version/17.6 Mobile/15E148 Safari/604.1' } }
+    );
+    expect(iosBest.mimeType).toBe('video/mp4;codecs=avc1.640028,mp4a.40.2');
+    expect(iosBest.mimeType).not.toContain('avc1.42E01E');
+
+    // 5. Portrait 1080x1920 Android stream MUST NOT trigger applyConstraints({ width: 1920, height: 1080 }) cropping
+    const portraitUpgrades = [];
+    const portrait1080Track = {
+      getCapabilities: () => ({ width: { max: 4000 }, height: { max: 3000 }, frameRate: { max: 30 } }),
+      getSettings: () => ({ width: 1080, height: 1920, frameRate: 30 }),
+      applyConstraints: async (c) => portraitUpgrades.push(c),
+    };
+    await acquireBestCameraStream({
+      recordingRequirements: { resolution: '1080p Full HD', orientation: 'Landscape (16:9)', audioRequired: false },
+      facingMode: 'environment',
+      env: {
+        navigator: {
+          mediaDevices: {
+            getUserMedia: async () => ({
+              getVideoTracks: () => [portrait1080Track],
+              getAudioTracks: () => [],
+              getTracks: () => [portrait1080Track],
+            }),
+          },
+        },
+      },
+    });
+    expect(portraitUpgrades).toHaveLength(0);
+
+    // 6. Verify CandidateTaskRecorderPage awaits fullscreen+landscape BEFORE MediaRecorder init and shows review diagnostics
     const recorderSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/pages/candidate/sections/CandidateTaskRecorderPage.jsx'),
       'utf8'
@@ -566,7 +629,11 @@ describe('FutureZar Phase 3 — Candidate Video Recording Engine Unit Tests', ()
     expect(recorderSrc).toContain("height: '100dvh', width: '100dvw'");
     expect(recorderSrc).toContain('data-testid="active-recording-timer"');
     expect(recorderSrc).toContain('data-testid="active-recording-controls"');
-    expect(recorderSrc).toContain('enterFullscreenAndLandscape');
+    expect(recorderSrc).toContain('await enterFullscreenAndLandscape');
     expect(recorderSrc).toContain('exitFullscreenAndRestoreOrientation');
+    const awaitFsIdx = recorderSrc.indexOf('await enterFullscreenAndLandscape');
+    const newMrIdx = recorderSrc.indexOf('new MediaRecorder(streamRef.current');
+    expect(awaitFsIdx).toBeGreaterThan(-1);
+    expect(newMrIdx).toBeGreaterThan(awaitFsIdx);
   });
 });
