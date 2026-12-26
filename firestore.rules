@@ -553,9 +553,14 @@ service cloud.firestore {
       allow read, create, update, delete: if isSuperAdmin();
     }
 
+    match /system_config/qc_assignment_state {
+      allow read, create, update, delete: if isSuperAdmin();
+    }
+
     match /system_config/{configId} {
       allow read: if configId != 'recording_restriction_presets'
         && configId != 'video_upload_settings'
+        && configId != 'qc_assignment_state'
         && isAdminOrAbove();
       allow write: if isSuperAdmin();
     }
@@ -1671,8 +1676,8 @@ service cloud.firestore {
 
     match /dataset_video_submissions/{submissionId} {
       allow get: if isSuperAdmin()
-        || hasStaffPermission('qc.review')
         || isAdminOrAbove()
+        || (hasStaffPermission('qc.review') && resource != null && resource.data.get('assignedQcUid', '') == uid())
         || (isSignedIn() && resource != null && resource.data.candidateUid == uid())
         || (
           isSignedIn()
@@ -1682,8 +1687,8 @@ service cloud.firestore {
         );
 
       allow list: if isSuperAdmin()
-        || hasStaffPermission('qc.review')
         || isAdminOrAbove()
+        || (hasStaffPermission('qc.review') && resource.data.get('assignedQcUid', '') == uid())
         || (isSignedIn() && resource.data.candidateUid == uid());
 
       allow create: if isSignedIn()
@@ -1755,14 +1760,14 @@ service cloud.firestore {
           'recordedAtClientIso',
           'candidateNotes',
           'attemptSummary',
+          'qualityReport',
           'qcStatus',
           'approvalStatus',
           'createdAt',
           'updatedAt'
         ]);
 
-      allow update: if (isSuperAdmin() || hasStaffPermission('qc.review'))
-        && resource != null
+      allow update: if resource != null
         && request.resource.data.assignmentId == resource.data.assignmentId
         && request.resource.data.candidateUid == resource.data.candidateUid
         && request.resource.data.taskId == resource.data.taskId
@@ -1786,9 +1791,88 @@ service cloud.firestore {
           'storageBucket',
           'storageObjectKey',
           'createdAt'
-        ]);
+        ])
+        && (
+          isSuperAdmin()
+          || (
+            hasStaffPermission('qc.review')
+            && resource.data.get('assignedQcUid', '') == uid()
+            && resource.data.get('qcStatus', 'PENDING_QC') != 'APPROVED'
+            && changedKeysExclude([
+              'assignedQcUid',
+              'assignedQcName',
+              'assignedQcEmail',
+              'assignedQcAt',
+              'qcAssignmentMode',
+              'qcPriority',
+              'qcReviewDeadline'
+            ])
+          )
+        );
 
       allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 18B. Module B — Immutable QC Reviewer Assignment History (`qc_assignment_history`)
+    //      - Super Admin / Admin can read all history.
+    //      - Active QC Staff can read ONLY history involving their own UID.
+    //      - Candidates are strictly denied access to QC assignment records.
+    //      - Append-only: updates & deletes are permanently denied.
+    // -------------------------------------------------------------------------
+    match /qc_assignment_history/{historyId} {
+      allow get: if isSuperAdmin()
+        || isAdminOrAbove()
+        || (
+          hasStaffPermission('qc.review')
+          && resource != null
+          && (
+            resource.data.get('newReviewerUid', '') == uid()
+            || resource.data.get('previousReviewerUid', '') == uid()
+          )
+        );
+
+      allow list: if isSuperAdmin()
+        || isAdminOrAbove()
+        || (
+          hasStaffPermission('qc.review')
+          && (
+            resource.data.get('newReviewerUid', '') == uid()
+            || resource.data.get('previousReviewerUid', '') == uid()
+          )
+        );
+
+      allow create: if (
+        isSuperAdmin()
+        || (
+          hasStaffPermission('qc.review')
+          && request.resource.data.actorUid == uid()
+          && request.resource.data.action in ['REVIEW_STARTED', 'REVIEW_COMPLETED']
+        )
+      )
+        && request.resource.data.submissionId is string
+        && request.resource.data.action is string
+        && request.resource.data.actorUid == uid()
+        && hasOnlyKeys([
+          'submissionId',
+          'assignmentId',
+          'action',
+          'previousReviewerUid',
+          'previousReviewerName',
+          'previousReviewerEmail',
+          'newReviewerUid',
+          'newReviewerName',
+          'newReviewerEmail',
+          'previousAssignmentStatus',
+          'newAssignmentStatus',
+          'reason',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'createdAt'
+        ]);
+
+      allow update, delete: if false;
     }
 
     // -------------------------------------------------------------------------

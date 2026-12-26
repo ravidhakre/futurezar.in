@@ -45,32 +45,57 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
-import {
-  RolePermissionPanel,
-  StaffManagementPanel,
-  TeamManagementPanel,
-} from './StaffAndRolesPanel';
-import CandidateAssignmentPanel from './CandidateAssignmentPanel';
-import SuperAdminAccountPanel from './SuperAdminAccountPanel';
-import SuperAdminFinancePanel from './SuperAdminFinancePanel';
-import SuperAdminVendorManagementPanel from './SuperAdminVendorManagementPanel';
-import {
-  CandidateReportOverviewPanel,
-  UnmatchedReportsPanel,
-  UploadHistoryPanel,
-  WorkReportUploadCenterPanel,
-} from './WorkReportUploadCenterPanel';
-import {
-  InstructionManagementPanel,
-  RecordingAppSettingsPanel,
-} from './RecordingAppAndInstructionsPanel';
-import { AdminSystemConfigPanel } from '../management/AdminGovernancePanel';
+// Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
+const StaffManagementPanel = lazy(() =>
+  import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
+);
+const RolePermissionPanel = lazy(() =>
+  import('./StaffAndRolesPanel').then((m) => ({ default: m.RolePermissionPanel }))
+);
+const TeamManagementPanel = lazy(() =>
+  import('./StaffAndRolesPanel').then((m) => ({ default: m.TeamManagementPanel }))
+);
+const CandidateAssignmentPanel = lazy(() => import('./CandidateAssignmentPanel'));
+const SuperAdminAccountPanel = lazy(() => import('./SuperAdminAccountPanel'));
+const SuperAdminFinancePanel = lazy(() => import('./SuperAdminFinancePanel'));
+const SuperAdminVendorManagementPanel = lazy(() => import('./SuperAdminVendorManagementPanel'));
+const WorkReportUploadCenterPanel = lazy(() =>
+  import('./WorkReportUploadCenterPanel').then((m) => ({ default: m.WorkReportUploadCenterPanel }))
+);
+const UploadHistoryPanel = lazy(() =>
+  import('./WorkReportUploadCenterPanel').then((m) => ({ default: m.UploadHistoryPanel }))
+);
+const UnmatchedReportsPanel = lazy(() =>
+  import('./WorkReportUploadCenterPanel').then((m) => ({ default: m.UnmatchedReportsPanel }))
+);
+const CandidateReportOverviewPanel = lazy(() =>
+  import('./WorkReportUploadCenterPanel').then((m) => ({ default: m.CandidateReportOverviewPanel }))
+);
+const RecordingAppSettingsPanel = lazy(() =>
+  import('./RecordingAppAndInstructionsPanel').then((m) => ({ default: m.RecordingAppSettingsPanel }))
+);
+const InstructionManagementPanel = lazy(() =>
+  import('./RecordingAppAndInstructionsPanel').then((m) => ({ default: m.InstructionManagementPanel }))
+);
+const AdminSystemConfigPanel = lazy(() =>
+  import('../management/AdminGovernancePanel').then((m) => ({ default: m.AdminSystemConfigPanel }))
+);
 
-// Lazy-loaded Phase 2, Phase 4 & Phase 5 modules — mount Firestore queries ONLY when active
+// Lazy-loaded Phase 2, Phase 4, Phase 5 & Module B modules — mount Firestore queries ONLY when active
 const DatasetProjectsTasksPanel = lazy(() => import('./DatasetProjectsTasksPanel'));
 const VideoQcReviewPanel = lazy(() => import('./VideoQcReviewPanel'));
+const QcTeamManagementPanel = lazy(() => import('./QcTeamManagementPanel'));
 const DatasetLibraryPanel = lazy(() => import('./DatasetLibraryPanel'));
 const CorporateApplicationReviewPanel = lazy(() => import('./CorporateApplicationReviewPanel'));
+
+function PanelLoadingFallback({ label = 'Loading module...' }) {
+  return (
+    <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+      <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+      <span>{label}</span>
+    </div>
+  );
+}
 
 const NAV_GROUPS = [
   {
@@ -89,6 +114,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'dataset-projects', label: 'Dataset Projects & Tasks', icon: Database },
       { id: 'video-qc', label: 'Video QC Review', icon: Video },
+      { id: 'qc-team', label: 'QC Team Management', icon: UsersRound },
       { id: 'dataset-library', label: 'Dataset Library', icon: FolderArchive },
     ],
   },
@@ -158,26 +184,26 @@ const SUPER_ADMIN_PROFILE_MENU = [
   { label: 'Security Settings', icon: Lock, tabId: 'account-activity' },
 ];
 
-const INITIAL_SUPER_ADMIN_DATA = {
-  users: [],
+const INITIAL_CORE_ADMIN_DATA = {
   candidates: [],
   staff: [],
-  customRoles: [],
-  teams: [],
   tasks: [],
-  taskHistory: [],
-  candidateAssignments: [],
   vendors: [],
   approvedVendors: [],
   corporateClients: [],
   kycSubmissions: [],
-  withdrawalRequests: [],
   supportTickets: [],
+  workReportBatches: [],
+};
+
+const INITIAL_TAB_ADMIN_DATA = {
+  users: [],
+  customRoles: [],
+  teams: [],
+  candidateAssignments: [],
   platformLogs: [],
   auditLogs: [],
-  systemConfig: null,
   workReports: [],
-  workReportBatches: [],
   unmatchedReports: [],
   workReportRevisions: [],
   recordingAppConfig: null,
@@ -199,54 +225,111 @@ export default function SuperAdminDashboard() {
     setTimeout(() => setToast(''), 5000);
   }, []);
 
-  const { data: rawWorkspace, syncStatus } = useRealtimeBundle(
+  // Core overview listeners (9 essential collections; stays subscribed across tab switches)
+  const { data: coreWorkspace, syncStatus } = useRealtimeBundle(
     () => {
       if (!db || !user?.uid) return null;
       return {
-        users: { type: 'collection', query: query(collection(db, 'users'), limit(300)), sort: sortByIsoDesc },
         candidates: { type: 'collection', query: query(collection(db, 'candidates'), limit(300)), sort: sortByIsoDesc },
         staff: { type: 'collection', query: query(collection(db, 'staff_profiles'), limit(200)), sort: sortByIsoDesc },
-        customRoles: { type: 'collection', query: query(collection(db, 'custom_roles'), limit(100)), sort: sortByIsoDesc },
-        teams: { type: 'collection', query: query(collection(db, 'teams'), limit(100)), sort: sortByIsoDesc },
         tasks: { type: 'collection', query: query(collection(db, 'tasks'), limit(300)), sort: sortByIsoDesc },
-        taskHistory: { type: 'collection', query: query(collection(db, 'task_history'), limit(300)), sort: sortByIsoDesc },
-        candidateAssignments: { type: 'collection', query: query(collection(db, 'candidate_assignments'), limit(300)), sort: sortByIsoDesc },
         vendors: { type: 'collection', query: query(collection(db, 'vendors'), limit(150)), sort: sortByIsoDesc },
         approvedVendors: { type: 'collection', query: query(collection(db, 'approved_vendors'), limit(150)), sort: sortByIsoDesc },
         corporateClients: { type: 'collection', query: query(collection(db, 'corporate_clients'), limit(150)), sort: sortByIsoDesc },
         kycSubmissions: { type: 'collection', query: query(collection(db, 'kyc_submissions'), limit(150)), sort: sortByIsoDesc },
-        withdrawalRequests: { type: 'collection', query: query(collection(db, 'withdrawal_requests'), limit(150)), sort: sortByIsoDesc },
         supportTickets: { type: 'collection', query: query(collection(db, 'support_tickets'), limit(150)), sort: sortByIsoDesc },
-        platformLogs: { type: 'collection', query: query(collection(db, 'platform_activity_logs'), limit(150)), sort: sortByIsoDesc },
-        auditLogs: { type: 'collection', query: query(collection(db, 'audit_logs'), limit(100)), sort: sortByIsoDesc },
-        systemConfig: { type: 'doc', ref: doc(db, 'system_config', 'platform_policy') },
-        workReports: { type: 'collection', query: query(collection(db, 'work_reports'), limit(500)), sort: sortByIsoDesc },
         workReportBatches: { type: 'collection', query: query(collection(db, 'work_report_batches'), limit(150)), sort: sortByIsoDesc },
-        unmatchedReports: { type: 'collection', query: query(collection(db, 'unmatched_work_reports'), limit(300)), sort: sortByIsoDesc },
-        workReportRevisions: { type: 'collection', query: query(collection(db, 'work_report_revisions'), limit(200)), sort: sortByIsoDesc },
-        recordingAppConfig: { type: 'doc', ref: doc(db, 'recording_app_config', 'current') },
-        recordingInstructions: {
-          type: 'collection',
-          query: query(collection(db, 'recording_instructions'), limit(150)),
-          sort: (items) => [...items].sort((a, b) => Number(a.orderIndex || 999) - Number(b.orderIndex || 999)),
-        },
       };
     },
-    INITIAL_SUPER_ADMIN_DATA,
+    INITIAL_CORE_ADMIN_DATA,
     [user?.uid]
+  );
+
+  // Tab-scoped secondary listeners: subscribe ONLY to the collections required by the active tab
+  const { data: tabWorkspace } = useRealtimeBundle(
+    () => {
+      if (!db || !user?.uid) return null;
+      if (activeTab === 'staff') {
+        return {
+          users: { type: 'collection', query: query(collection(db, 'users'), limit(300)), sort: sortByIsoDesc },
+          customRoles: { type: 'collection', query: query(collection(db, 'custom_roles'), limit(100)), sort: sortByIsoDesc },
+          teams: { type: 'collection', query: query(collection(db, 'teams'), limit(100)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'roles') {
+        return {
+          customRoles: { type: 'collection', query: query(collection(db, 'custom_roles'), limit(100)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'teams' || activeTab === 'reports') {
+        return {
+          teams: { type: 'collection', query: query(collection(db, 'teams'), limit(100)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'candidates') {
+        return {
+          candidateAssignments: { type: 'collection', query: query(collection(db, 'candidate_assignments'), limit(300)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'report-upload') {
+        return {
+          workReports: { type: 'collection', query: query(collection(db, 'work_reports'), limit(500)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'unmatched-reports') {
+        return {
+          unmatchedReports: { type: 'collection', query: query(collection(db, 'unmatched_work_reports'), limit(300)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'candidate-reports') {
+        return {
+          workReports: { type: 'collection', query: query(collection(db, 'work_reports'), limit(500)), sort: sortByIsoDesc },
+          workReportRevisions: { type: 'collection', query: query(collection(db, 'work_report_revisions'), limit(200)), sort: sortByIsoDesc },
+        };
+      }
+      if (activeTab === 'recording-app') {
+        return {
+          recordingAppConfig: { type: 'doc', ref: doc(db, 'recording_app_config', 'current') },
+        };
+      }
+      if (activeTab === 'instructions') {
+        return {
+          recordingInstructions: {
+            type: 'collection',
+            query: query(collection(db, 'recording_instructions'), limit(150)),
+            sort: (items) => [...items].sort((a, b) => Number(a.orderIndex || 999) - Number(b.orderIndex || 999)),
+          },
+        };
+      }
+      if (activeTab === 'logs') {
+        return {
+          platformLogs: { type: 'collection', query: query(collection(db, 'platform_activity_logs'), limit(150)), sort: sortByIsoDesc },
+          auditLogs: { type: 'collection', query: query(collection(db, 'audit_logs'), limit(100)), sort: sortByIsoDesc },
+        };
+      }
+      return null;
+    },
+    INITIAL_TAB_ADMIN_DATA,
+    [user?.uid, activeTab]
   );
 
   const workspace = useMemo(() => {
     const vendorMap = new Map();
-    for (const v of [...(rawWorkspace.vendors || []), ...(rawWorkspace.approvedVendors || [])]) {
+    for (const v of [...(coreWorkspace.vendors || []), ...(coreWorkspace.approvedVendors || [])]) {
       vendorMap.set(v.vendorUid || v.ownerUid || v.id, v);
     }
+    const mergedLogs =
+      activeTab === 'logs'
+        ? sortByIsoDesc([...(tabWorkspace.platformLogs || []), ...(tabWorkspace.auditLogs || [])])
+        : [];
     return {
-      ...rawWorkspace,
+      ...INITIAL_TAB_ADMIN_DATA,
+      ...coreWorkspace,
+      ...tabWorkspace,
       vendors: Array.from(vendorMap.values()),
-      activityLogs: sortByIsoDesc([...(rawWorkspace.platformLogs || []), ...(rawWorkspace.auditLogs || [])]),
+      activityLogs: mergedLogs,
     };
-  }, [rawWorkspace]);
+  }, [coreWorkspace, tabWorkspace, activeTab]);
 
   // No-op refresh hook retained for child component compatibility (data updates live via onSnapshot)
   const loadData = useCallback(() => Promise.resolve(), []);
@@ -581,24 +664,28 @@ export default function SuperAdminDashboard() {
 
       {/* 2. STAFF MANAGEMENT */}
       {activeTab === 'staff' && (
-        <StaffManagementPanel
-          users={workspace.users}
-          staff={workspace.staff}
-          teams={workspace.teams}
-          tasks={workspace.tasks}
-          customRoles={workspace.customRoles}
-          onRefresh={loadData}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Staff Management..." />}>
+          <StaffManagementPanel
+            users={workspace.users}
+            staff={workspace.staff}
+            teams={workspace.teams}
+            tasks={workspace.tasks}
+            customRoles={workspace.customRoles}
+            onRefresh={loadData}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 3. ROLE & PERMISSION MANAGEMENT */}
       {activeTab === 'roles' && (
-        <RolePermissionPanel
-          customRoles={workspace.customRoles}
-          onRefresh={loadData}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Roles & Permissions..." />}>
+          <RolePermissionPanel
+            customRoles={workspace.customRoles}
+            onRefresh={loadData}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 3B. FUTUREZAR DATASETS — LAZY-LOADED PROJECTS & TASKS */}
@@ -617,15 +704,15 @@ export default function SuperAdminDashboard() {
 
       {/* 3C. FUTUREZAR DATASETS — LAZY-LOADED SUPER ADMIN MANUAL VIDEO QC REVIEW */}
       {activeTab === 'video-qc' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>Loading Video QC Review Queue...</span>
-            </div>
-          }
-        >
-          <VideoQcReviewPanel onNotify={notify} />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Video QC Review Queue..." />}>
+          <VideoQcReviewPanel onNotify={notify} onOpenQcTeam={() => setActiveTab('qc-team')} />
+        </Suspense>
+      )}
+
+      {/* 3C-2. FUTUREZAR DATASETS — LAZY-LOADED QC TEAM MANAGEMENT */}
+      {activeTab === 'qc-team' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading QC Team Management..." />}>
+          <QcTeamManagementPanel onNotify={notify} onOpenQcQueue={() => setActiveTab('video-qc')} />
         </Suspense>
       )}
 
@@ -648,59 +735,73 @@ export default function SuperAdminDashboard() {
 
       {/* 4A-4F. WORK REPORTS UPLOAD CENTER, HISTORY, UNMATCHED, OVERVIEW, RECORDING APP & INSTRUCTIONS */}
       {activeTab === 'report-upload' && (
-        <WorkReportUploadCenterPanel
-          candidates={workspace.candidates}
-          existingReports={workspace.workReports}
-          onNotify={notify}
-          onOpenHistory={() => setActiveTab('upload-history')}
-          onOpenUnmatched={() => setActiveTab('unmatched-reports')}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Excel Upload Center..." />}>
+          <WorkReportUploadCenterPanel
+            candidates={workspace.candidates}
+            existingReports={workspace.workReports}
+            onNotify={notify}
+            onOpenHistory={() => setActiveTab('upload-history')}
+            onOpenUnmatched={() => setActiveTab('unmatched-reports')}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'upload-history' && (
-        <UploadHistoryPanel batches={workspace.workReportBatches} />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Upload History..." />}>
+          <UploadHistoryPanel batches={workspace.workReportBatches} />
+        </Suspense>
       )}
 
       {activeTab === 'unmatched-reports' && (
-        <UnmatchedReportsPanel
-          unmatchedRecords={workspace.unmatchedReports}
-          candidates={workspace.candidates}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Unmatched Reports..." />}>
+          <UnmatchedReportsPanel
+            unmatchedRecords={workspace.unmatchedReports}
+            candidates={workspace.candidates}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'candidate-reports' && (
-        <CandidateReportOverviewPanel
-          workReports={workspace.workReports}
-          revisions={workspace.workReportRevisions}
-          isSuperAdmin
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Candidate Reports..." />}>
+          <CandidateReportOverviewPanel
+            workReports={workspace.workReports}
+            revisions={workspace.workReportRevisions}
+            isSuperAdmin
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'recording-app' && (
-        <RecordingAppSettingsPanel
-          appConfig={workspace.recordingAppConfig}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Recording App Settings..." />}>
+          <RecordingAppSettingsPanel
+            appConfig={workspace.recordingAppConfig}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'instructions' && (
-        <InstructionManagementPanel
-          instructions={workspace.recordingInstructions}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading 22-Language Guides..." />}>
+          <InstructionManagementPanel
+            instructions={workspace.recordingInstructions}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 5. CANDIDATE MANAGEMENT & SIMPLIFIED ASSIGNMENT */}
       {activeTab === 'candidates' && (
-        <CandidateAssignmentPanel
-          candidates={workspace.candidates}
-          staff={workspace.staff}
-          vendors={workspace.vendors}
-          candidateAssignments={workspace.candidateAssignments}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Candidate Management..." />}>
+          <CandidateAssignmentPanel
+            candidates={workspace.candidates}
+            staff={workspace.staff}
+            vendors={workspace.vendors}
+            candidateAssignments={workspace.candidateAssignments}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 6. HR MANAGEMENT */}
@@ -749,17 +850,21 @@ export default function SuperAdminDashboard() {
 
       {/* 7. TEAM MANAGEMENT */}
       {activeTab === 'teams' && (
-        <TeamManagementPanel
-          teams={workspace.teams}
-          staff={workspace.staff}
-          onRefresh={loadData}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Team Management..." />}>
+          <TeamManagementPanel
+            teams={workspace.teams}
+            staff={workspace.staff}
+            onRefresh={loadData}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 8. VENDOR MANAGEMENT */}
       {activeTab === 'vendors' && (
-        <SuperAdminVendorManagementPanel onNotify={notify} />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Vendor Management..." />}>
+          <SuperAdminVendorManagementPanel onNotify={notify} />
+        </Suspense>
       )}
 
       {/* 9. CORPORATE CLIENT MANAGEMENT — LAZY APPLICATION REVIEW & APPROVED CLIENTS */}
@@ -800,10 +905,12 @@ export default function SuperAdminDashboard() {
 
       {/* 11. FINANCE & WITHDRAWALS */}
       {activeTab === 'finance' && (
-        <SuperAdminFinancePanel
-          candidates={workspace.candidates}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Finance & Withdrawals..." />}>
+          <SuperAdminFinancePanel
+            candidates={workspace.candidates}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* 12. SUPPORT MANAGEMENT */}
@@ -829,7 +936,11 @@ export default function SuperAdminDashboard() {
       )}
 
       {/* 13. PLATFORM SETTINGS */}
-      {activeTab === 'settings' && <AdminSystemConfigPanel onNotify={notify} />}
+      {activeTab === 'settings' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Platform Settings..." />}>
+          <AdminSystemConfigPanel onNotify={notify} />
+        </Suspense>
+      )}
 
       {/* 14. ACTIVITY LOGS */}
       {activeTab === 'logs' && (
@@ -884,14 +995,16 @@ export default function SuperAdminDashboard() {
       )}
       {/* 16. MY ACCOUNT & SECURITY MANAGEMENT */}
       {activeTab.startsWith('account-') && (
-        <SuperAdminAccountPanel
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          onProfileUpdated={(updated) => {
-            if (updated?.displayName) setHeaderNameOverride(updated.displayName);
-          }}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Account & Security..." />}>
+          <SuperAdminAccountPanel
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            onProfileUpdated={(updated) => {
+              if (updated?.displayName) setHeaderNameOverride(updated.displayName);
+            }}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* FULL HR STAFF DETAILS MODAL */}

@@ -243,11 +243,29 @@ describe('FutureZar Phase 4 — Manual QC, Immutable QC History, Upload Sessions
       })
     );
 
-    // 3. Explicitly authorized QC staff & Super Admin CAN approve and append immutable QC history
+    // 3. QC staff CANNOT read/update unassigned submissions; once Super Admin assigns qc-1, qc-1 CAN review it
+    await assertFails(
+      updateDoc(doc(qcStaff, 'dataset_video_submissions', assignmentId), {
+        qcStatus: 'REVISION_REQUESTED',
+        approvalStatus: 'Revision Requested',
+        qcReason: 'Should fail before assignment.',
+        updatedAt: '2026-12-24',
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(superAdmin, 'dataset_video_submissions', assignmentId), {
+        assignedQcUid: 'qc-1',
+        assignedQcName: 'QC Analyst One',
+        assignedQcEmail: 'qc-1@futurezar-test.in',
+        qcAssignmentStatus: 'ASSIGNED',
+        updatedAt: '2026-12-24',
+      })
+    );
     await assertSucceeds(
       updateDoc(doc(qcStaff, 'dataset_video_submissions', assignmentId), {
         qcStatus: 'REVISION_REQUESTED',
         approvalStatus: 'Revision Requested',
+        qcAssignmentStatus: 'COMPLETED',
         qcReason: 'Needs brighter lighting.',
         updatedAt: '2026-12-24',
       })
@@ -338,5 +356,163 @@ describe('FutureZar Phase 4 — Manual QC, Immutable QC History, Upload Sessions
     await assertFails(updateDoc(doc(corpA, 'corporate_project_requests', 'req-1'), { status: 'ACTIVE' }));
     await assertFails(deleteDoc(doc(corpA, 'corporate_project_requests', 'req-1')));
     await assertSucceeds(updateDoc(doc(superAdmin, 'corporate_project_requests', 'req-1'), { status: 'ACTIVE', updatedAt: '2026-12-25' }));
+  });
+
+  it('enforces Module B QC staff assignment isolation, immutable qc_assignment_history, and Super Admin-only assignment state', async () => {
+    const superAdmin = authedDb('super-1', { role: 'super_admin' });
+    const candA = authedDb('cand-a', { role: 'candidate' });
+    const qc1 = authedDb('qc-1', { role: 'employee' });
+    const qc2 = authedDb('qc-2', { role: 'employee' });
+
+    await assertSucceeds(
+      setDoc(doc(superAdmin, 'staff_profiles', 'qc-1'), {
+        uid: 'qc-1',
+        fullName: 'QC One',
+        status: 'ACTIVE',
+        staffRole: 'quality_analyst',
+        permissions: ['qc.review'],
+        qcMaxActiveWorkload: 10,
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(superAdmin, 'staff_profiles', 'qc-2'), {
+        uid: 'qc-2',
+        fullName: 'QC Two',
+        status: 'ACTIVE',
+        staffRole: 'quality_analyst',
+        permissions: ['qc.review'],
+        qcMaxActiveWorkload: 10,
+      })
+    );
+
+    const subId = 'task-iso_cand-a';
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'dataset_video_submissions', subId), {
+        assignmentId: subId,
+        projectId: 'proj-iso',
+        taskId: 'task-iso',
+        candidateUid: 'cand-a',
+        ownershipType: 'FUTUREZAR_OWNED_DATASET',
+        storageProvider: 'backblaze_b2',
+        storageBucket: 'futurezar-private-datasets',
+        storageObjectKey: `datasets/FUTUREZAR_OWNED_DATASET/proj-iso/task-iso/cand-a/${subId}.webm`,
+        qcStatus: 'PENDING_QC',
+        approvalStatus: 'Pending',
+        assignedQcUid: 'qc-1',
+        assignedQcName: 'QC One',
+        assignedQcEmail: 'qc-1@futurezar-test.in',
+        qcAssignmentStatus: 'ASSIGNED',
+        qcPriority: 'HIGH',
+        updatedAt: '2026-12-26',
+      });
+    });
+
+    // 1. Assigned QC staff (qc-1) can read & start review; unassigned QC staff (qc-2) is DENIED
+    await assertSucceeds(getDoc(doc(qc1, 'dataset_video_submissions', subId)));
+    await assertFails(getDoc(doc(qc2, 'dataset_video_submissions', subId)));
+    await assertFails(
+      updateDoc(doc(qc2, 'dataset_video_submissions', subId), {
+        qcAssignmentStatus: 'IN_REVIEW',
+        updatedAt: '2026-12-26',
+      })
+    );
+
+    // 2. Assigned QC staff (qc-1) can mark IN_REVIEW but CANNOT reassign assignedQcUid or change qcPriority
+    await assertSucceeds(
+      updateDoc(doc(qc1, 'dataset_video_submissions', subId), {
+        qcAssignmentStatus: 'IN_REVIEW',
+        updatedAt: '2026-12-26',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(qc1, 'dataset_video_submissions', subId), {
+        assignedQcUid: 'qc-2',
+        updatedAt: '2026-12-26',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(qc1, 'dataset_video_submissions', subId), {
+        qcPriority: 'URGENT',
+        updatedAt: '2026-12-26',
+      })
+    );
+
+    // 3. Once APPROVED, QC staff (qc-1) can no longer alter the approved submission
+    await assertSucceeds(
+      updateDoc(doc(qc1, 'dataset_video_submissions', subId), {
+        qcStatus: 'APPROVED',
+        approvalStatus: 'Approved',
+        qcAssignmentStatus: 'COMPLETED',
+        updatedAt: '2026-12-26',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(qc1, 'dataset_video_submissions', subId), {
+        qcStatus: 'REJECTED',
+        approvalStatus: 'Rejected',
+        updatedAt: '2026-12-26',
+      })
+    );
+
+    // 4. system_config/qc_assignment_state is strictly Super Admin only
+    await assertFails(
+      setDoc(doc(qc1, 'system_config', 'qc_assignment_state'), {
+        lastAssignedQcUid: 'qc-2',
+        roundRobinCounter: 1,
+      })
+    );
+    await assertFails(
+      setDoc(doc(candA, 'system_config', 'qc_assignment_state'), {
+        lastAssignedQcUid: 'qc-1',
+        roundRobinCounter: 1,
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(superAdmin, 'system_config', 'qc_assignment_state'), {
+        lastAssignedQcUid: 'qc-1',
+        roundRobinCounter: 1,
+        updatedAt: '2026-12-26',
+      })
+    );
+    await assertFails(getDoc(doc(qc1, 'system_config', 'qc_assignment_state')));
+    await assertFails(getDoc(doc(candA, 'system_config', 'qc_assignment_state')));
+
+    // 5. qc_assignment_history: append-only; assigned QC staff can read own; unrelated QC & candidates DENIED; update/delete DENIED for everyone
+    await assertSucceeds(
+      setDoc(doc(superAdmin, 'qc_assignment_history', 'qcah-1'), {
+        submissionId: subId,
+        assignmentId: subId,
+        action: 'MANUAL_ASSIGNED',
+        previousReviewerUid: '',
+        previousReviewerName: '',
+        previousReviewerEmail: '',
+        newReviewerUid: 'qc-1',
+        newReviewerName: 'QC One',
+        newReviewerEmail: 'qc-1@futurezar-test.in',
+        previousAssignmentStatus: 'UNASSIGNED',
+        newAssignmentStatus: 'ASSIGNED',
+        actorUid: 'super-1',
+        actorEmail: 'super-1@futurezar-test.in',
+        actorRole: 'super_admin',
+        reason: 'Initial queue assignment',
+        createdAt: '2026-12-26',
+      })
+    );
+    await assertSucceeds(getDoc(doc(superAdmin, 'qc_assignment_history', 'qcah-1')));
+    await assertSucceeds(getDoc(doc(qc1, 'qc_assignment_history', 'qcah-1')));
+    await assertFails(getDoc(doc(qc2, 'qc_assignment_history', 'qcah-1')));
+    await assertFails(getDoc(doc(candA, 'qc_assignment_history', 'qcah-1')));
+    await assertFails(
+      setDoc(doc(candA, 'qc_assignment_history', 'qcah-cand'), {
+        submissionId: subId,
+        action: 'MANUAL_ASSIGNED',
+        newReviewerUid: 'qc-1',
+        actorUid: 'cand-a',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(superAdmin, 'qc_assignment_history', 'qcah-1'), { reason: 'Tampered' })
+    );
+    await assertFails(deleteDoc(doc(superAdmin, 'qc_assignment_history', 'qcah-1')));
   });
 });

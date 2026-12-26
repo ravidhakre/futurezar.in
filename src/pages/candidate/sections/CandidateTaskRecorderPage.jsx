@@ -74,6 +74,12 @@ import {
   loadMultipartSessionState,
 } from '../../../services/videoStorageAdapter';
 import {
+  QUALITY_STATES,
+  buildPostRecordingQualityReport,
+  createLiveQualityMonitor,
+  resolveTaskQualityProfile,
+} from '../../../services/videoQualityAnalyzer';
+import {
   getTaskVideoSubmission,
   submitTaskVideoRecording,
 } from '../../../services/videoSubmissionService';
@@ -81,6 +87,84 @@ import { QC_STATUS_META, fetchAuthorizedPlaybackUrl } from '../../../services/vi
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 
 const DEV_DEMO_ASSIGNMENT_ID = 'demo-recording-task';
+
+/**
+ * Isolated memoized timer overlay for active recording.
+ * Owns its own 250ms tick interval and only updates when the integer second changes,
+ * eliminating ~5 parent re-renders/sec on the 2,100-line CandidateTaskRecorderPage during MediaRecorder encoding.
+ */
+const ActiveRecordingTimerOverlay = React.memo(function ActiveRecordingTimerOverlay({
+  recordingState,
+  activeTimerRef,
+  minDurationSec,
+  maxDurationSec,
+  onMaxDurationReached,
+}) {
+  const [displaySec, setDisplaySec] = useState(
+    () => activeTimerRef.current?.getSnapshot(minDurationSec)?.activeDurationSec || 0
+  );
+  const autoStoppedRef = useRef(false);
+
+  useEffect(() => {
+    autoStoppedRef.current = false;
+    const syncOnce = () => {
+      const snap = activeTimerRef.current?.getSnapshot(minDurationSec);
+      if (!snap) return;
+      setDisplaySec((prev) => (prev === snap.activeDurationSec ? prev : snap.activeDurationSec));
+      if (
+        !autoStoppedRef.current &&
+        recordingState === 'recording' &&
+        maxDurationSec > 0 &&
+        snap.activeDurationSec >= maxDurationSec
+      ) {
+        autoStoppedRef.current = true;
+        onMaxDurationReached?.();
+      }
+    };
+    syncOnce();
+    if (recordingState !== 'recording') return undefined;
+    const id = setInterval(syncOnce, 250);
+    return () => clearInterval(id);
+  }, [recordingState, activeTimerRef, minDurationSec, maxDurationSec, onMaxDurationReached]);
+
+  const minReached = minDurationSec > 0 && displaySec >= minDurationSec;
+
+  return (
+    <div
+      data-testid="active-recording-timer"
+      className="pointer-events-none fixed left-4 top-4 z-20 flex items-center gap-2.5 rounded-full bg-black/65 px-3.5 py-2 backdrop-blur-md"
+      style={{
+        top: 'max(1rem, env(safe-area-inset-top))',
+        left: 'max(1rem, env(safe-area-inset-left))',
+      }}
+    >
+      {recordingState === 'recording' ? (
+        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-white">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+          REC
+        </span>
+      ) : (
+        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-amber-300">
+          <Pause className="h-3.5 w-3.5" />
+          PAUSED
+        </span>
+      )}
+      <span className="h-3.5 w-px bg-white/25" />
+      <span className="font-mono text-base font-bold tracking-tight text-white">
+        {formatRecordingDuration(displaySec)}
+      </span>
+      {minDurationSec > 0 && (
+        <span
+          className={`font-mono text-xs font-semibold ${
+            minReached ? 'text-emerald-400' : 'text-white/70'
+          }`}
+        >
+          / {formatRecordingDuration(minDurationSec)}
+        </span>
+      )}
+    </div>
+  );
+});
 
 function buildDevDemoAssignment() {
   return {
@@ -162,6 +246,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
   const [recordingState, setRecordingState] = useState('idle'); // idle | recording | paused | inspecting | recorded
   const [startingRecording, setStartingRecording] = useState(false);
+  const [liveQualityHint, setLiveQualityHint] = useState(null); // { code, severity, text } | null
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pauseSec, setPauseSec] = useState(0);
   const [pauseError, setPauseError] = useState('');
@@ -195,8 +280,13 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const recordedUrlRef = useRef('');
   const abortControllerRef = useRef(null);
   const autoCameraStartedRef = useRef(false);
+  const qualityMonitorRef = useRef(null);
 
   const req = assignment?.recordingRequirements || {};
+  const taskQualityProfile = useMemo(
+    () => resolveTaskQualityProfile(assignment || {}),
+    [assignment]
+  );
   const preferLandscape = !String(req.orientation || '').toLowerCase().includes('portrait');
   const effectiveRestrictions = useMemo(
     () => resolveEffectiveRestrictions(assignment || {}),
@@ -346,6 +436,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         abortControllerRef.current.abort();
       }
       releaseCamera();
+      qualityMonitorRef.current?.stop?.();
       exitFullscreenAndRestoreOrientation().catch(() => {});
       if (recordedUrlRef.current) {
         URL.revokeObjectURL(recordedUrlRef.current);
@@ -481,6 +572,50 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       document.body.style.overflow = prevOverflow;
     };
   }, [showFullScreenCamera]);
+
+  // Lightweight controlled-interval (2.5s, 96x54 canvas) pre-recording & live quality monitor
+  // Never blocks Start Recording, never auto-stops recording, and releases immediately on pause/stop/unmount.
+  useEffect(() => {
+    if (!showFullScreenCamera || permissionState !== 'granted' || !liveVideoRef.current) {
+      qualityMonitorRef.current?.stop?.();
+      setLiveQualityHint(null);
+      return undefined;
+    }
+
+    if (recordingState === 'paused' || recordingState === 'inspecting') {
+      qualityMonitorRef.current?.pause?.();
+      return undefined;
+    }
+
+    if (recordingState === 'idle') {
+      const idleMonitor = createLiveQualityMonitor({
+        profile: taskQualityProfile,
+        intervalMs: 2500,
+        onWarningChange: (hint) => setLiveQualityHint(hint || null),
+      });
+      qualityMonitorRef.current = idleMonitor;
+      idleMonitor.start(liveVideoRef.current);
+      return () => {
+        idleMonitor.stop();
+      };
+    }
+
+    if (recordingState === 'recording') {
+      if (!qualityMonitorRef.current) {
+        qualityMonitorRef.current = createLiveQualityMonitor({
+          profile: taskQualityProfile,
+          intervalMs: 2500,
+          onWarningChange: (hint) => setLiveQualityHint(hint || null),
+        });
+      }
+      qualityMonitorRef.current.start(liveVideoRef.current);
+      return () => {
+        qualityMonitorRef.current?.pause?.();
+      };
+    }
+
+    return undefined;
+  }, [showFullScreenCamera, permissionState, recordingState, taskQualityProfile]);
 
   // While IDLE (never during active recording!), re-acquire camera stream if device rotates
   // into landscape while the active video track is still stuck in portrait dimensions.
@@ -635,6 +770,15 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         }
       }
 
+      // Reset rolling live quality monitor specifically for this new recording attempt
+      qualityMonitorRef.current?.stop?.();
+      qualityMonitorRef.current = createLiveQualityMonitor({
+        profile: taskQualityProfile,
+        intervalMs: 2500,
+        onWarningChange: (hint) => setLiveQualityHint(hint || null),
+      });
+      setLiveQualityHint(null);
+
       chunksRef.current = [];
       attemptTokenRef.current += 1;
       const thisAttemptToken = attemptTokenRef.current;
@@ -675,7 +819,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         const blob = new Blob(chunksRef.current, { type: actualMime });
         const { codec } = parseVideoMimeDetails(actualMime);
 
-        // Capture live track metadata BEFORE immediately releasing hardware camera/mic tracks
+        // Capture live monitor summary & track metadata BEFORE releasing hardware camera/mic tracks
+        const monitorSummary = qualityMonitorRef.current?.getSummary?.() || null;
+        qualityMonitorRef.current?.stop?.();
+        setLiveQualityHint(null);
         const audioTracks = streamRef.current?.getAudioTracks?.() || [];
         const hasAudio = audioTracks.length > 0;
         const videoTrack = streamRef.current?.getVideoTracks?.()[0];
@@ -718,6 +865,24 @@ export default function CandidateTaskRecorderPage({ authUid }) {
           attemptNumber: auditSummary.attemptNumber,
           retakeCount: auditSummary.retakeCount,
         });
+        const finalWidth = inspected.videoWidth || vSettings.width || streamMeta.width || 0;
+        const finalHeight = inspected.videoHeight || vSettings.height || streamMeta.height || 0;
+        const finalFrameRate = Math.round(Number(vSettings.frameRate || capturedFps || streamMeta.frameRate || 0));
+        const qualityReport = buildPostRecordingQualityReport({
+          taskOrAssignment: assignment,
+          recording: {
+            width: finalWidth,
+            height: finalHeight,
+            frameRate: finalFrameRate,
+            actualBitrateBps,
+            mimeType: actualMime,
+            codec,
+            hasAudio,
+          },
+          monitorSummary,
+          audioRequired,
+        });
+
         setRecordedClip({
           blob,
           url: objectUrl,
@@ -729,14 +894,15 @@ export default function CandidateTaskRecorderPage({ authUid }) {
           pauseDurationSec,
           metadataDurationSec,
           metadataInspectError: inspected.ok ? '' : inspected.error,
-          width: inspected.videoWidth || vSettings.width || streamMeta.width || 0,
-          height: inspected.videoHeight || vSettings.height || streamMeta.height || 0,
-          frameRate: Math.round(Number(vSettings.frameRate || capturedFps || streamMeta.frameRate || 0)),
+          width: finalWidth,
+          height: finalHeight,
+          frameRate: finalFrameRate,
           requestedBitrateBps,
           actualBitrateBps,
           hasAudio,
           cameraFacingMode: facingMode,
           recordedAtClientIso: new Date().toISOString(),
+          qualityReport,
           attemptSummary: {
             attemptNumber: auditSummary.attemptNumber,
             retakeCount: auditSummary.retakeCount,
@@ -763,16 +929,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
           .catch(() => {});
       }
 
+      // Parent does NOT run a 200ms setInterval during recording — ActiveRecordingTimerOverlay
+      // owns the display timer and maxDuration auto-stop locally to keep CPU free for MediaRecorder encoding.
       clearTimer();
-      timerIntervalRef.current = setInterval(() => {
-        const snap = activeTimerRef.current.getSnapshot(minDurationSec);
-        setElapsedSec(snap.activeDurationSec);
-        setPauseSec(snap.pauseDurationSec);
-
-        if (maxDurationSec > 0 && snap.activeDurationSec >= maxDurationSec) {
-          handleStopRecording();
-        }
-      }, 200);
     } finally {
       setStartingRecording(false);
     }
@@ -831,6 +990,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       setConfirmDiscardModal({ open: true, action });
     } else if (action === 'back') {
       releaseCamera();
+      qualityMonitorRef.current?.stop?.();
       exitFullscreenAndRestoreOrientation().catch(() => {});
       navigate(
         assignment?.id
@@ -924,6 +1084,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
     if (action === 'back') {
       releaseCamera();
+      qualityMonitorRef.current?.stop?.();
       exitFullscreenAndRestoreOrientation().catch(() => {});
       navigate(
         assignment?.id
@@ -1201,40 +1362,24 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         {/* ACTIVE RECORDING OVERLAY: ONLY Timer/Status + Pause/Resume + Stop */}
         {isActivelyRecording && (
           <>
-            {/* Minimal Recording Timer / Status Overlay (top-left, safe-area aware) */}
-            <div
-              data-testid="active-recording-timer"
-              className="pointer-events-none fixed left-4 top-4 z-20 flex items-center gap-2.5 rounded-full bg-black/65 px-3.5 py-2 backdrop-blur-md"
-              style={{
-                top: 'max(1rem, env(safe-area-inset-top))',
-                left: 'max(1rem, env(safe-area-inset-left))',
-              }}
-            >
-              {recordingState === 'recording' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-white">
-                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
-                  REC
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-amber-300">
-                  <Pause className="h-3.5 w-3.5" />
-                  PAUSED
-                </span>
-              )}
-              <span className="h-3.5 w-px bg-white/25" />
-              <span className="font-mono text-base font-bold tracking-tight text-white">
-                {formatRecordingDuration(elapsedSec)}
-              </span>
-              {minDurationSec > 0 && (
-                <span
-                  className={`font-mono text-xs font-semibold ${
-                    minDurationReached ? 'text-emerald-400' : 'text-white/70'
-                  }`}
-                >
-                  / {formatRecordingDuration(minDurationSec)}
-                </span>
-              )}
-            </div>
+            <ActiveRecordingTimerOverlay
+              recordingState={recordingState}
+              activeTimerRef={activeTimerRef}
+              minDurationSec={minDurationSec}
+              maxDurationSec={maxDurationSec}
+              onMaxDurationReached={handleStopRecording}
+            />
+
+            {liveQualityHint && !pauseError && (
+              <div
+                role="status"
+                data-testid="live-quality-warning"
+                className="pointer-events-none fixed left-1/2 top-4 z-20 max-w-xs -translate-x-1/2 rounded-full border border-amber-400/40 bg-black/70 px-3.5 py-1.5 text-center text-[11px] font-semibold text-amber-200 backdrop-blur-md"
+                style={{ top: 'max(1rem, env(safe-area-inset-top))' }}
+              >
+                {liveQualityHint.text}
+              </div>
+            )}
 
             {pauseError && (
               <div
@@ -1350,6 +1495,16 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                       <MicOff className="h-3.5 w-3.5 text-amber-300" />
                     )}
                   </span>
+                </div>
+              )}
+
+              {permissionState === 'granted' && liveQualityHint && (
+                <div
+                  data-testid="pre-recording-quality-hint"
+                  className="inline-flex max-w-[60vw] items-center gap-1.5 rounded-full border border-amber-400/40 bg-black/70 px-3 py-1.5 text-[11px] font-semibold text-amber-200 backdrop-blur-md"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  <span className="truncate">{liveQualityHint.text}</span>
                 </div>
               )}
             </div>
@@ -1804,6 +1959,76 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     {uploadStageBadge.label}
                   </Badge>
                 </div>
+
+                {/* Post-Recording Technical Video Quality Report (Original Video Preserved Unmodified) */}
+                {recordedClip.qualityReport && (
+                  <div
+                    data-testid="post-recording-quality-report"
+                    className={`rounded-2xl border p-3.5 text-xs ${
+                      recordedClip.qualityReport.state === QUALITY_STATES.GOOD
+                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                        : recordedClip.qualityReport.state === QUALITY_STATES.WARNING
+                          ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                          : 'border-rose-200 bg-rose-50/85 text-rose-950'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold">Technical Video Quality</span>
+                        <Badge
+                          variant={
+                            recordedClip.qualityReport.state === QUALITY_STATES.GOOD
+                              ? 'success'
+                              : recordedClip.qualityReport.state === QUALITY_STATES.WARNING
+                                ? 'warning'
+                                : 'danger'
+                          }
+                        >
+                          {recordedClip.qualityReport.state} ({recordedClip.qualityReport.technicalQualityScore}/100)
+                        </Badge>
+                        <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
+                          Profile: {recordedClip.qualityReport.profileLabel}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold opacity-80">
+                        Original Video Preserved • Unmodified
+                      </span>
+                    </div>
+
+                    {recordedClip.qualityReport.reasons.length > 0 ? (
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px]">
+                        {recordedClip.qualityReport.reasons.map((r, idx) => (
+                          <li key={idx}>{r}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-1.5 text-[11px]">
+                        Technical checks (resolution, exposure, focus, stability, and audio) meet the configured quality targets for this task.
+                      </p>
+                    )}
+
+                    {recordedClip.qualityReport.recommendations.length > 0 && (
+                      <div className="mt-2 rounded-xl bg-white/75 px-3 py-2 text-[11px] text-[#334155]">
+                        <strong>Tips:</strong> {recordedClip.qualityReport.recommendations.join(' ')}
+                        {recordedClip.qualityReport.state === QUALITY_STATES.POOR && (
+                          <span className="ml-1 font-bold text-rose-700">
+                            A retake is recommended before submitting.
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-2 text-[10px] opacity-80">
+                      <span>
+                        <strong>Task Execution Quality:</strong> Verified separately by FutureZar QC reviewers.
+                      </span>
+                      <span>
+                        <strong>Dataset Suitability:</strong>{' '}
+                        {recordedClip.qualityReport.datasetSuitability.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Validation Checklist */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

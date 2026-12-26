@@ -24,10 +24,12 @@ import {
 } from '../../services/candidatePortalSparkService';
 
 import CandidateSimplifiedOverview from './sections/CandidateSimplifiedOverview';
-import CandidateRecordingAppPage from './sections/CandidateRecordingAppPage';
-import CandidateReportsPage from './sections/CandidateReportsPage';
-import CandidateWalletPage from './sections/CandidateWalletPage';
-import CandidateSimplifiedProfile from './sections/CandidateSimplifiedProfile';
+
+// Lazy-loaded Candidate sections — only mount JS chunks when opened
+const CandidateRecordingAppPage = lazy(() => import('./sections/CandidateRecordingAppPage'));
+const CandidateReportsPage = lazy(() => import('./sections/CandidateReportsPage'));
+const CandidateWalletPage = lazy(() => import('./sections/CandidateWalletPage'));
+const CandidateSimplifiedProfile = lazy(() => import('./sections/CandidateSimplifiedProfile'));
 
 // Lazy-loaded Phase 2, Phase 3 & Phase 7 modules — mount dataset listeners & MediaRecorder ONLY when opened
 const CandidateRecordingTasksPage = lazy(() => import('./sections/CandidateRecordingTasksPage'));
@@ -105,10 +107,28 @@ export default function CandidatePortal() {
   const navigate = useNavigate();
   const { user, isAuthenticated } = useAuth();
 
+  const isTaskRecorderRoute = /^\/candidate\/tasks\/[^/]+\/record\/?$/.test(location.pathname);
+  const isProjectTasksRoute = /^\/candidate\/tasks\/project\/[^/]+\/?$/.test(location.pathname);
+  const isTaskInstructionsRoute =
+    !isTaskRecorderRoute &&
+    !isProjectTasksRoute &&
+    /^\/candidate\/tasks\/[^/]+\/?$/.test(location.pathname);
+  const activeTab =
+    isTaskRecorderRoute || isProjectTasksRoute || isTaskInstructionsRoute
+      ? 'recording-tasks'
+      : CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
+
+  // Pause non-essential dashboard/wallet/reports listeners during active full-screen video recording
+  // so mobile MediaRecorder encoding has zero background Firestore snapshot interference.
   const { data: raw, loading, syncStatus } = useRealtimeBundle(
     () => {
       if (!db || !isAuthenticated || !user?.uid) return null;
       const uid = user.uid;
+      if (isTaskRecorderRoute) {
+        return {
+          profile: { type: 'doc', ref: doc(db, 'candidates', uid) },
+        };
+      }
       return {
         profile: { type: 'doc', ref: doc(db, 'candidates', uid) },
         payoutRaw: { type: 'doc', ref: doc(db, 'candidate_payout_profiles', uid) },
@@ -137,7 +157,7 @@ export default function CandidatePortal() {
       };
     },
     INITIAL_CANDIDATE_DATA,
-    [isAuthenticated, user?.uid]
+    [isAuthenticated, user?.uid, isTaskRecorderRoute]
   );
 
   const payoutProfile = useMemo(() => {
@@ -207,17 +227,6 @@ export default function CandidatePortal() {
       })
       .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')));
   }, [raw.withdrawalRequestsRaw, user?.uid]);
-
-  const isTaskRecorderRoute = /^\/candidate\/tasks\/[^/]+\/record\/?$/.test(location.pathname);
-  const isProjectTasksRoute = /^\/candidate\/tasks\/project\/[^/]+\/?$/.test(location.pathname);
-  const isTaskInstructionsRoute =
-    !isTaskRecorderRoute &&
-    !isProjectTasksRoute &&
-    /^\/candidate\/tasks\/[^/]+\/?$/.test(location.pathname);
-  const activeTab =
-    isTaskRecorderRoute || isProjectTasksRoute || isTaskInstructionsRoute
-      ? 'recording-tasks'
-      : CANDIDATE_ROUTE_MAP[location.pathname] || 'overview';
 
   const activeProfile = useMemo(() => {
     const p = raw.profile || {};
@@ -324,13 +333,22 @@ export default function CandidatePortal() {
       )}
 
       {activeTab === 'recording-app' && (
-        <CandidateRecordingAppPage
-          authUid={user?.uid || null}
-          profile={activeProfile}
-          appConfig={raw.recordingAppConfig}
-          instructions={raw.publishedInstructions || []}
-          onNavigate={navigate}
-        />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Recording App &amp; Guides...</span>
+            </div>
+          }
+        >
+          <CandidateRecordingAppPage
+            authUid={user?.uid || null}
+            profile={activeProfile}
+            appConfig={raw.recordingAppConfig}
+            instructions={raw.publishedInstructions || []}
+            onNavigate={navigate}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'recording-tasks' && (
@@ -359,39 +377,66 @@ export default function CandidatePortal() {
       )}
 
       {activeTab === 'reports' && (
-        <CandidateReportsPage
-          workReports={raw.workReports || []}
-          loading={loading}
-          onRefresh={noopRefresh}
-        />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Work Reports...</span>
+            </div>
+          }
+        >
+          <CandidateReportsPage
+            workReports={raw.workReports || []}
+            loading={loading}
+            onRefresh={noopRefresh}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'wallet' && (
-        <CandidateWalletPage
-          authUid={user?.uid || null}
-          profile={activeProfile}
-          metrics={metrics}
-          payoutProfile={payoutProfile}
-          walletTransactions={walletTransactions}
-          withdrawalRequests={withdrawalRequests}
-          hasActiveWithdrawalLock={Boolean(raw.withdrawalLock)}
-          loading={loading}
-          onRefresh={noopRefresh}
-          onNavigate={navigate}
-        />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Wallet &amp; Withdrawals...</span>
+            </div>
+          }
+        >
+          <CandidateWalletPage
+            authUid={user?.uid || null}
+            profile={activeProfile}
+            metrics={metrics}
+            payoutProfile={payoutProfile}
+            walletTransactions={walletTransactions}
+            withdrawalRequests={withdrawalRequests}
+            hasActiveWithdrawalLock={Boolean(raw.withdrawalLock)}
+            loading={loading}
+            onRefresh={noopRefresh}
+            onNavigate={navigate}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'profile' && (
-        <CandidateSimplifiedProfile
-          profile={activeProfile}
-          payoutProfile={payoutProfile}
-          permissions={permissions}
-          loading={loading}
-          profileEmpty={!loading && !raw.profile}
-          authUid={user?.uid || null}
-          onProfileSaved={noopRefresh}
-          onPayoutUpdated={noopRefresh}
-        />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Profile &amp; Payout Settings...</span>
+            </div>
+          }
+        >
+          <CandidateSimplifiedProfile
+            profile={activeProfile}
+            payoutProfile={payoutProfile}
+            permissions={permissions}
+            loading={loading}
+            profileEmpty={!loading && !raw.profile}
+            authUid={user?.uid || null}
+            onProfileSaved={noopRefresh}
+            onPayoutUpdated={noopRefresh}
+          />
+        </Suspense>
       )}
     </DashboardShell>
   );

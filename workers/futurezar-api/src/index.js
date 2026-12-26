@@ -47,6 +47,14 @@ import {
   createFirestoreRestClient,
   getFirebaseServiceAccountConfig,
 } from './firestoreRest.js';
+import {
+  QC_ASSIGNMENT_STATUSES,
+  QC_PRIORITIES,
+  computeActiveWorkloadsByReviewer,
+  isEligibleQcReviewer,
+  normalizeQcAssignmentStatus,
+  selectEligibleQcReviewer,
+} from './qcAssignmentEngine.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB cap — prevents binary video streaming through Worker
 const MAX_MULTIPART_COMPLETE_JSON_BYTES = 768 * 1024; // 768 KB cap — supports up to 10,000 part ETags in JSON only
@@ -190,6 +198,31 @@ function sanitizeAttemptSummary(raw) {
   };
 }
 
+function sanitizeQualityReportSummary(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawState = String(raw.state || '').trim().toUpperCase();
+  const state = ['GOOD', 'WARNING', 'POOR'].includes(rawState) ? rawState : 'WARNING';
+  const rawScore = Number(raw.technicalQualityScore);
+  const technicalQualityScore = Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(100, Math.round(rawScore)))
+    : 0;
+  return {
+    state,
+    technicalQualityScore,
+    profileId: String(raw.profileId || 'GENERAL_STANDARD').trim().slice(0, 64),
+    profileLabel: String(raw.profileLabel || 'Standard Task Recording').trim().slice(0, 80),
+    datasetSuitability: String(raw.datasetSuitability || 'MANUAL_QC_REQUIRED').trim().slice(0, 48),
+    taskExecutionQuality: 'MANUAL_QC_REQUIRED',
+    originalVideoPreserved: true,
+    reasons: Array.isArray(raw.reasons)
+      ? raw.reasons.slice(0, 6).map((item) => String(item || '').trim().slice(0, 180)).filter(Boolean)
+      : [],
+    recommendations: Array.isArray(raw.recommendations)
+      ? raw.recommendations.slice(0, 6).map((item) => String(item || '').trim().slice(0, 180)).filter(Boolean)
+      : [],
+  };
+}
+
 function resolveSubmissionOwnershipType(record) {
   const raw = String(record?.ownershipType || '').trim().toUpperCase();
   if (raw === 'FUTUREZAR_OWNED_DATASET') return 'FUTUREZAR_OWNED_DATASET';
@@ -329,10 +362,10 @@ async function authenticateCaller(request, env, deps) {
  */
 async function resolveQcReviewerAuthorization(caller, firestore) {
   if (caller.role === 'super_admin') {
-    return { authorized: true, role: 'super_admin' };
+    return { authorized: true, role: 'super_admin', isAdmin: true };
   }
   if (caller.role === 'admin') {
-    return { authorized: true, role: 'admin' };
+    return { authorized: true, role: 'admin', isAdmin: true };
   }
 
   const staffDoc = await firestore.getDoc('staff_profiles', caller.uid).catch(() => null);
@@ -342,10 +375,179 @@ async function resolveQcReviewerAuthorization(caller, firestore) {
     Array.isArray(staffDoc.permissions) &&
     staffDoc.permissions.includes('qc.review')
   ) {
-    return { authorized: true, role: staffDoc.staffRole || 'qc_staff' };
+    return { authorized: true, role: staffDoc.staffRole || 'qc_staff', isAdmin: false };
   }
 
-  return { authorized: false, role: caller.role || 'unauthorized' };
+  return { authorized: false, role: caller.role || 'unauthorized', isAdmin: false };
+}
+
+/**
+ * Computes concurrency-safe automatic QC assignment operations to commit atomically
+ * alongside a newly completed video submission. Never throws or drops a submission if
+ * no eligible QC reviewer is available — leaves it safely in PENDING_QC / UNASSIGNED
+ * and notifies Super Admin.
+ */
+async function prepareAutoQcAssignmentWrites(firestore, { submissionDoc, assignmentId, nowIso }) {
+  if (!firestore || typeof firestore.listDocs !== 'function') {
+    return {
+      assigned: false,
+      submissionFields: {
+        qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+        assignedQcUid: '',
+        assignedQcName: '',
+        assignedQcEmail: '',
+        assignedQcAt: '',
+        qcPriority: 'NORMAL',
+        qcAssignmentMode: 'AUTO',
+      },
+      extraOps: [],
+    };
+  }
+
+  try {
+    const [staffList, existingSubmissions, rrState] = await Promise.all([
+      firestore.listDocs('staff_profiles', { pageSize: 200 }).catch(() => []),
+      firestore.listDocs('dataset_video_submissions', { pageSize: 500 }).catch(() => []),
+      firestore.getDoc('system_config', 'qc_assignment_state').catch(() => null),
+    ]);
+
+    const activeCountsByUid = computeActiveWorkloadsByReviewer(
+      existingSubmissions.filter((s) => s.id !== assignmentId)
+    );
+    const pick = selectEligibleQcReviewer({
+      staffList,
+      activeCountsByUid,
+      submission: submissionDoc,
+      roundRobinState: rrState,
+    });
+
+    const histId = generateSafeId('qcah');
+    if (pick.assigned && pick.reviewer) {
+      const reviewer = pick.reviewer;
+      const extraOps = [
+        {
+          type: rrState ? 'set' : 'create',
+          collection: 'system_config',
+          docId: 'qc_assignment_state',
+          data: {
+            lastAssignedQcUid: reviewer.uid,
+            lastAssignedAtIso: nowIso,
+            roundRobinCounter: Number(rrState?.roundRobinCounter || 0) + 1,
+            updatedAt: nowIso,
+          },
+          ...(rrState?._updateTime ? { updateTime: rrState._updateTime } : {}),
+        },
+        {
+          type: 'create',
+          collection: 'qc_assignment_history',
+          docId: histId,
+          data: {
+            submissionId: assignmentId,
+            assignmentId,
+            action: 'AUTO_ASSIGNED',
+            previousReviewerUid: '',
+            previousReviewerName: '',
+            previousReviewerEmail: '',
+            newReviewerUid: reviewer.uid,
+            newReviewerName: reviewer.fullName,
+            newReviewerEmail: reviewer.email,
+            previousAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+            newAssignmentStatus: QC_ASSIGNMENT_STATUSES.ASSIGNED,
+            reason: pick.reason,
+            actorUid: 'system_auto_assign',
+            actorEmail: 'system@futurezar.ai',
+            actorRole: 'system',
+            createdAt: nowIso,
+          },
+        },
+      ];
+
+      return {
+        assigned: true,
+        reviewer,
+        submissionFields: {
+          qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.ASSIGNED,
+          assignedQcUid: reviewer.uid,
+          assignedQcName: reviewer.fullName,
+          assignedQcEmail: reviewer.email,
+          assignedQcAt: nowIso,
+          qcPriority: 'NORMAL',
+          qcAssignmentMode: 'AUTO',
+        },
+        extraOps,
+      };
+    }
+
+    // No eligible QC staff available -> keep safely PENDING_QC + UNASSIGNED & record audit + Super Admin alert
+    const notifId = generateSafeId('notif');
+    return {
+      assigned: false,
+      reviewer: null,
+      submissionFields: {
+        qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+        assignedQcUid: '',
+        assignedQcName: '',
+        assignedQcEmail: '',
+        assignedQcAt: '',
+        qcPriority: 'NORMAL',
+        qcAssignmentMode: 'AUTO',
+      },
+      extraOps: [
+        {
+          type: 'create',
+          collection: 'qc_assignment_history',
+          docId: histId,
+          data: {
+            submissionId: assignmentId,
+            assignmentId,
+            action: 'UNASSIGNED_NO_CAPACITY',
+            previousReviewerUid: '',
+            previousReviewerName: '',
+            previousReviewerEmail: '',
+            newReviewerUid: '',
+            newReviewerName: '',
+            newReviewerEmail: '',
+            previousAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+            newAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+            reason: 'No active QC staff below workload capacity available at submission time.',
+            actorUid: 'system_auto_assign',
+            actorEmail: 'system@futurezar.ai',
+            actorRole: 'system',
+            createdAt: nowIso,
+          },
+        },
+        {
+          type: 'create',
+          collection: 'notifications',
+          docId: notifId,
+          data: {
+            recipientRole: 'super_admin',
+            type: 'QC_UNASSIGNED_QUEUE',
+            title: 'Unassigned QC Video Awaiting Reviewer',
+            body: `Submission "${submissionDoc.taskTitle || assignmentId}" could not be auto-assigned because no active QC staff had available capacity.`,
+            submissionId: assignmentId,
+            read: false,
+            createdAt: nowIso,
+          },
+        },
+      ],
+    };
+  } catch {
+    return {
+      assigned: false,
+      reviewer: null,
+      submissionFields: {
+        qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.UNASSIGNED,
+        assignedQcUid: '',
+        assignedQcName: '',
+        assignedQcEmail: '',
+        assignedQcAt: '',
+        qcPriority: 'NORMAL',
+        qcAssignmentMode: 'AUTO',
+      },
+      extraOps: [],
+    };
+  }
 }
 
 /**
@@ -1241,6 +1443,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
 
     const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
+    const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
 
     const fileExt = session.objectKey.split('.').pop() || 'webm';
     const submissionDoc = {
@@ -1275,6 +1478,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
       candidateNotes: cleanNotes,
       ...(attemptSummary ? { attemptSummary } : {}),
+      ...(qualityReport ? { qualityReport } : {}),
       qcStatus: 'PENDING_QC',
       approvalStatus: 'Pending',
       qcNotes: existingSubmission?.qcNotes || '',
@@ -1286,6 +1490,13 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       createdAt: existingSubmission?.createdAt || nowIso,
       updatedAt: nowIso,
     };
+
+    const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
+      submissionDoc,
+      assignmentId,
+      nowIso,
+    });
+    Object.assign(submissionDoc, autoAssign.submissionFields);
 
     const historyId = generateSafeId('qch');
     try {
@@ -1350,6 +1561,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
             createdAt: nowIso,
           },
         },
+        ...(autoAssign.extraOps || []),
       ]);
     } catch (err) {
       if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
@@ -2253,6 +2465,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
 
     const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
+    const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
     const fileExt = session.objectKey.split('.').pop() || 'mp4';
     const finalEtag = String(headResult.etag || b2CompleteRes?.etag || '');
 
@@ -2290,6 +2503,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
       candidateNotes: cleanNotes,
       ...(attemptSummary ? { attemptSummary } : {}),
+      ...(qualityReport ? { qualityReport } : {}),
       qcStatus: 'PENDING_QC',
       approvalStatus: 'Pending',
       qcNotes: existingSubmission?.qcNotes || '',
@@ -2301,6 +2515,13 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       createdAt: existingSubmission?.createdAt || nowIso,
       updatedAt: nowIso,
     };
+
+    const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
+      submissionDoc,
+      assignmentId,
+      nowIso,
+    });
+    Object.assign(submissionDoc, autoAssign.submissionFields);
 
     const historyId = generateSafeId('qch');
     try {
@@ -2366,6 +2587,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
             createdAt: nowIso,
           },
         },
+        ...(autoAssign.extraOps || []),
       ]);
     } catch (err) {
       if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
@@ -2552,14 +2774,23 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
 
     const isOwner = submission.candidateUid === caller.uid;
-    const qcAuth = isOwner ? { authorized: true, role: 'candidate' } : await resolveQcReviewerAuthorization(caller, firestore);
+    const qcAuth = isOwner ? { authorized: true, role: 'candidate', isAdmin: false } : await resolveQcReviewerAuthorization(caller, firestore);
 
-    if (!qcAuth.authorized) {
+    // Strict QC Staff isolation: non-admin QC Staff may ONLY stream playback for submissions explicitly assigned to them
+    const qcStaffRestricted =
+      !isOwner &&
+      qcAuth.authorized &&
+      !qcAuth.isAdmin &&
+      submission.assignedQcUid !== caller.uid;
+
+    if (!qcAuth.authorized || qcStaffRestricted) {
       return jsonResponse(
         {
           ok: false,
-          status: 'FORBIDDEN_PLAYBACK',
-          message: 'You are not authorized to play this video submission.',
+          status: qcStaffRestricted ? 'FORBIDDEN_UNASSIGNED_SUBMISSION' : 'FORBIDDEN_PLAYBACK',
+          message: qcStaffRestricted
+            ? 'You can only stream video submissions assigned to your QC queue.'
+            : 'You are not authorized to play this video submission.',
         },
         403,
         request,
@@ -3015,6 +3246,20 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    // Strict QC staff isolation: non-admin QC reviewers can ONLY act on submissions assigned to them
+    if (!qcAuth.isAdmin && submission.assignedQcUid !== caller.uid) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FORBIDDEN_UNASSIGNED_SUBMISSION',
+          message: 'You can only review video submissions assigned to your QC queue.',
+        },
+        403,
+        request,
+        env
+      );
+    }
+
     const currentQcStatus = String(submission.qcStatus || 'PENDING_QC').toUpperCase();
     if (currentQcStatus === 'APPROVED' && qcAuth.role !== 'super_admin') {
       return jsonResponse(
@@ -3077,6 +3322,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       assignmentPatch.completedAt = nowIso;
     }
 
+    const assignHistId = generateSafeId('qcah');
     await firestore.commitWrites([
       {
         type: 'patch',
@@ -3085,6 +3331,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         data: {
           qcStatus: transition.qcStatus,
           approvalStatus: transition.approvalStatus,
+          qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.COMPLETED,
           reviewedBy: caller.uid,
           reviewedByEmail: caller.email,
           reviewedAt: nowIso,
@@ -3121,6 +3368,29 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
           createdAt: nowIso,
         },
       },
+      {
+        type: 'create',
+        collection: 'qc_assignment_history',
+        docId: assignHistId,
+        data: {
+          submissionId,
+          assignmentId: submission.assignmentId || submissionId,
+          action: 'REVIEW_COMPLETED',
+          previousReviewerUid: submission.assignedQcUid || '',
+          previousReviewerName: submission.assignedQcName || '',
+          previousReviewerEmail: submission.assignedQcEmail || '',
+          newReviewerUid: caller.uid,
+          newReviewerName: submission.assignedQcName || caller.email || '',
+          newReviewerEmail: caller.email || '',
+          previousAssignmentStatus: normalizeQcAssignmentStatus(submission),
+          newAssignmentStatus: QC_ASSIGNMENT_STATUSES.COMPLETED,
+          reason: transition.historyAction,
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          actorRole: qcAuth.role,
+          createdAt: nowIso,
+        },
+      },
     ]);
 
     return jsonResponse(
@@ -3131,12 +3401,466 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         qcStatus: transition.qcStatus,
         approvalStatus: transition.approvalStatus,
         assignmentStatus: transition.assignmentStatus,
+        qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.COMPLETED,
         reviewedBy: caller.uid,
         reviewedByEmail: caller.email,
         reviewedAt: nowIso,
         qcNotes,
         qcReason: reason,
         historyId,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // F. POST /api/qc/:submissionId/start-review — Mark Assignment IN_REVIEW
+  //    (Preserves candidate qcStatus; never alters candidate submission status)
+  // ==========================================================================
+  const startReviewMatch =
+    method === 'POST' ? pathname.match(/^\/api\/qc\/([^/]+)\/start-review$/) : null;
+  if (startReviewMatch) {
+    const submissionId = decodeURIComponent(startReviewMatch[1] || '').trim();
+    const qcAuth = await resolveQcReviewerAuthorization(caller, firestore);
+    if (!qcAuth.authorized) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_QC_ACTION', message: 'Only Super Admin or authorized QC Staff may start reviews.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    const submission = await firestore.getDoc('dataset_video_submissions', submissionId);
+    if (!submission) {
+      return jsonResponse({ ok: false, status: 'SUBMISSION_NOT_FOUND', message: 'Video submission not found.' }, 404, request, env);
+    }
+    if (!qcAuth.isAdmin && submission.assignedQcUid !== caller.uid) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_UNASSIGNED_SUBMISSION', message: 'You can only start reviews assigned to you.' },
+        403,
+        request,
+        env
+      );
+    }
+    const prevAssignStatus = normalizeQcAssignmentStatus(submission);
+    if (prevAssignStatus === QC_ASSIGNMENT_STATUSES.COMPLETED) {
+      return jsonResponse(
+        { ok: false, status: 'REVIEW_ALREADY_COMPLETED', message: 'This review is already completed.' },
+        409,
+        request,
+        env
+      );
+    }
+
+    const nowIso = now.toISOString();
+    const histId = generateSafeId('qcah');
+    await firestore.commitWrites([
+      {
+        type: 'patch',
+        collection: 'dataset_video_submissions',
+        docId: submissionId,
+        data: {
+          qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.IN_REVIEW,
+          updatedAt: nowIso,
+        },
+        ...(submission._updateTime ? { updateTime: submission._updateTime } : {}),
+      },
+      {
+        type: 'create',
+        collection: 'qc_assignment_history',
+        docId: histId,
+        data: {
+          submissionId,
+          assignmentId: submission.assignmentId || submissionId,
+          action: 'REVIEW_STARTED',
+          previousReviewerUid: submission.assignedQcUid || '',
+          previousReviewerName: submission.assignedQcName || '',
+          previousReviewerEmail: submission.assignedQcEmail || '',
+          newReviewerUid: submission.assignedQcUid || caller.uid,
+          newReviewerName: submission.assignedQcName || caller.email || '',
+          newReviewerEmail: submission.assignedQcEmail || caller.email || '',
+          previousAssignmentStatus: prevAssignStatus,
+          newAssignmentStatus: QC_ASSIGNMENT_STATUSES.IN_REVIEW,
+          reason: 'Reviewer opened video for QC inspection.',
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          actorRole: qcAuth.role,
+          createdAt: nowIso,
+        },
+      },
+    ]);
+
+    return jsonResponse(
+      { ok: true, submissionId, qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.IN_REVIEW, historyId: histId },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // G. POST /api/qc-assignments/assign — Super Admin Single Manual Assign / Reassign
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/qc-assignments/assign') {
+    if (caller.role !== 'super_admin') {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_SUPER_ADMIN_ONLY', message: 'Only Super Admin may manage QC reviewer assignments.' },
+        403,
+        request,
+        env
+      );
+    }
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse({ ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message }, err?.httpStatus || 400, request, env);
+    }
+
+    const submissionId = String(body.submissionId || '').trim();
+    const reviewerUid = String(body.reviewerUid || '').trim();
+    const reason = String(body.reason || '').trim().slice(0, 500);
+    const priority = QC_PRIORITIES.includes(String(body.priority || '').toUpperCase())
+      ? String(body.priority).toUpperCase()
+      : 'NORMAL';
+    const reviewDeadline = String(body.reviewDeadline || '').trim().slice(0, 40);
+    const confirmActiveReassign = Boolean(body.confirmActiveReassign);
+
+    if (!submissionId || !reviewerUid) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_REQUEST', message: 'submissionId and reviewerUid are required.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const [submission, reviewerDoc] = await Promise.all([
+      firestore.getDoc('dataset_video_submissions', submissionId),
+      firestore.getDoc('staff_profiles', reviewerUid),
+    ]);
+    if (!submission) {
+      return jsonResponse({ ok: false, status: 'SUBMISSION_NOT_FOUND', message: 'Submission not found.' }, 404, request, env);
+    }
+    if (!reviewerDoc || !isEligibleQcReviewer(reviewerDoc)) {
+      return jsonResponse(
+        { ok: false, status: 'REVIEWER_NOT_ELIGIBLE', message: 'Selected staff member is inactive or lacks qc.review permission.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const prevStatus = normalizeQcAssignmentStatus(submission);
+    const qcStatus = String(submission.qcStatus || 'PENDING_QC').toUpperCase();
+    if (['APPROVED', 'REJECTED', 'REVISION_REQUESTED'].includes(qcStatus) || prevStatus === QC_ASSIGNMENT_STATUSES.COMPLETED) {
+      return jsonResponse(
+        { ok: false, status: 'COMPLETED_REVIEW_LOCKED', message: 'Completed QC reviews cannot be reassigned.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (submission.assignedQcUid === reviewerUid) {
+      return jsonResponse(
+        { ok: false, status: 'DUPLICATE_ASSIGNMENT', message: 'This submission is already assigned to the selected QC reviewer.' },
+        409,
+        request,
+        env
+      );
+    }
+    const isReassign = Boolean(submission.assignedQcUid);
+    if (isReassign && reason.length < 3) {
+      return jsonResponse(
+        { ok: false, status: 'REASSIGN_REASON_REQUIRED', message: 'A reassignment reason (at least 3 characters) is required.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (prevStatus === QC_ASSIGNMENT_STATUSES.IN_REVIEW && !confirmActiveReassign) {
+      return jsonResponse(
+        { ok: false, status: 'ACTIVE_REVIEW_CONFIRMATION_REQUIRED', message: 'An active In Review submission requires explicit confirmation before reassignment.' },
+        409,
+        request,
+        env
+      );
+    }
+
+    const nowIso = now.toISOString();
+    const nextAssignStatus = isReassign ? QC_ASSIGNMENT_STATUSES.REASSIGNED : QC_ASSIGNMENT_STATUSES.ASSIGNED;
+    const histId = generateSafeId('qcah');
+    const reviewerName = String(reviewerDoc.fullName || reviewerDoc.email || 'QC Reviewer').trim();
+    const reviewerEmail = String(reviewerDoc.email || '').trim().toLowerCase();
+
+    await firestore.commitWrites([
+      {
+        type: 'patch',
+        collection: 'dataset_video_submissions',
+        docId: submissionId,
+        data: {
+          qcAssignmentStatus: nextAssignStatus,
+          assignedQcUid: reviewerUid,
+          assignedQcName: reviewerName,
+          assignedQcEmail: reviewerEmail,
+          assignedQcAt: nowIso,
+          qcAssignmentMode: isReassign ? 'REASSIGNED' : 'MANUAL',
+          qcPriority: priority,
+          ...(reviewDeadline ? { qcReviewDeadline: reviewDeadline } : {}),
+          updatedAt: nowIso,
+        },
+        ...(submission._updateTime ? { updateTime: submission._updateTime } : {}),
+      },
+      {
+        type: 'create',
+        collection: 'qc_assignment_history',
+        docId: histId,
+        data: {
+          submissionId,
+          assignmentId: submission.assignmentId || submissionId,
+          action: isReassign ? 'REASSIGNED' : 'MANUAL_ASSIGNED',
+          previousReviewerUid: submission.assignedQcUid || '',
+          previousReviewerName: submission.assignedQcName || '',
+          previousReviewerEmail: submission.assignedQcEmail || '',
+          newReviewerUid: reviewerUid,
+          newReviewerName: reviewerName,
+          newReviewerEmail: reviewerEmail,
+          previousAssignmentStatus: prevStatus,
+          newAssignmentStatus: nextAssignStatus,
+          reason: reason || 'Manual assignment by Super Admin.',
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          actorRole: 'super_admin',
+          createdAt: nowIso,
+        },
+      },
+    ]);
+
+    return jsonResponse(
+      {
+        ok: true,
+        submissionId,
+        qcAssignmentStatus: nextAssignStatus,
+        assignedQcUid: reviewerUid,
+        assignedQcName: reviewerName,
+        assignedQcEmail: reviewerEmail,
+        historyId: histId,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // H. POST /api/qc-assignments/bulk — Super Admin Bulk Assign / Reassign / Auto-Assign
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/qc-assignments/bulk') {
+    if (caller.role !== 'super_admin') {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_SUPER_ADMIN_ONLY', message: 'Only Super Admin may execute bulk QC assignments.' },
+        403,
+        request,
+        env
+      );
+    }
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request, 64 * 1024);
+    } catch (err) {
+      return jsonResponse({ ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message }, err?.httpStatus || 400, request, env);
+    }
+
+    const mode = String(body.mode || 'assign').toLowerCase(); // 'assign' | 'reassign' | 'auto'
+    const submissionIds = Array.isArray(body.submissionIds)
+      ? Array.from(new Set(body.submissionIds.map((id) => String(id || '').trim()).filter(Boolean)))
+      : [];
+    const targetReviewerUid = String(body.reviewerUid || '').trim();
+    const reason = String(body.reason || '').trim().slice(0, 500);
+    const confirmActiveReassign = Boolean(body.confirmActiveReassign);
+    const priority = QC_PRIORITIES.includes(String(body.priority || '').toUpperCase())
+      ? String(body.priority).toUpperCase()
+      : 'NORMAL';
+
+    if (submissionIds.length === 0 || submissionIds.length > 200) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_SELECTION', message: 'Select between 1 and 200 video submissions.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (mode !== 'auto' && !targetReviewerUid) {
+      return jsonResponse(
+        { ok: false, status: 'REVIEWER_REQUIRED', message: 'Select a QC reviewer for bulk assignment.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (mode === 'reassign' && reason.length < 3) {
+      return jsonResponse(
+        { ok: false, status: 'REASSIGN_REASON_REQUIRED', message: 'Bulk reassignment requires a clear reason.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const [staffList, allSubs, rrInit] = await Promise.all([
+      typeof firestore.listDocs === 'function' ? firestore.listDocs('staff_profiles', { pageSize: 200 }) : [],
+      typeof firestore.listDocs === 'function' ? firestore.listDocs('dataset_video_submissions', { pageSize: 500 }) : [],
+      firestore.getDoc('system_config', 'qc_assignment_state').catch(() => null),
+    ]);
+    const activeCounts = computeActiveWorkloadsByReviewer(allSubs);
+    let currentRrState = rrInit ? { ...rrInit } : null;
+
+    let targetReviewerDoc = null;
+    if (mode !== 'auto') {
+      targetReviewerDoc =
+        staffList.find((s) => (s.uid || s.id) === targetReviewerUid) ||
+        (await firestore.getDoc('staff_profiles', targetReviewerUid));
+      if (!targetReviewerDoc || !isEligibleQcReviewer(targetReviewerDoc)) {
+        return jsonResponse(
+          { ok: false, status: 'REVIEWER_NOT_ELIGIBLE', message: 'Selected reviewer is inactive or lacks qc.review permission.' },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    const nowIso = now.toISOString();
+    const results = [];
+    let succeededCount = 0;
+    let failedCount = 0;
+
+    for (const sid of submissionIds) {
+      try {
+        const sub = await firestore.getDoc('dataset_video_submissions', sid);
+        if (!sub) {
+          failedCount += 1;
+          results.push({ submissionId: sid, ok: false, code: 'NOT_FOUND', message: 'Submission not found.' });
+          continue;
+        }
+        const prevStatus = normalizeQcAssignmentStatus(sub);
+        const qcStatus = String(sub.qcStatus || 'PENDING_QC').toUpperCase();
+        if (['APPROVED', 'REJECTED', 'REVISION_REQUESTED'].includes(qcStatus) || prevStatus === QC_ASSIGNMENT_STATUSES.COMPLETED) {
+          failedCount += 1;
+          results.push({ submissionId: sid, ok: false, code: 'COMPLETED_REVIEW_LOCKED', message: 'Completed review cannot be reassigned.' });
+          continue;
+        }
+        if (prevStatus === QC_ASSIGNMENT_STATUSES.IN_REVIEW && !confirmActiveReassign) {
+          failedCount += 1;
+          results.push({ submissionId: sid, ok: false, code: 'ACTIVE_REVIEW_CONFIRMATION_REQUIRED', message: 'Active In Review requires explicit confirmation.' });
+          continue;
+        }
+
+        let chosenUid = targetReviewerUid;
+        let chosenName = String(targetReviewerDoc?.fullName || targetReviewerDoc?.email || 'QC Reviewer').trim();
+        let chosenEmail = String(targetReviewerDoc?.email || '').trim().toLowerCase();
+
+        if (mode === 'auto') {
+          const pick = selectEligibleQcReviewer({
+            staffList,
+            activeCountsByUid: activeCounts,
+            submission: sub,
+            roundRobinState: currentRrState,
+          });
+          if (!pick.assigned || !pick.reviewer) {
+            failedCount += 1;
+            results.push({ submissionId: sid, ok: false, code: 'NO_ELIGIBLE_REVIEWER', message: 'No active QC reviewer below workload capacity.' });
+            continue;
+          }
+          chosenUid = pick.reviewer.uid;
+          chosenName = pick.reviewer.fullName;
+          chosenEmail = pick.reviewer.email;
+        } else if (sub.assignedQcUid === chosenUid) {
+          failedCount += 1;
+          results.push({ submissionId: sid, ok: false, code: 'DUPLICATE_ASSIGNMENT', message: 'Already assigned to this reviewer.' });
+          continue;
+        }
+
+        const isReassign = Boolean(sub.assignedQcUid);
+        const nextStatus = isReassign ? QC_ASSIGNMENT_STATUSES.REASSIGNED : QC_ASSIGNMENT_STATUSES.ASSIGNED;
+        const histId = generateSafeId('qcah');
+        const ops = [
+          {
+            type: 'patch',
+            collection: 'dataset_video_submissions',
+            docId: sid,
+            data: {
+              qcAssignmentStatus: nextStatus,
+              assignedQcUid: chosenUid,
+              assignedQcName: chosenName,
+              assignedQcEmail: chosenEmail,
+              assignedQcAt: nowIso,
+              qcAssignmentMode: mode === 'auto' ? 'AUTO' : isReassign ? 'REASSIGNED' : 'BULK',
+              qcPriority: priority,
+              updatedAt: nowIso,
+            },
+            ...(sub._updateTime ? { updateTime: sub._updateTime } : {}),
+          },
+          {
+            type: 'create',
+            collection: 'qc_assignment_history',
+            docId: histId,
+            data: {
+              submissionId: sid,
+              assignmentId: sub.assignmentId || sid,
+              action: mode === 'auto' ? 'AUTO_ASSIGNED' : isReassign ? 'REASSIGNED' : 'BULK_ASSIGNED',
+              previousReviewerUid: sub.assignedQcUid || '',
+              previousReviewerName: sub.assignedQcName || '',
+              previousReviewerEmail: sub.assignedQcEmail || '',
+              newReviewerUid: chosenUid,
+              newReviewerName: chosenName,
+              newReviewerEmail: chosenEmail,
+              previousAssignmentStatus: prevStatus,
+              newAssignmentStatus: nextStatus,
+              reason: reason || (mode === 'auto' ? 'Bulk auto-assigned by Super Admin.' : 'Bulk assigned by Super Admin.'),
+              actorUid: caller.uid,
+              actorEmail: caller.email || '',
+              actorRole: 'super_admin',
+              createdAt: nowIso,
+            },
+          },
+        ];
+
+        await firestore.commitWrites(ops);
+        if (sub.assignedQcUid && activeCounts[sub.assignedQcUid] > 0) {
+          activeCounts[sub.assignedQcUid] -= 1;
+        }
+        activeCounts[chosenUid] = (activeCounts[chosenUid] || 0) + 1;
+        currentRrState = { lastAssignedQcUid: chosenUid };
+        succeededCount += 1;
+        results.push({ submissionId: sid, ok: true, assignedQcUid: chosenUid, assignedQcName: chosenName });
+      } catch (err) {
+        failedCount += 1;
+        results.push({ submissionId: sid, ok: false, code: err?.code || 'COMMIT_FAILED', message: err?.message || 'Failed to update assignment.' });
+      }
+    }
+
+    if (mode === 'auto' && currentRrState?.lastAssignedQcUid) {
+      await firestore
+        .setDoc('system_config', 'qc_assignment_state', {
+          lastAssignedQcUid: currentRrState.lastAssignedQcUid,
+          lastAssignedAtIso: nowIso,
+          updatedAt: nowIso,
+        })
+        .catch(() => {});
+    }
+
+    return jsonResponse(
+      {
+        ok: failedCount === 0,
+        mode,
+        totalRequested: submissionIds.length,
+        succeededCount,
+        failedCount,
+        results,
       },
       200,
       request,

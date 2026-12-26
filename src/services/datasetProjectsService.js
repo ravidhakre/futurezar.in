@@ -525,6 +525,7 @@ export function buildDatasetAssignmentId(taskId, candidateUid) {
 export function normalizeRecordingRequirements(raw = {}) {
   const minDur = Number(raw.minDurationSec);
   const maxDur = Number(raw.maxDurationSec);
+  const qualityProfileId = String(raw.qualityProfileId || '').trim().slice(0, 60);
   return {
     resolution: String(raw.resolution || DEFAULT_RECORDING_REQUIREMENTS.resolution).trim(),
     orientation: String(raw.orientation || DEFAULT_RECORDING_REQUIREMENTS.orientation).trim(),
@@ -534,6 +535,7 @@ export function normalizeRecordingRequirements(raw = {}) {
     minDurationSec: Number.isFinite(minDur) && minDur >= 0 ? Math.round(minDur) : 0,
     maxDurationSec: Number.isFinite(maxDur) && maxDur > 0 ? Math.round(maxDur) : 0,
     notes: String(raw.notes || '').trim().slice(0, 600),
+    ...(qualityProfileId ? { qualityProfileId } : {}),
   };
 }
 

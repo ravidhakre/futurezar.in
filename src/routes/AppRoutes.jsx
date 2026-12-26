@@ -1,48 +1,84 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import WebsiteLayout from '../layouts/WebsiteLayout';
-import AuthLayout from '../layouts/AuthLayout';
-
-import HomePage from '../pages/website/HomePage';
-import AboutPage from '../pages/website/AboutPage';
-import SolutionsPage from '../pages/website/SolutionsPage';
-import IndustriesPage from '../pages/website/IndustriesPage';
-import HowItWorksPage from '../pages/website/HowItWorksPage';
-import CareersPage from '../pages/website/CareersPage';
-import ContactPage from '../pages/website/ContactPage';
-import CorporatePage from '../pages/website/CorporatePage';
-import BecomeVendorPage from '../pages/website/BecomeVendorPage';
-import PrivacyPolicyPage from '../pages/website/PrivacyPolicyPage';
-import TermsPage from '../pages/website/TermsPage';
-import FaqPage from '../pages/website/FaqPage';
-import TrainingProjectsInfoPage from '../pages/website/TrainingProjectsInfoPage';
-import DataProtectionPage from '../pages/website/DataProtectionPage';
-import NotFoundPage from '../pages/website/NotFoundPage';
-
-import LoginPage from '../pages/auth/LoginPage';
-import RegisterPage from '../pages/auth/RegisterPage';
-import ForgotPasswordPage from '../pages/auth/ForgotPasswordPage';
-import ResetPasswordPage from '../pages/auth/ResetPasswordPage';
-import VerifyEmailPage from '../pages/auth/VerifyEmailPage';
-
-import CandidatePortal, { CANDIDATE_ROUTE_MAP } from '../pages/candidate/CandidatePortal';
-import VendorDashboard from '../pages/vendor/VendorDashboard';
-import VendorStatusPage from '../pages/vendor/VendorStatusPage';
-import CorporateDashboard from '../pages/corporate/CorporateDashboard';
-import CorporateStatusPage from '../pages/corporate/CorporateStatusPage';
-import HrDashboard from '../pages/hr/HrDashboard';
-import ManagementDashboard from '../pages/management/ManagementDashboard';
-import SuperAdminDashboard from '../pages/superadmin/SuperAdminDashboard';
-import TeamLeaderDashboard from '../pages/staff/TeamLeaderDashboard';
-import EmployeeDashboard from '../pages/staff/EmployeeDashboard';
 import ProtectedCandidateRoute from '../components/auth/ProtectedCandidateRoute';
 import ProtectedRoleRoute from '../components/auth/ProtectedRoleRoute';
 
-const CANDIDATE_PATHS = Object.keys(CANDIDATE_ROUTE_MAP);
+// Route-level code splitting: each public page, auth flow, and role portal loads on demand
+const WebsiteLayout = lazy(() => import('../layouts/WebsiteLayout'));
+const AuthLayout = lazy(() => import('../layouts/AuthLayout'));
+
+const HomePage = lazy(() => import('../pages/website/HomePage'));
+const AboutPage = lazy(() => import('../pages/website/AboutPage'));
+const SolutionsPage = lazy(() => import('../pages/website/SolutionsPage'));
+const IndustriesPage = lazy(() => import('../pages/website/IndustriesPage'));
+const HowItWorksPage = lazy(() => import('../pages/website/HowItWorksPage'));
+const CareersPage = lazy(() => import('../pages/website/CareersPage'));
+const ContactPage = lazy(() => import('../pages/website/ContactPage'));
+const CorporatePage = lazy(() => import('../pages/website/CorporatePage'));
+const BecomeVendorPage = lazy(() => import('../pages/website/BecomeVendorPage'));
+const PrivacyPolicyPage = lazy(() => import('../pages/website/PrivacyPolicyPage'));
+const TermsPage = lazy(() => import('../pages/website/TermsPage'));
+const FaqPage = lazy(() => import('../pages/website/FaqPage'));
+const TrainingProjectsInfoPage = lazy(() => import('../pages/website/TrainingProjectsInfoPage'));
+const DataProtectionPage = lazy(() => import('../pages/website/DataProtectionPage'));
+const NotFoundPage = lazy(() => import('../pages/website/NotFoundPage'));
+
+const LoginPage = lazy(() => import('../pages/auth/LoginPage'));
+const RegisterPage = lazy(() => import('../pages/auth/RegisterPage'));
+const ForgotPasswordPage = lazy(() => import('../pages/auth/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('../pages/auth/ResetPasswordPage'));
+const VerifyEmailPage = lazy(() => import('../pages/auth/VerifyEmailPage'));
+
+const CandidatePortal = lazy(() => import('../pages/candidate/CandidatePortal'));
+const VendorDashboard = lazy(() => import('../pages/vendor/VendorDashboard'));
+const VendorStatusPage = lazy(() => import('../pages/vendor/VendorStatusPage'));
+const CorporateDashboard = lazy(() => import('../pages/corporate/CorporateDashboard'));
+const CorporateStatusPage = lazy(() => import('../pages/corporate/CorporateStatusPage'));
+const HrDashboard = lazy(() => import('../pages/hr/HrDashboard'));
+const ManagementDashboard = lazy(() => import('../pages/management/ManagementDashboard'));
+const SuperAdminDashboard = lazy(() => import('../pages/superadmin/SuperAdminDashboard'));
+const TeamLeaderDashboard = lazy(() => import('../pages/staff/TeamLeaderDashboard'));
+const EmployeeDashboard = lazy(() => import('../pages/staff/EmployeeDashboard'));
+
+// Keep route list decoupled from CandidatePortal module so CandidatePortal stays lazily chunked
+const CANDIDATE_PATHS = [
+  '/candidate/dashboard',
+  '/candidate/recording-app',
+  '/candidate/tutorials',
+  '/candidate/app-download',
+  '/candidate/tasks',
+  '/candidate/recording-tasks',
+  '/candidate/reports',
+  '/candidate/wallet',
+  '/candidate/profile',
+  '/candidate/daily-reports',
+  '/candidate/weekly-reports',
+  '/candidate/earnings',
+  '/candidate/withdrawals',
+  '/candidate/bank',
+  '/candidate/kyc',
+  '/candidate/agreement',
+  '/candidate/training',
+  '/candidate/projects',
+  '/candidate/notifications',
+  '/candidate/support',
+];
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center bg-[#F2F7FC] px-4">
+      <div className="flex items-center gap-2.5 rounded-2xl border border-[#159BD7]/20 bg-white px-5 py-3 text-xs font-semibold text-[#16324F] shadow-sm">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#159BD7] border-t-transparent" />
+        <span>Loading FutureZar workspace...</span>
+      </div>
+    </div>
+  );
+}
 
 export default function AppRoutes() {
   return (
-    <Routes>
+    <Suspense fallback={<RouteLoadingFallback />}>
+      <Routes>
       {/* Public Corporate Website */}
       <Route element={<WebsiteLayout />}>
         <Route path="/" element={<HomePage />} />
@@ -219,6 +255,7 @@ export default function AppRoutes() {
       <Route element={<WebsiteLayout />}>
         <Route path="*" element={<NotFoundPage />} />
       </Route>
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }

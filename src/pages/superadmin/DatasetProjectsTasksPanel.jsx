@@ -34,6 +34,8 @@ import {
 } from '../../components/common/FormControls';
 import { db } from '../../lib/firebase';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
+import { clearStorageStatusCache } from '../../services/videoStorageAdapter';
+import { TASK_QUALITY_PROFILE_OPTIONS } from '../../services/videoQualityAnalyzer';
 import { SUPPORTED_LANGUAGES } from '../../data/indianLanguages';
 import {
   DATASET_ASSIGNMENT_STATUSES,
@@ -256,6 +258,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
         maxVideoFileSizeGb: check.maxVideoFileSizeGb,
         previousConfig: uploadConfig,
       });
+      clearStorageStatusCache();
       onNotify?.(
         `Video Upload Configuration updated to ${res.config.maxVideoFileSizeGb} GB (${res.config.maxFileSizeBytes.toLocaleString()} bytes). Applied immediately across Worker, Firestore rules, and Candidate Portal.`
       );
@@ -1758,6 +1761,27 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
                 label="Audio Required"
               />
             </div>
+            <FormSelect
+              label="Video Quality Control Profile (Task-Specific)"
+              className="sm:col-span-3"
+              value={taskForm.recordingRequirements.qualityProfileId || ''}
+              onChange={(e) =>
+                setTaskForm((t) => ({
+                  ...t,
+                  recordingRequirements: {
+                    ...t.recordingRequirements,
+                    qualityProfileId: e.target.value,
+                  },
+                }))
+              }
+              options={[
+                { value: '', label: 'Auto-Detect from Task Name / Category' },
+                ...TASK_QUALITY_PROFILE_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                })),
+              ]}
+            />
             <FormInput
               label="Spec Notes"
               className="sm:col-span-3"

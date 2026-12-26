@@ -248,13 +248,22 @@ async function safeParseJsonResponse(resp) {
   }
 }
 
+const STORAGE_STATUS_CACHE_TTL_MS = 30 * 1000; // 30s short-lived cache for non-sensitive /api/health metadata
+const storageStatusCache = new Map(); // url -> { expiresAtMs, value }
+const storageStatusInFlight = new Map(); // url -> Promise
+
+export function clearStorageStatusCache() {
+  storageStatusCache.clear();
+  storageStatusInFlight.clear();
+}
+
 /**
  * Creates the Phase 4 Cloudflare Worker + Backblaze B2 Video Storage & QC Adapter.
  */
 export function createBackblazeB2StorageAdapter({
   apiBaseUrl,
   presignEndpoint, // Backwards-compatible override for Phase 3 tests
-  fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
+  fetchImpl: customFetchImpl = null,
   directUploadImpl = uploadBlobDirectToPresignedUrl,
   maxFileSizeBytes = DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
   multipartThresholdBytes = DEFAULT_MULTIPART_THRESHOLD_BYTES,
@@ -263,6 +272,12 @@ export function createBackblazeB2StorageAdapter({
   retryBaseDelayMs = 600,
   nowMs = () => Date.now(),
 } = {}) {
+  const isCustomFetch = typeof customFetchImpl === 'function';
+  const fetchImpl = isCustomFetch
+    ? customFetchImpl
+    : typeof fetch === 'function'
+      ? fetch.bind(globalThis)
+      : null;
   const baseUrl = resolveVideoApiBaseUrl(apiBaseUrl);
   const endpoints = {
     health: baseUrl ? `${baseUrl}/api/health` : '',
@@ -307,75 +322,108 @@ export function createBackblazeB2StorageAdapter({
 
     /**
      * Checks Cloudflare Worker health, Firebase verification readiness, and B2 configuration status.
+     * Uses a 30s in-memory cache + in-flight deduplication for default browser fetch calls so
+     * Instructions -> Recorder or QC -> Library navigation avoids redundant /api/health round-trips.
      */
-    async checkStatus() {
+    async checkStatus({ forceRefresh = false } = {}) {
       const targetUrl = endpoints.health || endpoints.presign;
       if (!targetUrl || !fetchImpl) {
         return unconfiguredResponse();
       }
 
-      try {
-        const resp = await fetchImpl(targetUrl, {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-        });
-        const data = await safeParseJsonResponse(resp);
-        if (!data) {
-          return unconfiguredResponse(
-            'Cloudflare Worker API did not return JSON health metadata. Verify VITE_VIDEO_API_BASE_URL.'
-          );
+      const useSharedCache = !isCustomFetch && !forceRefresh;
+      if (useSharedCache) {
+        const cached = storageStatusCache.get(targetUrl);
+        if (cached && cached.expiresAtMs > nowMs()) {
+          return cached.value;
         }
-
-        const policyLoaded = data.uploadPolicyLoaded !== false;
-        const resolvedMaxBytes = Number(data.maxFileSizeBytes);
-        const activeMaxFileSizeBytes =
-          policyLoaded && Number.isFinite(resolvedMaxBytes) && resolvedMaxBytes > 0
-            ? resolvedMaxBytes
-            : policyLoaded
-              ? maxFileSizeBytes
-              : 0;
-        const isReady = Boolean(
-          policyLoaded && (data.configured ?? (data.b2Configured && data.firebaseConfigured))
-        );
-        return {
-          ok: true,
-          configured: isReady,
-          provider: data.provider || B2_STORAGE_PROVIDER,
-          backend: data.backend || 'cloudflare_workers',
-          b2Configured: Boolean(data.b2Configured ?? data.configured),
-          firebaseConfigured: Boolean(data.firebaseConfigured ?? data.configured),
-          bucketConfigured: Boolean(data.bucketConfigured),
-          uploadPolicyLoaded: policyLoaded,
-          uploadPolicySource: data.uploadPolicySource || '',
-          uploadPolicyUpdatedAtIso: data.uploadPolicyUpdatedAtIso || '',
-          maxFileSizeBytes: activeMaxFileSizeBytes,
-          maxVideoFileSizeGb:
-            activeMaxFileSizeBytes > 0
-              ? Number((activeMaxFileSizeBytes / (1024 * 1024 * 1024)).toFixed(3))
-              : 0,
-          minDurationSeconds: Number(data.minDurationSeconds || 60),
-          status: !policyLoaded
-            ? data.status || 'UPLOAD_POLICY_UNAVAILABLE'
-            : isReady
-              ? 'READY'
-              : 'STORAGE_NOT_CONFIGURED',
-          message:
-            data.message ||
-            (isReady
-              ? 'Cloudflare Worker API and Private Backblaze B2 storage are online.'
-              : 'Cloudflare Worker secrets for Backblaze B2 / Firebase are not configured yet.'),
-          missingInfrastructure:
-            data.missingConfiguration?.length > 0
-              ? data.missingConfiguration
-              : isReady
-                ? []
-                : REQUIRED_B2_INFRASTRUCTURE,
-        };
-      } catch {
-        return unconfiguredResponse(
-          'Unable to reach Cloudflare Worker API. Permanent Backblaze B2 upload is currently unavailable.'
-        );
+        const pending = storageStatusInFlight.get(targetUrl);
+        if (pending) {
+          return pending;
+        }
       }
+
+      const runCheck = async () => {
+        try {
+          const resp = await fetchImpl(targetUrl, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          });
+          const data = await safeParseJsonResponse(resp);
+          if (!data) {
+            return unconfiguredResponse(
+              'Cloudflare Worker API did not return JSON health metadata. Verify VITE_VIDEO_API_BASE_URL.'
+            );
+          }
+
+          const policyLoaded = data.uploadPolicyLoaded !== false;
+          const resolvedMaxBytes = Number(data.maxFileSizeBytes);
+          const activeMaxFileSizeBytes =
+            policyLoaded && Number.isFinite(resolvedMaxBytes) && resolvedMaxBytes > 0
+              ? resolvedMaxBytes
+              : policyLoaded
+                ? maxFileSizeBytes
+                : 0;
+          const isReady = Boolean(
+            policyLoaded && (data.configured ?? (data.b2Configured && data.firebaseConfigured))
+          );
+          const result = {
+            ok: true,
+            configured: isReady,
+            provider: data.provider || B2_STORAGE_PROVIDER,
+            backend: data.backend || 'cloudflare_workers',
+            b2Configured: Boolean(data.b2Configured ?? data.configured),
+            firebaseConfigured: Boolean(data.firebaseConfigured ?? data.configured),
+            bucketConfigured: Boolean(data.bucketConfigured),
+            uploadPolicyLoaded: policyLoaded,
+            uploadPolicySource: data.uploadPolicySource || '',
+            uploadPolicyUpdatedAtIso: data.uploadPolicyUpdatedAtIso || '',
+            maxFileSizeBytes: activeMaxFileSizeBytes,
+            maxVideoFileSizeGb:
+              activeMaxFileSizeBytes > 0
+                ? Number((activeMaxFileSizeBytes / (1024 * 1024 * 1024)).toFixed(3))
+                : 0,
+            minDurationSeconds: Number(data.minDurationSeconds || 60),
+            status: !policyLoaded
+              ? data.status || 'UPLOAD_POLICY_UNAVAILABLE'
+              : isReady
+                ? 'READY'
+                : 'STORAGE_NOT_CONFIGURED',
+            message:
+              data.message ||
+              (isReady
+                ? 'Cloudflare Worker API and Private Backblaze B2 storage are online.'
+                : 'Cloudflare Worker secrets for Backblaze B2 / Firebase are not configured yet.'),
+            missingInfrastructure:
+              data.missingConfiguration?.length > 0
+                ? data.missingConfiguration
+                : isReady
+                  ? []
+                  : REQUIRED_B2_INFRASTRUCTURE,
+          };
+          if (useSharedCache && result.configured && result.uploadPolicyLoaded) {
+            storageStatusCache.set(targetUrl, {
+              expiresAtMs: nowMs() + STORAGE_STATUS_CACHE_TTL_MS,
+              value: result,
+            });
+          }
+          return result;
+        } catch {
+          return unconfiguredResponse(
+            'Unable to reach Cloudflare Worker API. Permanent Backblaze B2 upload is currently unavailable.'
+          );
+        } finally {
+          if (useSharedCache) {
+            storageStatusInFlight.delete(targetUrl);
+          }
+        }
+      };
+
+      const promise = runCheck();
+      if (useSharedCache) {
+        storageStatusInFlight.set(targetUrl, promise);
+      }
+      return promise;
     },
 
     /**
@@ -480,6 +528,7 @@ export function createBackblazeB2StorageAdapter({
             recordedAtClientIso: recording?.recordedAtClientIso || new Date().toISOString(),
             candidateNotes: String(candidateNotes || '').trim().slice(0, 500),
             attemptSummary: recording?.attemptSummary || null,
+            qualityReport: recording?.qualityReport || null,
           }),
           signal,
         });
@@ -667,6 +716,7 @@ export function createBackblazeB2StorageAdapter({
             recordedAtClientIso: recording?.recordedAtClientIso || new Date().toISOString(),
             candidateNotes: String(candidateNotes || '').trim().slice(0, 500),
             attemptSummary: recording?.attemptSummary || null,
+            qualityReport: recording?.qualityReport || null,
           }),
           signal,
         });

@@ -261,6 +261,30 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
       return true;
     },
 
+    async listDocs(collectionName, { pageSize = 200 } = {}) {
+      const headers = await authHeaders();
+      const safeLimit = Math.max(1, Math.min(500, Math.round(Number(pageSize) || 200)));
+      const resp = await fetchImpl(
+        `${baseUrl}/${encodeURIComponent(collectionName)}?pageSize=${safeLimit}`,
+        { method: 'GET', headers }
+      );
+      if (resp.status === 404) return [];
+      if (!resp.ok) {
+        throw new Error(`Firestore LIST ${collectionName} failed (HTTP ${resp.status}).`);
+      }
+      const raw = await resp.json().catch(() => ({}));
+      const docs = Array.isArray(raw.documents) ? raw.documents : [];
+      return docs.map((d) => {
+        const parts = String(d.name || '').split('/');
+        const id = parts[parts.length - 1] || '';
+        return {
+          id,
+          ...fromFirestoreFields(d.fields || {}),
+          ...(d.updateTime ? { _updateTime: d.updateTime } : {}),
+        };
+      });
+    },
+
     /**
      * Executes an atomic multi-document Firestore commit (set / patch / create)
      * with optional optimistic-concurrency `updateTime` preconditions.

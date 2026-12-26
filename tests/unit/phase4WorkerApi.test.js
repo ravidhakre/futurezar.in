@@ -556,6 +556,8 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
           mimeType: 'video/mp4',
           qcStatus: 'PENDING_QC',
           approvalStatus: 'Pending',
+          assignedQcUid: 'qc-staff-1',
+          qcAssignmentStatus: 'ASSIGNED',
           revisionNumber: 1,
         },
       },

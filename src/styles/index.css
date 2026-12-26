@@ -27,7 +27,7 @@
   }
 
   .card-fz {
-    @apply rounded-2xl border border-white/80 bg-white/80 backdrop-blur-xl shadow-card transition-all duration-200;
+    @apply rounded-2xl border border-white/80 bg-white/85 backdrop-blur-md shadow-card transition-shadow duration-200;
   }
 
   .card-fz-hover {
@@ -46,10 +46,10 @@
 
   /* Frosted Glass Surface Card */
   .fz-glass-surface {
-    background: rgba(255, 255, 255, 0.74);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.84);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.88);
     box-shadow:
       0 8px 28px -10px rgba(22, 50, 79, 0.08),
       0 1px 2px rgba(22, 50, 79, 0.04),
@@ -123,6 +123,32 @@
     box-shadow:
       0 28px 64px -22px rgba(13, 34, 58, 0.48),
       inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+}
+
+/* Mobile & Touch GPU Compositing Optimization:
+   Eliminate full-page scroll repaints from background-attachment:fixed and reduce stacked
+   backdrop-filter blur passes on low/mid-range Android & iOS GPUs while preserving visual clarity. */
+@media (max-width: 1024px) {
+  .fz-glass-canvas,
+  .fz-auth-canvas {
+    background-attachment: scroll;
+  }
+}
+
+@media (max-width: 767px) {
+  .card-fz,
+  .fz-glass-surface {
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .fz-glass-topbar,
+  .fz-glass-sidebar {
+    background: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
 }
 

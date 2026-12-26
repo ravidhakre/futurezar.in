@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { collection, limit, query } from 'firebase/firestore';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
@@ -17,6 +18,8 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  UserCheck,
+  Users,
   Video,
   XCircle,
 } from 'lucide-react';
@@ -25,7 +28,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
-import { FormTextarea } from '../../components/common/FormControls';
+import { FormCheckbox, FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { db } from '../../lib/firebase';
 import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
@@ -43,12 +46,25 @@ import {
   fetchAuthorizedPlaybackUrl,
   filterQcSubmissions,
 } from '../../services/videoQcService';
+import {
+  QC_ASSIGNMENT_STATUSES,
+  QC_ASSIGNMENT_STATUS_META,
+  QC_PRIORITIES,
+  assignOrReassignQcSubmission,
+  computeQcTeamMetrics,
+  computeSuperAdminQcQueueSummary,
+  executeBulkQcAssignment,
+  isSubmissionOverdue,
+  normalizeQcAssignmentStatus,
+} from '../../services/qcAssignmentService';
 
 const INITIAL_QC_DATA = {
   submissionsRaw: [],
   historyRaw: [],
   projectsRaw: [],
   tasksRaw: [],
+  staffRaw: [],
+  assignHistoryRaw: [],
 };
 
 function formatIsoDisplay(iso) {
@@ -64,7 +80,7 @@ function formatIsoDisplay(iso) {
   });
 }
 
-export default function VideoQcReviewPanel({ onNotify }) {
+export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
   const storageAdapter = useMemo(() => createBackblazeB2StorageAdapter(), []);
   const [workerHealth, setWorkerHealth] = useState({ checked: false, configured: false, message: '' });
 
@@ -74,8 +90,46 @@ export default function VideoQcReviewPanel({ onNotify }) {
   const [ownershipFilter, setOwnershipFilter] = useState('ALL');
   const [languageFilter, setLanguageFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [reviewerFilter, setReviewerFilter] = useState('ALL'); // ALL | UNASSIGNED | <uid>
+  const [assignmentStatusFilter, setAssignmentStatusFilter] = useState('ALL');
   const [candidateSearch, setCandidateSearch] = useState('');
   const [dateFilter, setDateFilter] = useState('');
+  const [qcPage, setQcPage] = useState(1);
+  const QC_PAGE_SIZE = 20;
+
+  // Bulk Selection & Bulk Assignment Modal state
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkModal, setBulkModal] = useState({ open: false, mode: 'assign' }); // assign | reassign | auto
+  const [bulkReviewerUid, setBulkReviewerUid] = useState('');
+  const [bulkReason, setBulkReason] = useState('');
+  const [bulkPriority, setBulkPriority] = useState('NORMAL');
+  const [bulkConfirmActive, setBulkConfirmActive] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkResult, setBulkResult] = useState(null);
+
+  // Single Assign / Reassign Modal state
+  const [assignModalSub, setAssignModalSub] = useState(null);
+  const [singleReviewerUid, setSingleReviewerUid] = useState('');
+  const [singleReason, setSingleReason] = useState('');
+  const [singlePriority, setSinglePriority] = useState('NORMAL');
+  const [singleDeadline, setSingleDeadline] = useState('');
+  const [singleConfirmActive, setSingleConfirmActive] = useState(false);
+  const [singleBusy, setSingleBusy] = useState(false);
+  const [singleError, setSingleError] = useState('');
+
+  useEffect(() => {
+    setQcPage(1);
+  }, [
+    projectFilter,
+    taskFilter,
+    ownershipFilter,
+    languageFilter,
+    statusFilter,
+    reviewerFilter,
+    assignmentStatusFilter,
+    candidateSearch,
+    dateFilter,
+  ]);
 
   // Active QC Review Modal
   const [selectedSub, setSelectedSub] = useState(null);
@@ -111,6 +165,14 @@ export default function VideoQcReviewPanel({ onNotify }) {
         tasksRaw: {
           type: 'collection',
           query: query(collection(db, 'dataset_tasks'), limit(300)),
+        },
+        staffRaw: {
+          type: 'collection',
+          query: query(collection(db, 'staff_profiles'), limit(200)),
+        },
+        assignHistoryRaw: {
+          type: 'collection',
+          query: query(collection(db, 'qc_assignment_history'), limit(300)),
         },
       };
     },
@@ -181,30 +243,196 @@ export default function VideoQcReviewPanel({ onNotify }) {
     return Array.from(set).sort();
   }, [submissions]);
 
+  const qcTeam = useMemo(
+    () =>
+      computeQcTeamMetrics({
+        staffList: raw.staffRaw || [],
+        submissions,
+      }),
+    [raw.staffRaw, submissions]
+  );
+
+  const eligibleReviewers = useMemo(
+    () => qcTeam.filter((m) => m.status === 'ACTIVE' && m.hasQcPermission),
+    [qcTeam]
+  );
+
+  const assignHistoryBySubmission = useMemo(() => {
+    const map = new Map();
+    for (const h of raw.assignHistoryRaw || []) {
+      const key = h.submissionId || h.assignmentId;
+      if (!key) continue;
+      const entry = {
+        ...h,
+        createdAtIso: serializeSnapshotTimestamp(h.createdAt) || h.createdAtIso || '',
+      };
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(entry);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || '')));
+    }
+    return map;
+  }, [raw.assignHistoryRaw]);
+
+  const queueSummary = useMemo(
+    () =>
+      computeSuperAdminQcQueueSummary({
+        submissions,
+        staffList: raw.staffRaw || [],
+      }),
+    [submissions, raw.staffRaw]
+  );
+
   const metrics = useMemo(() => computeQcSummaryMetrics(submissions), [submissions]);
 
-  const filteredSubmissions = useMemo(
-    () =>
-      filterQcSubmissions(submissions, {
-        projectId: projectFilter,
-        taskId: taskFilter,
-        ownershipType: ownershipFilter,
-        language: languageFilter,
-        qcStatus: statusFilter,
-        candidate: candidateSearch,
-        submissionDate: dateFilter,
-      }),
-    [
-      submissions,
-      projectFilter,
-      taskFilter,
-      ownershipFilter,
-      languageFilter,
-      statusFilter,
-      candidateSearch,
-      dateFilter,
-    ]
+  const filteredSubmissions = useMemo(() => {
+    const base = filterQcSubmissions(submissions, {
+      projectId: projectFilter,
+      taskId: taskFilter,
+      ownershipType: ownershipFilter,
+      language: languageFilter,
+      qcStatus: statusFilter,
+      candidate: candidateSearch,
+      submissionDate: dateFilter,
+    });
+    return base.filter((s) => {
+      const aStatus = normalizeQcAssignmentStatus(s);
+      if (reviewerFilter === 'UNASSIGNED') {
+        if (s.assignedQcUid && aStatus !== QC_ASSIGNMENT_STATUSES.UNASSIGNED) return false;
+      } else if (reviewerFilter !== 'ALL' && s.assignedQcUid !== reviewerFilter) {
+        return false;
+      }
+      if (assignmentStatusFilter !== 'ALL' && aStatus !== assignmentStatusFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    submissions,
+    projectFilter,
+    taskFilter,
+    ownershipFilter,
+    languageFilter,
+    statusFilter,
+    reviewerFilter,
+    assignmentStatusFilter,
+    candidateSearch,
+    dateFilter,
+  ]);
+
+  const selectedSubmissions = useMemo(
+    () => submissions.filter((s) => selectedIds.has(s.id)),
+    [submissions, selectedIds]
   );
+
+  const toggleSelectOne = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    const allFilteredSelected =
+      filteredSubmissions.length > 0 && filteredSubmissions.every((s) => selectedIds.has(s.id));
+    if (allFilteredSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredSubmissions.map((s) => s.id)));
+    }
+  };
+
+  const openBulkModal = (mode) => {
+    setBulkModal({ open: true, mode });
+    setBulkReviewerUid('');
+    setBulkReason('');
+    setBulkPriority('NORMAL');
+    setBulkConfirmActive(false);
+    setBulkResult(null);
+  };
+
+  const handleExecuteBulk = async (e) => {
+    e.preventDefault();
+    if (selectedSubmissions.length === 0) return;
+    setBulkBusy(true);
+    setBulkResult(null);
+    try {
+      const reviewerObj = eligibleReviewers.find((r) => r.uid === bulkReviewerUid) || null;
+      const res = await executeBulkQcAssignment({
+        mode: bulkModal.mode,
+        submissions: selectedSubmissions,
+        reviewer: reviewerObj,
+        staffList: raw.staffRaw || [],
+        allSubmissions: submissions,
+        reason: bulkReason,
+        priority: bulkPriority,
+        confirmActiveReassign: bulkConfirmActive,
+        storageAdapter,
+      });
+      setBulkResult(res);
+      if (res.succeededCount > 0) {
+        onNotify?.({
+          type: res.failedCount > 0 ? 'warning' : 'success',
+          text: `Bulk QC ${bulkModal.mode}: ${res.succeededCount} succeeded, ${res.failedCount} failed.`,
+        });
+        if (res.failedCount === 0) {
+          setSelectedIds(new Set());
+        }
+      }
+    } catch (err) {
+      setBulkResult({
+        ok: false,
+        totalRequested: selectedSubmissions.length,
+        succeededCount: 0,
+        failedCount: selectedSubmissions.length,
+        results: [{ submissionId: 'bulk', ok: false, message: err?.message || 'Bulk assignment failed.' }],
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const openSingleAssignModal = (sub) => {
+    setAssignModalSub(sub);
+    setSingleReviewerUid(sub.assignedQcUid || '');
+    setSingleReason('');
+    setSinglePriority(sub.qcPriority || 'NORMAL');
+    setSingleDeadline(sub.qcReviewDeadline ? String(sub.qcReviewDeadline).slice(0, 10) : '');
+    setSingleConfirmActive(false);
+    setSingleError('');
+  };
+
+  const handleSingleAssignSubmit = async (e) => {
+    e.preventDefault();
+    if (!assignModalSub) return;
+    setSingleBusy(true);
+    setSingleError('');
+    try {
+      const reviewerObj = eligibleReviewers.find((r) => r.uid === singleReviewerUid);
+      if (!reviewerObj) throw new Error('Select an active QC reviewer.');
+      await assignOrReassignQcSubmission({
+        submission: assignModalSub,
+        reviewer: reviewerObj,
+        reason: singleReason,
+        priority: singlePriority,
+        reviewDeadline: singleDeadline ? `${singleDeadline}T23:59:59.000Z` : '',
+        confirmActiveReassign: singleConfirmActive,
+        storageAdapter,
+      });
+      onNotify?.({
+        type: 'success',
+        text: `Assigned "${assignModalSub.taskTitle}" to ${reviewerObj.fullName}.`,
+      });
+      setAssignModalSub(null);
+    } catch (err) {
+      setSingleError(err?.message || 'Unable to assign QC reviewer.');
+    } finally {
+      setSingleBusy(false);
+    }
+  };
 
   const loadPlaybackUrl = async (submissionId) => {
     setPlaybackState({ loading: true, url: '', expiresAtIso: '', error: '' });
@@ -280,6 +508,8 @@ export default function VideoQcReviewPanel({ onNotify }) {
     setOwnershipFilter('ALL');
     setLanguageFilter('ALL');
     setStatusFilter('ALL');
+    setReviewerFilter('ALL');
+    setAssignmentStatusFilter('ALL');
     setCandidateSearch('');
     setDateFilter('');
   };
@@ -322,24 +552,43 @@ export default function VideoQcReviewPanel({ onNotify }) {
               Manually inspect contributor video submissions via short-lived Backblaze B2 signed URLs, approve verified clips, reject defective recordings, or request targeted revisions with a full immutable audit trail.
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+            {onOpenQcTeam && (
+              <Button size="sm" variant="outlineLight" onClick={onOpenQcTeam}>
+                <Users className="h-3.5 w-3.5" /> QC Team ({queueSummary.activeQcStaff})
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* KPI Strip (6 Metrics) */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 2xl:grid-cols-6">
-        <KpiCard label="Total Submissions" value={String(metrics.total)} subtitle="All recordings" tone="navy" icon={Video} />
-        <KpiCard label="Pending QC" value={String(metrics.pendingQc)} subtitle="Awaiting review" tone="orange" icon={Clock} />
-        <KpiCard label="Approved" value={String(metrics.approved)} subtitle="QC passed" tone="sky" icon={CheckCircle2} />
-        <KpiCard label="Rejected" value={String(metrics.rejected)} subtitle="Failed QC" tone="navy" icon={XCircle} />
-        <KpiCard label="Revision Requested" value={String(metrics.revisionRequested)} subtitle="Re-record open" tone="orange" icon={RotateCcw} />
-        <KpiCard label="Submitted Today" value={String(metrics.submittedToday)} subtitle="Last 24h date" tone="sky" icon={Calendar} />
+      {/* Super Admin QC Queue Summary Metrics (7 Core KPIs) */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+        <KpiCard label="Total Pending QC" value={String(queueSummary.totalPendingQc)} subtitle={`${metrics.total} total`} tone="orange" icon={Clock} />
+        <KpiCard label="Unassigned Videos" value={String(queueSummary.unassignedVideos)} subtitle="Needs reviewer" tone="orange" icon={AlertTriangle} />
+        <KpiCard label="Assigned Videos" value={String(queueSummary.assignedVideos)} subtitle="In staff queues" tone="sky" icon={UserCheck} />
+        <KpiCard label="In Review" value={String(queueSummary.inReview)} subtitle="Active now" tone="navy" icon={PlayCircle} />
+        <KpiCard label="Overdue Reviews" value={String(queueSummary.overdueReviews)} subtitle="Past SLA / deadline" tone="orange" icon={AlertCircle} />
+        <KpiCard label="Completed Today" value={String(queueSummary.completedToday)} subtitle={`${metrics.approved} approved`} tone="sky" icon={CheckCircle2} />
+        <KpiCard label="Active QC Staff" value={String(queueSummary.activeQcStaff)} subtitle="Auto-assign ready" tone="navy" icon={Users} />
       </div>
 
-      {/* Filter Bar */}
+      {/* Filter Bar + Bulk Assignment Toolbar */}
       <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-[#16324F]">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#16324F]">
             <Filter className="h-4 w-4 text-[#159BD7]" /> QC Queue Filters
+            <button
+              type="button"
+              onClick={() => setReviewerFilter((prev) => (prev === 'UNASSIGNED' ? 'ALL' : 'UNASSIGNED'))}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                reviewerFilter === 'UNASSIGNED'
+                  ? 'bg-[#FF8A35] text-white'
+                  : 'border border-[#FF8A35]/35 bg-[#FFF2E6] text-[#C85A0E] hover:bg-[#FFE6CE]'
+              }`}
+            >
+              Unassigned Only ({queueSummary.unassignedVideos})
+            </button>
           </div>
           <Button size="sm" variant="outline" onClick={resetFilters}>
             Reset Filters
@@ -438,6 +687,64 @@ export default function VideoQcReviewPanel({ onNotify }) {
             onChange={(e) => setDateFilter(e.target.value)}
             className="rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F]"
           />
+
+          <select
+            aria-label="Filter by Assigned Reviewer"
+            value={reviewerFilter}
+            onChange={(e) => setReviewerFilter(e.target.value)}
+            className="rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F]"
+          >
+            <option value="ALL">All Reviewers</option>
+            <option value="UNASSIGNED">Unassigned Only</option>
+            {qcTeam.map((m) => (
+              <option key={m.uid} value={m.uid}>
+                {m.fullName} ({m.currentWorkload}/{m.maxActiveWorkload})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Assignment Status"
+            value={assignmentStatusFilter}
+            onChange={(e) => setAssignmentStatusFilter(e.target.value)}
+            className="rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F]"
+          >
+            <option value="ALL">All Assignment Statuses</option>
+            {Object.values(QC_ASSIGNMENT_STATUSES).map((st) => (
+              <option key={st} value={st}>
+                {QC_ASSIGNMENT_STATUS_META[st]?.label || st}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Bulk Assignment Action Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSelectAllFiltered}
+              className="rounded-lg border border-[#159BD7]/30 bg-white px-2.5 py-1 font-semibold text-[#0E76A8] hover:bg-[#EAF7FF]"
+            >
+              {filteredSubmissions.length > 0 && filteredSubmissions.every((s) => selectedIds.has(s.id))
+                ? 'Clear Selection'
+                : `Select All Filtered (${filteredSubmissions.length})`}
+            </button>
+            <span className="font-semibold text-[#16324F]">
+              Selected: <strong>{selectedIds.size}</strong>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" disabled={selectedIds.size === 0} onClick={() => openBulkModal('assign')}>
+              Bulk Assign
+            </Button>
+            <Button size="sm" variant="cta" disabled={selectedIds.size === 0} onClick={() => openBulkModal('auto')}>
+              Auto Assign Selected
+            </Button>
+            <Button size="sm" variant="outline" disabled={selectedIds.size === 0} onClick={() => openBulkModal('reassign')}>
+              Bulk Reassign
+            </Button>
+          </div>
         </div>
 
         {/* Submissions Table */}
@@ -451,63 +758,153 @@ export default function VideoQcReviewPanel({ onNotify }) {
             <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
               <thead className="bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                 <tr>
+                  <th className="w-10 px-3 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all filtered submissions"
+                      checked={
+                        filteredSubmissions.length > 0 &&
+                        filteredSubmissions.every((s) => selectedIds.has(s.id))
+                      }
+                      onChange={handleSelectAllFiltered}
+                      className="h-3.5 w-3.5 rounded border-slate-300"
+                    />
+                  </th>
                   <th className="px-3.5 py-3">Candidate</th>
                   <th className="px-3.5 py-3">Project &amp; Task</th>
-                  <th className="px-3.5 py-3">Ownership / Lang</th>
-                  <th className="px-3.5 py-3">Specs</th>
+                  <th className="px-3.5 py-3">Assigned Reviewer</th>
+                  <th className="px-3.5 py-3">Specs &amp; Tech Quality</th>
                   <th className="px-3.5 py-3">Submitted</th>
                   <th className="px-3.5 py-3">QC Status</th>
-                  <th className="px-3.5 py-3 text-right">Review</th>
+                  <th className="px-3.5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5EAF0] bg-white">
                 {filteredSubmissions.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#64748B]">
+                    <td colSpan={8} className="px-4 py-10 text-center text-sm text-[#64748B]">
                       No video submissions match the current QC filters.
                     </td>
                   </tr>
                 ) : (
-                  filteredSubmissions.map((sub) => {
-                    const ow = resolveProjectOwnershipType(sub);
-                    const meta = QC_STATUS_META[sub.qcStatus || 'PENDING_QC'] || QC_STATUS_META.PENDING_QC;
-                    return (
-                      <tr key={sub.id} className="hover:bg-[#EAF7FF]/25">
-                        <td className="px-3.5 py-3">
-                          <div className="font-bold text-[#16324F]">{sub.candidateName || 'Candidate'}</div>
-                          <div className="text-[11px] text-[#64748B]">{sub.candidateId || sub.candidateUid}</div>
-                        </td>
-                        <td className="px-3.5 py-3">
-                          <div className="font-semibold text-[#16324F]">{sub.taskTitle}</div>
-                          <div className="text-[11px] text-[#64748B]">{sub.projectName}</div>
-                        </td>
-                        <td className="px-3.5 py-3">
-                          <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
-                            {OWNERSHIP_TYPE_META[ow]?.shortLabel || ow}
-                          </Badge>
-                          <div className="mt-1 text-[11px] text-[#64748B]">{sub.language || 'English'}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#475569]">
-                          <div>{formatRecordingDuration(sub.durationSec || 0)} • {formatFileSize(sub.fileSizeBytes || 0)}</div>
-                          <div>{sub.width && sub.height ? `${sub.width}×${sub.height}` : sub.fileExtension?.toUpperCase() || 'VIDEO'}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#64748B]">
-                          {formatIsoDisplay(sub.submittedAtIso)}
-                        </td>
-                        <td className="whitespace-nowrap px-3.5 py-3">
-                          <Badge variant={meta.variant}>{meta.label}</Badge>
-                        </td>
-                        <td className="whitespace-nowrap px-3.5 py-3 text-right">
-                          <Button size="sm" variant="primary" onClick={() => openQcReview(sub)}>
-                            <Eye className="h-3.5 w-3.5" /> Review
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })
+                  filteredSubmissions
+                    .slice((qcPage - 1) * QC_PAGE_SIZE, qcPage * QC_PAGE_SIZE)
+                    .map((sub) => {
+                      const ow = resolveProjectOwnershipType(sub);
+                      const meta = QC_STATUS_META[sub.qcStatus || 'PENDING_QC'] || QC_STATUS_META.PENDING_QC;
+                      const assignSt = normalizeQcAssignmentStatus(sub);
+                      const assignMeta =
+                        QC_ASSIGNMENT_STATUS_META[assignSt] || QC_ASSIGNMENT_STATUS_META.UNASSIGNED;
+                      const overdue = isSubmissionOverdue(sub);
+                      return (
+                        <tr key={sub.id} className="hover:bg-[#EAF7FF]/25">
+                          <td className="px-3 py-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select submission ${sub.id}`}
+                              checked={selectedIds.has(sub.id)}
+                              onChange={() => toggleSelectOne(sub.id)}
+                              className="h-3.5 w-3.5 rounded border-slate-300"
+                            />
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="font-bold text-[#16324F]">{sub.candidateName || 'Candidate'}</div>
+                            <div className="text-[11px] text-[#64748B]">{sub.candidateId || sub.candidateUid}</div>
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="font-semibold text-[#16324F]">{sub.taskTitle}</div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-[#64748B]">
+                              <span>{sub.projectName}</span>
+                              <span>•</span>
+                              <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
+                                {OWNERSHIP_TYPE_META[ow]?.shortLabel || ow}
+                              </Badge>
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="font-semibold text-[#16324F]">
+                              {sub.assignedQcName || sub.assignedQcEmail || 'Unassigned'}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <Badge variant={assignMeta.variant}>{assignMeta.label}</Badge>
+                              {overdue && <Badge variant="danger">Overdue</Badge>}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#475569]">
+                            <div>{formatRecordingDuration(sub.durationSec || 0)} • {formatFileSize(sub.fileSizeBytes || 0)}</div>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span>{sub.width && sub.height ? `${sub.width}×${sub.height}` : sub.fileExtension?.toUpperCase() || 'VIDEO'}</span>
+                              {sub.qualityReport?.state && (
+                                <Badge
+                                  variant={
+                                    sub.qualityReport.state === 'GOOD'
+                                      ? 'success'
+                                      : sub.qualityReport.state === 'POOR'
+                                        ? 'danger'
+                                        : 'warning'
+                                  }
+                                >
+                                  {sub.qualityReport.state}
+                                </Badge>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#64748B]">
+                            {formatIsoDisplay(sub.submittedAtIso)}
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3">
+                            <Badge variant={meta.variant}>{meta.label}</Badge>
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 text-right">
+                            <div className="flex justify-end gap-1.5">
+                              <Button size="sm" variant="outline" onClick={() => openSingleAssignModal(sub)}>
+                                {sub.assignedQcUid ? 'Reassign' : 'Assign'}
+                              </Button>
+                              <Button size="sm" variant="primary" onClick={() => openQcReview(sub)}>
+                                <Eye className="h-3.5 w-3.5" /> Review
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                 )}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && filteredSubmissions.length > QC_PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5EAF0] pt-3 text-xs text-[#64748B]">
+            <span>
+              Showing <strong className="text-[#16324F]">{(qcPage - 1) * QC_PAGE_SIZE + 1}</strong>–
+              <strong className="text-[#16324F]">
+                {Math.min(qcPage * QC_PAGE_SIZE, filteredSubmissions.length)}
+              </strong>{' '}
+              of <strong className="text-[#16324F]">{filteredSubmissions.length}</strong> submissions
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={qcPage <= 1}
+                onClick={() => setQcPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <span className="font-semibold text-[#16324F]">
+                Page {qcPage} / {Math.max(1, Math.ceil(filteredSubmissions.length / QC_PAGE_SIZE))}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={qcPage >= Math.ceil(filteredSubmissions.length / QC_PAGE_SIZE)}
+                onClick={() =>
+                  setQcPage((p) => Math.min(Math.ceil(filteredSubmissions.length / QC_PAGE_SIZE), p + 1))
+                }
+              >
+                Next
+              </Button>
+            </div>
           </div>
         )}
       </Card>
@@ -629,6 +1026,41 @@ export default function VideoQcReviewPanel({ onNotify }) {
               </div>
             </div>
 
+            {selectedSub.qualityReport && (
+              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                      Browser-Side Technical Video Quality Report
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#475569]">
+                      Profile: <strong className="text-[#16324F]">{selectedSub.qualityReport.profileLabel || selectedSub.qualityReport.profileId}</strong> •
+                      Task Execution Quality: <strong className="text-[#16324F]">Manual QC Required</strong> •
+                      Original Video Preserved
+                    </div>
+                  </div>
+                  <Badge
+                    variant={
+                      selectedSub.qualityReport.state === 'GOOD'
+                        ? 'success'
+                        : selectedSub.qualityReport.state === 'POOR'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  >
+                    {selectedSub.qualityReport.state} • {selectedSub.qualityReport.technicalQualityScore}/100
+                  </Badge>
+                </div>
+                {Array.isArray(selectedSub.qualityReport.reasons) && selectedSub.qualityReport.reasons.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-[#334155]">
+                    {selectedSub.qualityReport.reasons.map((reason, idx) => (
+                      <li key={idx}>{reason}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {/* Manual QC Decision Form */}
             <form onSubmit={handleSubmitDecision} className="space-y-4 rounded-2xl border border-[#E5EAF0] bg-white p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -737,6 +1169,231 @@ export default function VideoQcReviewPanel({ onNotify }) {
                       <div className="mt-1 text-[10px] text-[#64748B]">
                         Actor: {h.actorEmail || h.actorUid} ({h.actorRole || 'admin'})
                       </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* BULK ASSIGNMENT / REASSIGNMENT / AUTO-ASSIGN MODAL */}
+      <Modal
+        isOpen={bulkModal.open}
+        onClose={() => !bulkBusy && setBulkModal({ open: false, mode: 'assign' })}
+        title={
+          bulkModal.mode === 'auto'
+            ? `Auto-Assign ${selectedSubmissions.length} Selected Video(s)`
+            : bulkModal.mode === 'reassign'
+              ? `Bulk Reassign ${selectedSubmissions.length} Selected Video(s)`
+              : `Bulk Assign ${selectedSubmissions.length} Selected Video(s)`
+        }
+        subtitle="Changing QC reviewer assignments never alters the candidate's submission QC status."
+        size="md"
+      >
+        <form onSubmit={handleExecuteBulk} className="space-y-4 text-xs">
+          <div className="rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/55 p-3">
+            <strong>{selectedSubmissions.length}</strong> submission(s) selected.{' '}
+            {bulkModal.mode === 'auto'
+              ? 'Each video will be routed to the lowest-workload active QC staff below capacity using round-robin and skill matching.'
+              : 'Choose an active QC reviewer below and confirm execution.'}
+          </div>
+
+          {bulkModal.mode !== 'auto' && (
+            <div className="space-y-2">
+              <FormSelect
+                label="Select Available QC Staff Reviewer *"
+                value={bulkReviewerUid}
+                onChange={(e) => setBulkReviewerUid(e.target.value)}
+                options={[
+                  { value: '', label: 'Select a QC reviewer...' },
+                  ...eligibleReviewers.map((r) => ({
+                    value: r.uid,
+                    label: `${r.fullName} — Active Load: ${r.currentWorkload}/${r.maxActiveWorkload}${
+                      r.qcSkills.length ? ` (${r.qcSkills.join(', ')})` : ''
+                    }`,
+                  })),
+                ]}
+                required
+              />
+            </div>
+          )}
+
+          <FormSelect
+            label="Review Priority"
+            value={bulkPriority}
+            onChange={(e) => setBulkPriority(e.target.value)}
+            options={QC_PRIORITIES.map((p) => ({ value: p, label: p }))}
+          />
+
+          <FormTextarea
+            label={bulkModal.mode === 'reassign' ? 'Reassignment Reason (Required) *' : 'Assignment Note (Optional)'}
+            rows={2}
+            value={bulkReason}
+            onChange={(e) => setBulkReason(e.target.value)}
+            placeholder="Reason for assigning or reassigning these submissions..."
+            required={bulkModal.mode === 'reassign'}
+          />
+
+          <FormCheckbox
+            id="bulk-confirm-active-reassign"
+            checked={bulkConfirmActive}
+            onChange={(e) => setBulkConfirmActive(e.target.checked)}
+            label="Confirm reassignment for any selected submissions currently In Review"
+          />
+
+          {bulkResult && (
+            <div
+              className={`rounded-xl border p-3 ${
+                bulkResult.failedCount === 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <div className="font-bold">
+                Result: {bulkResult.succeededCount} succeeded • {bulkResult.failedCount} failed (out of {bulkResult.totalRequested})
+              </div>
+              {bulkResult.results?.some((r) => !r.ok) && (
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px]">
+                  {bulkResult.results
+                    .filter((r) => !r.ok)
+                    .slice(0, 8)
+                    .map((r, i) => (
+                      <li key={i}>
+                        <code>{r.submissionId}</code>: {r.message}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-[#E5EAF0] pt-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={bulkBusy}
+              onClick={() => setBulkModal({ open: false, mode: 'assign' })}
+            >
+              Close
+            </Button>
+            <Button type="submit" size="sm" variant="cta" disabled={bulkBusy || selectedSubmissions.length === 0}>
+              {bulkBusy ? 'Processing...' : 'Confirm Bulk Action'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* SINGLE MANUAL ASSIGN / REASSIGN + IMMUTABLE ASSIGNMENT HISTORY MODAL */}
+      <Modal
+        isOpen={Boolean(assignModalSub)}
+        onClose={() => !singleBusy && setAssignModalSub(null)}
+        title={assignModalSub ? `${assignModalSub.assignedQcUid ? 'Reassign' : 'Assign'} QC Reviewer` : ''}
+        subtitle={assignModalSub ? `${assignModalSub.taskTitle} • ${assignModalSub.candidateName || assignModalSub.candidateUid}` : ''}
+        size="md"
+      >
+        {assignModalSub && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3">
+              <div>
+                <span className="text-[#64748B]">Current Reviewer</span>
+                <strong className="block text-[#16324F]">
+                  {assignModalSub.assignedQcName || assignModalSub.assignedQcEmail || 'Unassigned'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Assignment Date</span>
+                <strong className="block text-[#16324F]">
+                  {assignModalSub.assignedQcAt ? formatIsoDisplay(assignModalSub.assignedQcAt) : 'Not assigned yet'}
+                </strong>
+              </div>
+            </div>
+
+            <form onSubmit={handleSingleAssignSubmit} className="space-y-3">
+              <FormSelect
+                label="QC Reviewer *"
+                value={singleReviewerUid}
+                onChange={(e) => setSingleReviewerUid(e.target.value)}
+                options={[
+                  { value: '', label: 'Select active QC staff...' },
+                  ...eligibleReviewers.map((r) => ({
+                    value: r.uid,
+                    label: `${r.fullName} (Load ${r.currentWorkload}/${r.maxActiveWorkload})`,
+                  })),
+                ]}
+                required
+              />
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <FormSelect
+                  label="Priority"
+                  value={singlePriority}
+                  onChange={(e) => setSinglePriority(e.target.value)}
+                  options={QC_PRIORITIES.map((p) => ({ value: p, label: p }))}
+                />
+                <FormInput
+                  label="Review Deadline (Optional)"
+                  type="date"
+                  value={singleDeadline}
+                  onChange={(e) => setSingleDeadline(e.target.value)}
+                />
+              </div>
+
+              <FormTextarea
+                label={assignModalSub.assignedQcUid ? 'Reassignment Reason (Required) *' : 'Assignment Note (Optional)'}
+                rows={2}
+                value={singleReason}
+                onChange={(e) => setSingleReason(e.target.value)}
+                placeholder="Explain why this video is being assigned or reassigned..."
+                required={Boolean(assignModalSub.assignedQcUid)}
+              />
+
+              {normalizeQcAssignmentStatus(assignModalSub) === QC_ASSIGNMENT_STATUSES.IN_REVIEW && (
+                <FormCheckbox
+                  id="single-confirm-active-reassign"
+                  checked={singleConfirmActive}
+                  onChange={(e) => setSingleConfirmActive(e.target.checked)}
+                  label="Confirm reassigning this actively In Review submission"
+                />
+              )}
+
+              {singleError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-800">
+                  {singleError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={singleBusy} onClick={() => setAssignModalSub(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" variant="cta" disabled={singleBusy}>
+                  {singleBusy ? 'Saving...' : assignModalSub.assignedQcUid ? 'Confirm Reassignment' : 'Confirm Assignment'}
+                </Button>
+              </div>
+            </form>
+
+            {/* Immutable Assignment History */}
+            <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3">
+              <div className="font-bold text-[#16324F]">
+                Assignment Audit History ({(assignHistoryBySubmission.get(assignModalSub.id) || []).length})
+              </div>
+              {(assignHistoryBySubmission.get(assignModalSub.id) || []).length === 0 ? (
+                <p className="mt-1.5 text-[11px] text-[#64748B]">No assignment changes recorded yet.</p>
+              ) : (
+                <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">
+                  {(assignHistoryBySubmission.get(assignModalSub.id) || []).map((h) => (
+                    <div key={h.id} className="rounded-lg border border-[#E5EAF0] bg-white p-2 text-[11px]">
+                      <div className="flex justify-between gap-2 font-semibold text-[#16324F]">
+                        <span>{h.action}</span>
+                        <span className="text-[10px] text-[#64748B]">{formatIsoDisplay(h.createdAtIso)}</span>
+                      </div>
+                      <div className="text-[#475569]">
+                        {h.previousReviewerName || 'Unassigned'} → <strong>{h.newReviewerName || 'Unassigned'}</strong>
+                      </div>
+                      {h.reason && <div className="text-[10px] text-[#64748B]">Reason: {h.reason}</div>}
                     </div>
                   ))}
                 </div>

@@ -53,6 +53,9 @@ function isBrowserOffline() {
  */
 export function subscribeTrackedDoc(docRef, { map = (snap) => (snap.exists() ? mapSnapshotDoc(snap) : null), onData, onError }) {
   let closed = false;
+  let hasEmitted = false;
+  let lastFromCache = null;
+  let lastExists = null;
   const token = Symbol('doc-listener');
   activeListeners.add(token);
 
@@ -61,10 +64,20 @@ export function subscribeTrackedDoc(docRef, { map = (snap) => (snap.exists() ? m
     { includeMetadataChanges: true },
     (snap) => {
       if (closed) return;
+      const fromCache = Boolean(snap.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snap.metadata?.hasPendingWrites);
+      const exists = snap.exists();
+      // Skip metadata-only duplicate snapshots when cache state and pending writes haven't changed
+      if (hasEmitted && fromCache === lastFromCache && exists === lastExists && hasPendingWrites) {
+        return;
+      }
+      hasEmitted = true;
+      lastFromCache = fromCache;
+      lastExists = exists;
       onData(map(snap), {
-        exists: snap.exists(),
-        fromCache: Boolean(snap.metadata?.fromCache),
-        hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites),
+        exists,
+        fromCache,
+        hasPendingWrites,
       });
     },
     (err) => {
@@ -93,6 +106,8 @@ export function subscribeTrackedQuery(
   { map = mapSnapshotDoc, sort = null, onData, onError }
 ) {
   let closed = false;
+  let hasEmitted = false;
+  let lastFromCache = null;
   const token = Symbol('query-listener');
   activeListeners.add(token);
 
@@ -101,13 +116,27 @@ export function subscribeTrackedQuery(
     { includeMetadataChanges: true },
     (snap) => {
       if (closed) return;
+      const fromCache = Boolean(snap.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snap.metadata?.hasPendingWrites);
+      // Skip redundant metadata-only snapshot callbacks when zero documents changed and cache state is unchanged
+      if (
+        hasEmitted &&
+        fromCache === lastFromCache &&
+        !hasPendingWrites &&
+        typeof snap.docChanges === 'function' &&
+        snap.docChanges().length === 0
+      ) {
+        return;
+      }
+      hasEmitted = true;
+      lastFromCache = fromCache;
       let items = snap.docs.map(map);
       if (typeof sort === 'function') {
         items = sort(items);
       }
       onData(items, {
-        fromCache: Boolean(snap.metadata?.fromCache),
-        hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites),
+        fromCache,
+        hasPendingWrites,
       });
     },
     (err) => {
@@ -147,7 +176,9 @@ export function subscribeRealtimeBundle(specs, onStateChange) {
     data[key] = spec.initialValue !== undefined ? spec.initialValue : spec.type === 'doc' ? null : [];
   }
 
-  const emit = () => {
+  let emitTimer = null;
+  const flushEmit = () => {
+    emitTimer = null;
     if (unsubscribed) return;
     const allSettled = entries.length === 0 || settled.size >= entries.length;
     const anyLiveServer = Object.values(fromCacheFlags).some((isCache) => isCache === false);
@@ -174,8 +205,24 @@ export function subscribeRealtimeBundle(specs, onStateChange) {
     });
   };
 
+  // Coalesce burst snapshots from multi-listener bundles into a single React commit per animation frame (~16ms)
+  const emit = (immediate = false) => {
+    if (unsubscribed) return;
+    if (immediate || entries.length <= 1) {
+      if (emitTimer) {
+        clearTimeout(emitTimer);
+        emitTimer = null;
+      }
+      flushEmit();
+      return;
+    }
+    if (!emitTimer) {
+      emitTimer = setTimeout(flushEmit, 16);
+    }
+  };
+
   if (entries.length === 0) {
-    emit();
+    emit(true);
     return () => {
       unsubscribed = true;
     };
@@ -231,6 +278,10 @@ export function subscribeRealtimeBundle(specs, onStateChange) {
 
   return () => {
     unsubscribed = true;
+    if (emitTimer) {
+      clearTimeout(emitTimer);
+      emitTimer = null;
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);

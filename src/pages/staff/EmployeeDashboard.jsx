@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -6,10 +6,12 @@ import {
   Clock,
   Eye,
   FileBarChart2,
+  Loader2,
   PlayCircle,
   Send,
   User,
   UserCheck,
+  Video,
 } from 'lucide-react';
 import { collection, limit, query, where } from 'firebase/firestore';
 import DashboardShell from '../../components/layout/DashboardShell';
@@ -29,17 +31,14 @@ import {
 } from '../../services/superAdminService';
 import { callMarkNotificationsRead } from '../../services/notificationsSupportService';
 
-const NAV_GROUPS = [
-  {
-    title: 'STAFF WORKSPACE',
-    items: [
-      { id: 'candidates', label: 'My Assigned Candidates', icon: UserCheck },
-      { id: 'tasks', label: 'My Tasks', icon: ClipboardList },
-      { id: 'reports', label: 'Reports & History', icon: FileBarChart2 },
-      { id: 'notifications', label: 'Notifications', icon: Bell },
-      { id: 'profile', label: 'My Profile', icon: User },
-    ],
-  },
+const QcStaffWorkspacePanel = lazy(() => import('./QcStaffWorkspacePanel'));
+
+const BASE_NAV_ITEMS = [
+  { id: 'candidates', label: 'My Assigned Candidates', icon: UserCheck },
+  { id: 'tasks', label: 'My Tasks', icon: ClipboardList },
+  { id: 'reports', label: 'Reports & History', icon: FileBarChart2 },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'profile', label: 'My Profile', icon: User },
 ];
 
 const INITIAL_DATA = {
@@ -53,7 +52,21 @@ const INITIAL_DATA = {
 export default function EmployeeDashboard() {
   useDocumentTitle('Staff Portal');
   const { user, staffProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState('candidates');
+  const hasQcReviewPerm =
+    Array.isArray(staffProfile?.permissions) && staffProfile.permissions.includes('qc.review');
+  const [activeTab, setActiveTab] = useState(hasQcReviewPerm ? 'qc-reviews' : 'candidates');
+
+  const navGroups = useMemo(
+    () => [
+      {
+        title: 'STAFF WORKSPACE',
+        items: hasQcReviewPerm
+          ? [{ id: 'qc-reviews', label: 'My QC Video Reviews', icon: Video }, ...BASE_NAV_ITEMS]
+          : BASE_NAV_ITEMS,
+      },
+    ],
+    [hasQcReviewPerm]
+  );
   const [search, setSearch] = useState('');
 
   // Candidate detail & status modal
@@ -190,7 +203,7 @@ export default function EmployeeDashboard() {
         subtitle: `${staffProfile?.designation || 'Employee'} • ${staffProfile?.department || 'Operations'}`,
         email: user?.email || '',
       }}
-      navGroups={NAV_GROUPS}
+      navGroups={navGroups}
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       syncStatus={syncStatus}
@@ -206,6 +219,20 @@ export default function EmployeeDashboard() {
           <span>{toast}</span>
           <button type="button" onClick={() => setToast('')} className="font-bold underline">Dismiss</button>
         </div>
+      )}
+
+      {/* 0. MY QC VIDEO REVIEWS (ONLY FOR STAFF WITH qc.review PERMISSION) */}
+      {activeTab === 'qc-reviews' && hasQcReviewPerm && (
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+              <span>Loading Your Assigned QC Queue...</span>
+            </div>
+          }
+        >
+          <QcStaffWorkspacePanel authUid={user?.uid || null} onNotify={setToast} />
+        </Suspense>
       )}
 
       {/* 1. MY ASSIGNED CANDIDATES (PRIMARY SIMPLE STAFF VIEW) */}

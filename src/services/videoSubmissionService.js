@@ -112,6 +112,28 @@ export function buildVideoSubmissionMetadataPayload({
     cameraFacingMode: String(recording?.cameraFacingMode || 'unknown').trim(),
     recordedAtClientIso: String(recording?.recordedAtClientIso || new Date().toISOString()),
     candidateNotes: String(candidateNotes || '').trim().slice(0, 500),
+    ...(recording?.qualityReport && typeof recording.qualityReport === 'object'
+      ? {
+          qualityReport: {
+            state: String(recording.qualityReport.state || 'GOOD').slice(0, 24),
+            technicalQualityScore: Math.max(
+              0,
+              Math.min(100, Math.round(Number(recording.qualityReport.technicalQualityScore || 0)))
+            ),
+            profileId: String(recording.qualityReport.profileId || 'GENERAL_STANDARD').slice(0, 64),
+            profileLabel: String(recording.qualityReport.profileLabel || 'Standard Task Recording').slice(0, 80),
+            datasetSuitability: String(recording.qualityReport.datasetSuitability || 'MANUAL_QC_REQUIRED').slice(0, 48),
+            taskExecutionQuality: 'MANUAL_QC_REQUIRED',
+            originalVideoPreserved: true,
+            reasons: Array.isArray(recording.qualityReport.reasons)
+              ? recording.qualityReport.reasons.slice(0, 6).map((r) => String(r || '').slice(0, 180))
+              : [],
+            recommendations: Array.isArray(recording.qualityReport.recommendations)
+              ? recording.qualityReport.recommendations.slice(0, 6).map((r) => String(r || '').slice(0, 180))
+              : [],
+          },
+        }
+      : {}),
     qcStatus: 'PENDING_QC',
     approvalStatus: 'Pending',
   };
