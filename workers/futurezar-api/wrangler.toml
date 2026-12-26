@@ -6,7 +6,7 @@ workers_dev = true
 [vars]
 ENVIRONMENT = "production"
 FIREBASE_PROJECT_ID = "futurezar-b9ba2"
-ALLOWED_ORIGINS = "https://futurezar.ai,https://www.futurezar.ai"
+ALLOWED_ORIGINS = "https://futurezar.ai"
 PRESIGN_PUT_TTL_SECONDS = "900"
 PRESIGN_GET_TTL_SECONDS = "300"
 PRESIGN_DOWNLOAD_TTL_SECONDS = "180"
