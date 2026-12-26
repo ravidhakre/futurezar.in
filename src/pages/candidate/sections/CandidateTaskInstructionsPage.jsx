@@ -39,10 +39,13 @@ import {
   resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
 import {
+  DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
   LOCKED_ASSIGNMENT_STATUSES,
   RECORDABLE_ASSIGNMENT_STATUSES,
+  formatFileSize,
   runDeviceCompatibilityCheck,
 } from '../../../services/videoRecordingEngine';
+import { createBackblazeB2StorageAdapter } from '../../../services/videoStorageAdapter';
 import { getTaskVideoSubmission } from '../../../services/videoSubmissionService';
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 
@@ -64,6 +67,46 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [checkingDevice, setCheckingDevice] = useState(false);
   const [deviceResult, setDeviceResult] = useState(null);
+  const storageAdapter = useMemo(() => createBackblazeB2StorageAdapter(), []);
+  const [activeUploadLimit, setActiveUploadLimit] = useState({
+    loaded: false,
+    failed: false,
+    maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+    errorMessage: '',
+  });
+
+  useEffect(() => {
+    if (!assignment) return undefined;
+    let mounted = true;
+    storageAdapter.checkStatus().then((res) => {
+      if (!mounted) return;
+      if (res?.uploadPolicyLoaded === false) {
+        setActiveUploadLimit({
+          loaded: true,
+          failed: true,
+          maxFileSizeBytes: 0,
+          errorMessage: res?.message || 'Unable to load active video upload size policy.',
+        });
+      } else if (Number(res?.maxFileSizeBytes) > 0) {
+        setActiveUploadLimit({
+          loaded: true,
+          failed: false,
+          maxFileSizeBytes: Number(res.maxFileSizeBytes),
+          errorMessage: '',
+        });
+      } else {
+        setActiveUploadLimit({
+          loaded: true,
+          failed: false,
+          maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+          errorMessage: '',
+        });
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [assignment, storageAdapter]);
 
   useEffect(() => {
     let active = true;
@@ -464,6 +507,14 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 <div className="text-[10px] font-semibold text-[#64748B]">Language / Format</div>
                 <div className="mt-0.5 font-bold text-[#16324F]">
                   {assignment.language || 'English'} • {req.videoFormat || 'MP4/WebM'}
+                </div>
+              </div>
+              <div className="col-span-2 rounded-xl border border-slate-200/80 bg-white/80 p-2.5">
+                <div className="text-[10px] font-semibold text-[#64748B]">Active Maximum Upload Size</div>
+                <div className="mt-0.5 font-bold text-[#16324F]">
+                  {activeUploadLimit.failed
+                    ? 'Unavailable (Upload policy error — contact Admin)'
+                    : `${formatFileSize(activeUploadLimit.maxFileSizeBytes)} per video (Multipart supported • Min duration: 1 minute)`}
                 </div>
               </div>
             </div>

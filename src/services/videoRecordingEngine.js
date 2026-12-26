@@ -10,14 +10,17 @@
  */
 
 import {
+  DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES as CENTRAL_DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+  MIN_VIDEO_DURATION_SECONDS,
   formatConfiguredDurationLabel,
   resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
 } from './datasetProjectsService';
 
-export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB configurable technical upload capacity
+export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = CENTRAL_DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES; // 10 GB (10,737,418,240 bytes) initial default
 export const DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES = 1; // Non-empty file guard only — no arbitrary min bitrate/size limit
+export const MIN_REQUIRED_VIDEO_DURATION_SECONDS = MIN_VIDEO_DURATION_SECONDS; // 1 minute minimum actual video duration
 export const METADATA_DURATION_TOLERANCE_SEC = 2; // Technical tolerance for container metadata rounding
 export const ALLOWED_VIDEO_MIME_PREFIXES = ['video/webm', 'video/mp4', 'video/quicktime'];
 export const RECORDABLE_ASSIGNMENT_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revision Requested'];
@@ -811,6 +814,236 @@ export function buildMediaConstraints({
 }
 
 /**
+ * Acquires the highest practical native camera stream without upscaling low-resolution hardware.
+ * Tries preferred resolution (defaulting to 1080p Full HD @ 30fps) -> 1080p relaxed -> 720p HD -> native default,
+ * and upgrades track constraints via `applyConstraints()` strictly clamped to `track.getCapabilities()` max values.
+ */
+export async function acquireBestCameraStream({
+  recordingRequirements = {},
+  facingMode = 'environment',
+  deviceId = '',
+  env = globalThis,
+} = {}) {
+  const mediaDevices = env?.navigator?.mediaDevices;
+  if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+    throw Object.assign(new Error('MediaDevices.getUserMedia is unavailable.'), { name: 'NotSupportedError' });
+  }
+
+  const audioRequired = recordingRequirements?.audioRequired !== false;
+  const resKey = String(recordingRequirements?.resolution || '1080p Full HD');
+  const targetRes = RESOLUTION_PRESETS[resKey] || RESOLUTION_PRESETS['1080p Full HD'];
+  const isPortrait = String(recordingRequirements?.orientation || '')
+    .toLowerCase()
+    .includes('portrait');
+  const fpsNum = Number.parseInt(String(recordingRequirements?.fps || '30'), 10);
+  const idealFps = Number.isFinite(fpsNum) && fpsNum >= 15 && fpsNum <= 60 ? fpsNum : 30;
+
+  const targetW = isPortrait ? Math.min(targetRes.width, targetRes.height) : Math.max(targetRes.width, targetRes.height);
+  const targetH = isPortrait ? Math.max(targetRes.width, targetRes.height) : Math.min(targetRes.width, targetRes.height);
+
+  const primaryConstraints = buildMediaConstraints({
+    recordingRequirements,
+    facingMode,
+    deviceId,
+    fallbackSimple: false,
+  });
+
+  // Progressive fallback ladder: Task Target (default 1080p) -> 720p HD -> simple native camera
+  const ladder = [
+    primaryConstraints,
+    buildMediaConstraints({
+      recordingRequirements: { ...recordingRequirements, resolution: '720p HD', audioRequired },
+      facingMode,
+      deviceId,
+      fallbackSimple: false,
+    }),
+    buildMediaConstraints({
+      recordingRequirements: { ...recordingRequirements, audioRequired },
+      facingMode,
+      deviceId: '',
+      fallbackSimple: true,
+    }),
+  ];
+
+  let stream = null;
+  let lastError = null;
+  for (let i = 0; i < ladder.length; i += 1) {
+    try {
+      stream = await mediaDevices.getUserMedia(ladder[i]);
+      break;
+    } catch (err) {
+      lastError = err;
+      const retryable =
+        err?.name === 'OverconstrainedError' ||
+        err?.name === 'ConstraintNotSatisfiedError' ||
+        (i === 0 && Boolean(deviceId) && err?.name === 'NotFoundError');
+      if (!retryable || i === ladder.length - 1) {
+        throw err;
+      }
+    }
+  }
+
+  if (!stream) {
+    throw lastError || new Error('Unable to acquire camera stream.');
+  }
+
+  // Upgrade stream resolution/frameRate strictly within real hardware capabilities (never upscaling!)
+  const videoTrack = stream.getVideoTracks?.()[0];
+  if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
+    const caps = typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : null;
+    const settings = typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
+    const capMaxW = Number(caps?.width?.max || 0);
+    const capMaxH = Number(caps?.height?.max || 0);
+    const capMaxFps = Number(caps?.frameRate?.max || 0);
+    const curW = Number(settings.width || 0);
+    const curH = Number(settings.height || 0);
+
+    const upgrade = {};
+    if (capMaxW > 0 && capMaxH > 0) {
+      const clampedW = Math.min(targetW, capMaxW);
+      const clampedH = Math.min(targetH, capMaxH);
+      if (clampedW > curW || clampedH > curH) {
+        upgrade.width = { ideal: clampedW };
+        upgrade.height = { ideal: clampedH };
+      }
+    }
+    if (capMaxFps > 0) {
+      const clampedFps = Math.min(idealFps, capMaxFps);
+      if (!settings.frameRate || settings.frameRate < clampedFps) {
+        upgrade.frameRate = { ideal: clampedFps };
+      }
+    }
+    if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+      upgrade.focusMode = 'continuous';
+    }
+    if (Object.keys(upgrade).length > 0) {
+      try {
+        await videoTrack.applyConstraints(upgrade);
+      } catch {
+        // Gracefully retain already-active stream if device rejects post-open constraint tuning
+      }
+    }
+  }
+
+  return stream;
+}
+
+/**
+ * Selects optimal MediaRecorder options (codec + resolution-appropriate video/audio bitrate)
+ * so mobile browsers do not default to overly compressed low-bitrate video while never
+ * claiming or upscaling unsupported quality.
+ */
+export function buildMediaRecorderOptions({
+  recordingRequirements = {},
+  stream = null,
+  MediaRecorderCtor = globalThis?.MediaRecorder,
+} = {}) {
+  const bestMime = selectBestRecordingMimeType(recordingRequirements, MediaRecorderCtor);
+  const videoTrack = stream?.getVideoTracks?.()[0] || null;
+  const audioTracks = stream?.getAudioTracks?.() || [];
+  const settings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
+  const actualLong = Math.max(Number(settings.width || 0), Number(settings.height || 0));
+  const actualShort = Math.min(Number(settings.width || 0), Number(settings.height || 0));
+
+  let videoBitsPerSecond = 8_000_000; // 8 Mbps for crisp 1080p capture
+  if (actualLong >= 3840 || actualShort >= 2160) {
+    videoBitsPerSecond = 14_000_000; // 14 Mbps for 4K UHD
+  } else if (actualLong >= 1920 || actualShort >= 1080) {
+    videoBitsPerSecond = 8_000_000; // 8 Mbps for 1080p Full HD
+  } else if (actualLong >= 1280 || actualShort >= 720) {
+    videoBitsPerSecond = 4_500_000; // 4.5 Mbps for 720p HD
+  } else if (actualLong > 0) {
+    videoBitsPerSecond = 2_500_000; // 2.5 Mbps for sub-720p native sensors (no upscaling)
+  }
+
+  const options = { videoBitsPerSecond };
+  if (bestMime.mimeType) {
+    options.mimeType = bestMime.mimeType;
+  }
+  if (audioTracks.length > 0) {
+    options.audioBitsPerSecond = 128_000;
+  }
+
+  return {
+    options,
+    bestMime,
+    videoBitsPerSecond,
+  };
+}
+
+/**
+ * Best-effort Fullscreen API + Landscape Orientation lock for mobile full-screen camera recording.
+ * Gracefully handles unsupported or restricted browsers (e.g. iOS Safari) without throwing.
+ */
+export async function enterFullscreenAndLandscape({
+  element = null,
+  preferLandscape = true,
+  env = globalThis,
+} = {}) {
+  let fullscreenEntered = false;
+  let orientationLocked = false;
+  const doc = env?.document;
+  const target = element || doc?.documentElement || null;
+
+  if (target) {
+    try {
+      const alreadyFullscreen = Boolean(doc?.fullscreenElement || doc?.webkitFullscreenElement);
+      if (alreadyFullscreen) {
+        fullscreenEntered = true;
+      } else if (typeof target.requestFullscreen === 'function') {
+        await target.requestFullscreen({ navigationUI: 'hide' });
+        fullscreenEntered = true;
+      } else if (typeof target.webkitRequestFullscreen === 'function') {
+        await target.webkitRequestFullscreen();
+        fullscreenEntered = true;
+      }
+    } catch {
+      fullscreenEntered = false;
+    }
+  }
+
+  if (preferLandscape) {
+    const orientationApi = env?.screen?.orientation;
+    if (orientationApi && typeof orientationApi.lock === 'function') {
+      try {
+        await orientationApi.lock('landscape');
+        orientationLocked = true;
+      } catch {
+        orientationLocked = false;
+      }
+    }
+  }
+
+  return { fullscreenEntered, orientationLocked };
+}
+
+/**
+ * Safely unlocks screen orientation and exits Fullscreen API when recording finishes or user exits.
+ */
+export async function exitFullscreenAndRestoreOrientation({ env = globalThis } = {}) {
+  const orientationApi = env?.screen?.orientation;
+  if (orientationApi && typeof orientationApi.unlock === 'function') {
+    try {
+      orientationApi.unlock();
+    } catch {
+      // Ignore browsers where orientation unlock throws when not locked
+    }
+  }
+
+  const doc = env?.document;
+  if (!doc) return;
+  try {
+    if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
+      await doc.exitFullscreen();
+    } else if (doc.webkitFullscreenElement && typeof doc.webkitExitFullscreen === 'function') {
+      await doc.webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore already-exited fullscreen errors
+  }
+}
+
+/**
  * Maps browser MediaDevices / MediaRecorder errors into actionable contributor messages.
  */
 export function mapMediaError(error) {
@@ -919,7 +1152,9 @@ export function validateRecordedVideo({
   const req = assignment?.recordingRequirements || {};
   const effectiveRestrictions = resolveEffectiveRestrictions(assignment || {});
   const durationConfig = resolveTaskRequiredDuration(assignment);
-  const minDurationSec = durationConfig.isConfigured ? durationConfig.requiredDurationSeconds : 0;
+  const minDurationSec = durationConfig.isConfigured
+    ? Math.max(MIN_REQUIRED_VIDEO_DURATION_SECONDS, durationConfig.requiredDurationSeconds)
+    : 0;
   const configuredMaxDurationSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
@@ -1011,9 +1246,11 @@ export function validateRecordedVideo({
     errors.push(`Recorded video format "${rawMime || 'unknown'}" is not supported. Use WebM or MP4 video.`);
   }
 
-  // 5. Technical upload capacity limit (5 GB configurable ceiling; zero arbitrary min bitrate/size limits)
+  // 5. Technical upload capacity limit (central Firestore policy; fail-closed if invalid; zero arbitrary min size)
   const sizeBytes = Number(recording?.sizeBytes ?? recording?.blob?.size ?? 0);
+  const hasValidCeiling = Number.isFinite(maxFileSizeBytes) && maxFileSizeBytes > 0;
   const sizeOk =
+    hasValidCeiling &&
     Number.isFinite(sizeBytes) &&
     sizeBytes >= DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES &&
     sizeBytes <= maxFileSizeBytes;
@@ -1021,21 +1258,26 @@ export function validateRecordedVideo({
     id: 'fileSize',
     label: 'Upload capacity limit',
     passed: sizeOk,
-    detail: sizeOk
-      ? `${formatFileSize(sizeBytes)} (within ${formatFileSize(maxFileSizeBytes)} upload capacity)`
-      : sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
-        ? 'Recording file is empty (0 bytes).'
-        : `${formatFileSize(sizeBytes)} exceeds ${formatFileSize(maxFileSizeBytes)} technical upload capacity.`,
+    detail: !hasValidCeiling
+      ? 'Authoritative upload size configuration could not be loaded (fail-closed).'
+      : sizeOk
+        ? `${formatFileSize(sizeBytes)} (within ${formatFileSize(maxFileSizeBytes)} active limit)`
+        : sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
+          ? 'Recording file is empty (0 bytes).'
+          : `${formatFileSize(sizeBytes)} exceeds ${formatFileSize(maxFileSizeBytes)} active limit.`,
   });
   if (!sizeOk) {
     errors.push(
-      sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
-        ? 'Recorded video is empty. Please record again.'
-        : `Recorded file size (${formatFileSize(sizeBytes)}) exceeds maximum allowed size (${formatFileSize(maxFileSizeBytes)}). Please record a smaller clip or lower camera resolution.`
+      !hasValidCeiling
+        ? 'Active video upload size configuration could not be loaded or validated. Please refresh or contact Super Admin.'
+        : sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
+          ? 'Recorded video is empty. Please record again.'
+          : `Recorded file size (${formatFileSize(sizeBytes)}) exceeds maximum allowed size (${formatFileSize(maxFileSizeBytes)}). Please record a smaller clip or lower camera resolution.`
     );
   }
 
-  // 6. Minimum duration (prefer actual inspected video metadata duration; reject if metadata inspection explicitly errored)
+  // 6. Minimum duration (prefer actual inspected video metadata duration; reject if metadata inspection explicitly errored;
+  //    strictly enforce >= 1 minute minimum actual duration as well as Admin-configured task duration)
   const metadataInspectError = String(recording?.metadataInspectError || '').trim();
   const hasMetadataDuration =
     !metadataInspectError &&
@@ -1047,11 +1289,12 @@ export function validateRecordedVideo({
   const safeTolerance = hasMetadataDuration
     ? Math.min(Math.max(0, Number(durationToleranceSec) || 0), Math.floor(minDurationSec * 0.1))
     : 0;
+  const meetsOneMinuteFloor =
+    Number.isFinite(effectiveDurationSec) && effectiveDurationSec >= MIN_REQUIRED_VIDEO_DURATION_SECONDS;
   const minDurOk =
     !metadataInspectError &&
     durationConfig.isConfigured &&
-    Number.isFinite(effectiveDurationSec) &&
-    effectiveDurationSec > 0 &&
+    meetsOneMinuteFloor &&
     effectiveDurationSec + safeTolerance >= minDurationSec;
   const remainingShortfallSec = minDurationSec > 0
     ? Math.max(0, Math.ceil(minDurationSec - effectiveDurationSec))

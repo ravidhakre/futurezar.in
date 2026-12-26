@@ -11,7 +11,13 @@ import {
   calculateB2MultipartPlan,
   generateB2MultipartPartPresignedUrl,
   generateB2PresignedUrl,
+  verifyB2ObjectExists,
 } from '../../workers/futurezar-api/src/b2Signer.js';
+import {
+  DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+  validateVideoUploadConfigInput,
+} from '../../src/services/datasetProjectsService';
+import { validateRecordedVideo } from '../../src/services/videoRecordingEngine';
 import {
   computeQcSummaryMetrics,
   filterQcSubmissions,
@@ -30,7 +36,7 @@ const TEST_ENV = {
   ALLOWED_ORIGINS: 'https://futurezar.ai,http://localhost:5173',
   PRESIGN_PUT_TTL_SECONDS: '900',
   PRESIGN_GET_TTL_SECONDS: '300',
-  MAX_VIDEO_FILE_SIZE_BYTES: String(5 * 1024 * 1024 * 1024),
+  DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES: String(10 * 1024 * 1024 * 1024),
   B2_S3_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
   B2_REGION: 'us-west-004',
   B2_BUCKET_NAME: 'futurezar-private-datasets',
@@ -267,12 +273,16 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
     expect(unconfJson.configured).toBe(false);
     expect(JSON.stringify(unconfJson)).not.toContain('K004supersecret');
 
-    const confResp = await handleWorkerRequest(makeReq('/api/health'), TEST_ENV);
+    const confResp = await handleWorkerRequest(makeReq('/api/health'), TEST_ENV, {
+      firestore: makeSeededStore(),
+    });
     const confJson = await confResp.json();
     expect(confResp.status).toBe(200);
     expect(confJson.configured).toBe(true);
     expect(confJson.b2Configured).toBe(true);
     expect(confJson.firebaseConfigured).toBe(true);
+    expect(confJson.uploadPolicyLoaded).toBe(true);
+    expect(confJson.maxFileSizeBytes).toBe(10 * 1024 * 1024 * 1024);
     expect(JSON.stringify(confJson)).not.toContain(TEST_ENV.B2_APPLICATION_KEY);
     expect(JSON.stringify(confJson)).not.toContain(TEST_ENV.B2_KEY_ID);
   });
@@ -339,18 +349,18 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
       ).status
     ).toBe(400);
 
-    // File size over 5 GB -> 400 FILE_TOO_LARGE (while 1.5 GB is allowed)
-    const over5GbResp = await handleWorkerRequest(
+    // File size over 10 GB default -> 400 FILE_TOO_LARGE (while 10 GB exact & 1.5 GB are allowed)
+    const over10GbResp = await handleWorkerRequest(
       makeReq('/api/b2-presign', {
         method: 'POST',
         token: 'tok-cand-a',
-        body: { ...validBody, fileSizeBytes: 5 * 1024 * 1024 * 1024 + 1 },
+        body: { ...validBody, fileSizeBytes: 10 * 1024 * 1024 * 1024 + 1 },
       }),
       TEST_ENV,
       deps
     );
-    expect(over5GbResp.status).toBe(400);
-    expect((await over5GbResp.json()).status).toBe('FILE_TOO_LARGE');
+    expect(over10GbResp.status).toBe(400);
+    expect((await over10GbResp.json()).status).toBe('FILE_TOO_LARGE');
 
     expect(
       (
@@ -358,7 +368,7 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
           makeReq('/api/b2-presign', {
             method: 'POST',
             token: 'tok-cand-a',
-            body: { ...validBody, fileSizeBytes: 1500 * 1024 * 1024 },
+            body: { ...validBody, fileSizeBytes: 10 * 1024 * 1024 * 1024 },
           }),
           TEST_ENV,
           deps
@@ -912,11 +922,15 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
     expect(fs.existsSync(path.resolve(process.cwd(), 'workers/futurezar-api', mainMatch[1]))).toBe(true);
   });
 
-  it('supports Backblaze B2 S3 Multipart Upload up to 5 GB (init, sign-part, complete, abort, per-part retry, auth isolation, and > 5 GB rejection)', async () => {
-    const FIVE_GB = 5 * 1024 * 1024 * 1024;
-    const plan5Gb = calculateB2MultipartPlan(FIVE_GB);
-    expect(plan5Gb.partSizeBytes).toBe(10 * 1024 * 1024);
-    expect(plan5Gb.totalParts).toBe(512);
+  it('supports Backblaze B2 S3 Multipart Upload up to 10 GB+ (init, sign-part, complete, abort, per-part retry, auth isolation, and > limit rejection)', async () => {
+    const TEN_GB = 10 * 1024 * 1024 * 1024;
+    const TEN_TB = 10 * 1024 * 1024 * 1024 * 1024;
+    const plan10Gb = calculateB2MultipartPlan(TEN_GB);
+    expect(plan10Gb.partSizeBytes).toBe(10 * 1024 * 1024);
+    expect(plan10Gb.totalParts).toBe(1024);
+    const plan10Tb = calculateB2MultipartPlan(TEN_TB);
+    expect(plan10Tb.totalParts).toBeLessThanOrEqual(10000);
+    expect(plan10Tb.partSizeBytes).toBeGreaterThanOrEqual(5 * 1024 * 1024);
 
     // Real Web Crypto SigV4 part presigned URL sanity check
     const signedPart = await generateB2MultipartPartPresignedUrl({
@@ -968,7 +982,7 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
       now: new Date('2026-12-26T12:00:00.000Z'),
     };
 
-    // 1. > 5 GB rejected consistently with FILE_TOO_LARGE
+    // 1. > 10 GB rejected consistently with FILE_TOO_LARGE
     const overLimit = await handleWorkerRequest(
       makeReq('/api/b2-multipart/init', {
         method: 'POST',
@@ -979,7 +993,7 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
           taskId: 'task-1',
           ownershipType: 'FUTUREZAR_OWNED_DATASET',
           contentType: 'video/mp4',
-          fileSizeBytes: FIVE_GB + 1,
+          fileSizeBytes: TEN_GB + 1,
           durationSec: 305,
         },
       }),
@@ -1963,5 +1977,317 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
     ).rejects.toMatchObject({ code: 'FIRESTORE_PRECONDITION_CONFLICT', httpStatus: 409 });
     expect(restCalls[0].writes[0].currentDocument).toEqual({ updateTime: '2026-12-26T12:00:00.123456Z' });
     expect(restCalls[0].writes[0].update.fields._updateTime).toBeUndefined();
+  });
+
+  it('Central 10 GB Upload Policy & B2 HEAD 403 Fix: enforces dynamic Firestore limit without redeploy, rejects < 1 min duration & 0 B, accepts < 1 MB & 10 GB, fails closed on corrupt config, and handles Presigned HEAD + 403 XML diagnostics', async () => {
+    const TEN_GB = 10 * 1024 * 1024 * 1024;
+    expect(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES).toBe(TEN_GB);
+
+    // 1. Admin validation bounds: rejects <= 0 & > 10 TB, accepts positive values up to 10 TB
+    expect(validateVideoUploadConfigInput(0).valid).toBe(false);
+    expect(validateVideoUploadConfigInput(-5).valid).toBe(false);
+    expect(validateVideoUploadConfigInput(10241).valid).toBe(false);
+    expect(validateVideoUploadConfigInput(10).maxFileSizeBytes).toBe(TEN_GB);
+    expect(validateVideoUploadConfigInput(25).maxFileSizeBytes).toBe(25 * 1024 * 1024 * 1024);
+
+    // 2. Frontend validator: non-empty < 1 MB (500 bytes) & 10 GB accepted, 0 B rejected, < 60s rejected, 60s accepted
+    const baseAssign = {
+      id: 'task-1m_cand-a',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      requiredDurationSeconds: 60,
+      recordingRequirements: { audioRequired: true, maxDurationSec: 0 },
+    };
+    expect(
+      validateRecordedVideo({
+        assignment: baseAssign,
+        currentUserUid: 'cand-a',
+        recording: { mimeType: 'video/mp4', sizeBytes: 500, durationSec: 60, metadataDurationSec: 60, hasAudio: true },
+      }).valid
+    ).toBe(true);
+    expect(
+      validateRecordedVideo({
+        assignment: baseAssign,
+        currentUserUid: 'cand-a',
+        recording: { mimeType: 'video/mp4', sizeBytes: 0, durationSec: 60, metadataDurationSec: 60, hasAudio: true },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateRecordedVideo({
+        assignment: baseAssign,
+        currentUserUid: 'cand-a',
+        recording: { mimeType: 'video/mp4', sizeBytes: 250_000, durationSec: 59, metadataDurationSec: 59, hasAudio: true },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateRecordedVideo({
+        assignment: baseAssign,
+        currentUserUid: 'cand-a',
+        recording: { mimeType: 'video/mp4', sizeBytes: TEN_GB, durationSec: 60, metadataDurationSec: 60, hasAudio: true },
+      }).valid
+    ).toBe(true);
+    expect(
+      validateRecordedVideo({
+        assignment: baseAssign,
+        currentUserUid: 'cand-a',
+        recording: { mimeType: 'video/mp4', sizeBytes: TEN_GB + 1, durationSec: 60, metadataDurationSec: 60, hasAudio: true },
+      }).valid
+    ).toBe(false);
+
+    // 3. Dynamic Firestore policy in Worker: Admin updates system_config/video_upload_settings from 10 GB -> 2 GB -> 20 GB
+    //    without Worker redeployment, and Worker ignores browser attempts to pass a larger limit!
+    const firestore = makeSeededStore();
+    const deps = {
+      firestore,
+      verifyToken: mockVerifier(TOKENS),
+      initiateB2MultipartUpload: async () => ({ uploadId: 'b2-dyn-1' }),
+    };
+
+    // Initial default (no doc yet) -> 10 GB active; < 60s video (45s) rejected by 1-minute floor!
+    const short45s = await handleWorkerRequest(
+      makeReq('/api/b2-presign', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 500_000,
+          durationSec: 45,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(short45s.status).toBe(400);
+    expect((await short45s.json()).status).toBe('DURATION_TOO_SHORT');
+
+    // Super Admin lowers limit in Firestore to 2 GB -> 3 GB rejected even if browser tries to pass maxFileSizeBytes: 50 GB!
+    const TWO_GB = 2 * 1024 * 1024 * 1024;
+    await firestore.setDoc('system_config', 'video_upload_settings', {
+      maxVideoFileSizeGb: 2,
+      maxFileSizeBytes: TWO_GB,
+      updatedAtIso: '2026-12-26T15:00:00.000Z',
+    });
+
+    const health2Gb = await (await handleWorkerRequest(makeReq('/api/health'), TEST_ENV, deps)).json();
+    expect(health2Gb.maxFileSizeBytes).toBe(TWO_GB);
+    expect(health2Gb.uploadPolicySource).toBe('firestore_system_config');
+
+    const bypassAttempt = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/init', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 3 * 1024 * 1024 * 1024,
+          maxFileSizeBytes: 50 * 1024 * 1024 * 1024, // Malicious browser override MUST be ignored
+          durationSec: 65,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(bypassAttempt.status).toBe(400);
+    expect((await bypassAttempt.json()).status).toBe('FILE_TOO_LARGE');
+
+    // Super Admin raises limit to 20 GB -> 15 GB multipart upload succeeds immediately with zero redeploy!
+    const TWENTY_GB = 20 * 1024 * 1024 * 1024;
+    await firestore.setDoc('system_config', 'video_upload_settings', {
+      maxVideoFileSizeGb: 20,
+      maxFileSizeBytes: TWENTY_GB,
+      updatedAtIso: '2026-12-26T15:05:00.000Z',
+    });
+    const fifteenGbOk = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/init', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 15 * 1024 * 1024 * 1024,
+          durationSec: 65,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(fifteenGbOk.status).toBe(200);
+    expect((await fifteenGbOk.json()).totalParts).toBe(1536);
+
+    // Corrupted Firestore policy -> Worker FAILS CLOSED (503 UPLOAD_POLICY_INVALID)
+    await firestore.setDoc('system_config', 'video_upload_settings', {
+      maxVideoFileSizeGb: -10,
+      maxFileSizeBytes: -10,
+    });
+    const failClosedResp = await handleWorkerRequest(
+      makeReq('/api/b2-presign', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: 500_000,
+          durationSec: 65,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(failClosedResp.status).toBe(503);
+    expect((await failClosedResp.json()).status).toBe('UPLOAD_POLICY_INVALID');
+
+    // 4. B2 HEAD verification fix: Presigned HEAD + cf cache bypass succeeds (200),
+    //    403 + NoSuchKey maps cleanly to exists: false (404), and 403 + AccessDenied throws sanitized B2_ACCESS_DENIED (never exposes secrets!)
+    const seenHeadCalls = [];
+    const headOkRes = await verifyB2ObjectExists({
+      endpoint: TEST_ENV.B2_S3_ENDPOINT,
+      region: TEST_ENV.B2_REGION,
+      bucket: TEST_ENV.B2_BUCKET_NAME,
+      keyId: TEST_ENV.B2_KEY_ID,
+      applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+      objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/clip.mp4',
+      fetchImpl: async (url, init) => {
+        seenHeadCalls.push({ url: String(url), init });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            'content-length': '123456',
+            'content-type': 'video/mp4',
+            etag: '"abc123"',
+          }),
+        };
+      },
+    });
+    expect(headOkRes).toMatchObject({ exists: true, status: 200, sizeBytes: 123456, contentType: 'video/mp4', etag: 'abc123' });
+    expect(seenHeadCalls[0].url).toContain('X-Amz-Signature=');
+    expect(seenHeadCalls[0].url).toContain('X-Amz-SignedHeaders=host');
+    expect(seenHeadCalls[0].init.method).toBe('HEAD');
+    expect(seenHeadCalls[0].init.cf).toEqual({ cacheTtl: 0, cacheEverything: false });
+
+    // 403 on HEAD -> diagnostic Range GET reveals AccessDenied -> throws B2_ACCESS_DENIED without exposing secret key
+    await expect(
+      verifyB2ObjectExists({
+        endpoint: TEST_ENV.B2_S3_ENDPOINT,
+        region: TEST_ENV.B2_REGION,
+        bucket: TEST_ENV.B2_BUCKET_NAME,
+        keyId: TEST_ENV.B2_KEY_ID,
+        applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+        objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/clip.mp4',
+        fetchImpl: async (_url, init) => {
+          if (init.method === 'HEAD') {
+            return { ok: false, status: 403, headers: new Headers() };
+          }
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers(),
+            text: async () =>
+              '<Error><Code>AccessDenied</Code><Message>Key lacks readFiles capability</Message></Error>',
+          };
+        },
+      })
+    ).rejects.toMatchObject({ code: 'B2_ACCESS_DENIED', b2ErrorCode: 'AccessDenied' });
+
+    // 403 on HEAD when key lacks listFiles & object missing -> diagnostic GET returns 404 NoSuchKey -> exists: false
+    const noSuchKeyRes = await verifyB2ObjectExists({
+      endpoint: TEST_ENV.B2_S3_ENDPOINT,
+      region: TEST_ENV.B2_REGION,
+      bucket: TEST_ENV.B2_BUCKET_NAME,
+      keyId: TEST_ENV.B2_KEY_ID,
+      applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+      objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/missing.mp4',
+      fetchImpl: async (_url, init) => {
+        if (init.method === 'HEAD') {
+          return { ok: false, status: 403, headers: new Headers() };
+        }
+        return {
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+          text: async () => '<Error><Code>NoSuchKey</Code><Message>Not found</Message></Error>',
+        };
+      },
+    });
+    expect(noSuchKeyRes.exists).toBe(false);
+    expect(noSuchKeyRes.status).toBe(404);
+
+    // Cloudflare Workers HEAD->GET conversion returns 403 on HEAD -> 1-byte Range GET returns 206 Partial Content
+    // with authoritative Content-Range total size, Content-Type, and ETag
+    let canceledBody = false;
+    const rangeFallbackRes = await verifyB2ObjectExists({
+      endpoint: TEST_ENV.B2_S3_ENDPOINT,
+      region: TEST_ENV.B2_REGION,
+      bucket: TEST_ENV.B2_BUCKET_NAME,
+      keyId: TEST_ENV.B2_KEY_ID,
+      applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+      objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/live.mp4',
+      fetchImpl: async (_url, init) => {
+        if (init.method === 'HEAD') {
+          return { ok: false, status: 403, headers: new Headers() };
+        }
+        expect(init.method).toBe('GET');
+        expect(init.headers?.Range).toBe('bytes=0-0');
+        return {
+          ok: true,
+          status: 206,
+          headers: new Headers({
+            'content-range': 'bytes 0-0/18452992',
+            'content-length': '1',
+            'content-type': 'video/mp4',
+            etag: '"etag-range-206"',
+          }),
+          body: {
+            cancel: async () => {
+              canceledBody = true;
+            },
+          },
+        };
+      },
+    });
+    expect(rangeFallbackRes).toMatchObject({
+      exists: true,
+      status: 200,
+      sizeBytes: 18452992,
+      contentType: 'video/mp4',
+      etag: 'etag-range-206',
+      verifiedVia: 'range_get_fallback',
+    });
+    expect(canceledBody).toBe(true);
+
+    // 416 Range Not Satisfiable (0-byte empty object in B2) returns sizeBytes: 0 so caller rejects empty file
+    const emptyRangeRes = await verifyB2ObjectExists({
+      endpoint: TEST_ENV.B2_S3_ENDPOINT,
+      region: TEST_ENV.B2_REGION,
+      bucket: TEST_ENV.B2_BUCKET_NAME,
+      keyId: TEST_ENV.B2_KEY_ID,
+      applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+      objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/empty.mp4',
+      fetchImpl: async (_url, init) => {
+        if (init.method === 'HEAD') {
+          return { ok: false, status: 403, headers: new Headers() };
+        }
+        return {
+          ok: false,
+          status: 416,
+          headers: new Headers({ 'content-range': 'bytes */0', 'content-type': 'video/mp4' }),
+        };
+      },
+    });
+    expect(emptyRangeRes).toMatchObject({ exists: true, status: 200, sizeBytes: 0 });
   });
 });

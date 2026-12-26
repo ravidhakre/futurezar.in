@@ -21,8 +21,9 @@ export const MIME_TO_EXTENSION = {
 };
 
 export const B2_MIN_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024; // 5 MiB Backblaze B2 S3 minimum part size
-export const B2_DEFAULT_MULTIPART_PART_SIZE_BYTES = 10 * 1024 * 1024; // 10 MiB default (~512 parts for 5 GB)
+export const B2_DEFAULT_MULTIPART_PART_SIZE_BYTES = 10 * 1024 * 1024; // 10 MiB default (~1,024 parts for 10 GB)
 export const B2_MAX_MULTIPART_PARTS = 10000;
+export const B2_MAX_LARGE_FILE_BYTES = 10 * 1024 * 1024 * 1024 * 1024; // 10 TB Backblaze B2 documented large-file ceiling
 
 /**
  * Computes a Backblaze B2 S3-compliant part size & part count for any file size > 0.
@@ -144,8 +145,13 @@ export function buildSafeB2ObjectKey({
  * Reads Backblaze B2 configuration from Cloudflare Worker environment bindings/secrets.
  */
 export function getB2Config(env = {}) {
-  const endpoint = String(env.B2_S3_ENDPOINT || '').trim().replace(/\/+$/, '');
-  const region = String(env.B2_REGION || '').trim();
+  const rawEndpoint = String(env.B2_S3_ENDPOINT || '').trim().replace(/\/+$/, '');
+  const endpoint = rawEndpoint
+    ? /^https?:\/\//i.test(rawEndpoint)
+      ? rawEndpoint
+      : `https://${rawEndpoint}`
+    : '';
+  const region = String(env.B2_REGION || '').trim().toLowerCase();
   const bucket = String(env.B2_BUCKET_NAME || '').trim();
   const keyId = String(env.B2_KEY_ID || '').trim();
   const applicationKey = String(env.B2_APPLICATION_KEY || '').trim();
@@ -250,9 +256,67 @@ export async function generateB2PresignedUrl({
   };
 }
 
+function parseSanitizedB2XmlError(xmlText = '') {
+  const codeMatch = String(xmlText || '').match(/<Code>([^<]+)<\/Code>/i);
+  const msgMatch = String(xmlText || '').match(/<Message>([^<]+)<\/Message>/i);
+  const b2Code = codeMatch ? codeMatch[1].trim().slice(0, 80) : '';
+  const rawMsg = msgMatch ? msgMatch[1].trim() : '';
+  // Redact any URLs, credentials, or signatures before logging/returning
+  const safeMsg = rawMsg
+    .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/X-Amz-[A-Za-z0-9-]+=\S+/gi, '[redacted-sig]')
+    .replace(/Credential=[^,\s]+/gi, 'Credential=[redacted]')
+    .replace(/Signature=[a-fA-F0-9]+/gi, 'Signature=[redacted]')
+    .slice(0, 240);
+  return { b2Code, safeMsg };
+}
+
+function mapB2DiagnosticError(status, b2Code, safeMsg) {
+  const upperCode = String(b2Code || '').toUpperCase();
+  if (upperCode === 'ACCESSDENIED') {
+    return {
+      code: 'B2_ACCESS_DENIED',
+      message:
+        'Backblaze B2 denied HEAD object verification (AccessDenied). Ensure the B2 Application Key has Read and Write (readFiles, writeFiles, listFiles) permissions for this bucket and the datasets/ prefix.',
+    };
+  }
+  if (upperCode === 'SIGNATUREDOESNOTMATCH') {
+    return {
+      code: 'B2_SIGNATURE_MISMATCH',
+      message:
+        'Backblaze B2 rejected the Worker SigV4 signature (SignatureDoesNotMatch). Verify B2_REGION exactly matches B2_S3_ENDPOINT and B2_APPLICATION_KEY is active.',
+    };
+  }
+  if (upperCode === 'INVALIDACCESSKEYID') {
+    return {
+      code: 'B2_INVALID_KEY',
+      message: 'Backblaze B2 rejected B2_KEY_ID (InvalidAccessKeyId). Verify Worker secrets.',
+    };
+  }
+  if (upperCode === 'REQUESTTIMETOOSKEWED') {
+    return {
+      code: 'B2_CLOCK_SKEW',
+      message: 'Backblaze B2 rejected the request timestamp due to clock skew (RequestTimeTooSkewed).',
+    };
+  }
+  return {
+    code: status === 403 ? 'B2_HEAD_FORBIDDEN' : 'B2_VERIFICATION_ERROR',
+    message: b2Code
+      ? `Backblaze B2 HEAD verification failed with HTTP ${status} (${b2Code}${safeMsg ? `: ${safeMsg}` : ''}).`
+      : `Backblaze B2 HEAD verification failed with HTTP ${status}.`,
+  };
+}
+
 /**
  * Executes a server-side S3 SigV4 signed HEAD request against Backblaze B2 to verify
  * that an uploaded object truly exists and inspect its authoritative byte size, content type, and ETag.
+ *
+ * Uses the same query-string SigV4 presigning path (`SignedHeaders=host`, `UNSIGNED-PAYLOAD`)
+ * proven on Backblaze B2 with explicit Cloudflare cache bypass (`cf: { cacheTtl: 0, cacheEverything: false }`)
+ * so Cloudflare's outbound proxy cannot break header-auth HEAD signatures or serve stale responses.
+ * On HTTP 403 (where HTTP HEAD carries no body), performs a 1-byte diagnostic signed GET (`Range: bytes=0-0`)
+ * strictly to extract B2's sanitized XML error code (`NoSuchKey`, `AccessDenied`, `SignatureDoesNotMatch`, etc.)
+ * without ever suppressing real 403 failures or logging credentials/signatures.
  */
 export async function verifyB2ObjectExists({
   endpoint,
@@ -264,51 +328,21 @@ export async function verifyB2ObjectExists({
   fetchImpl = fetch,
   now = new Date(),
 }) {
-  const endpointUrl = new URL(endpoint);
-  const host = endpointUrl.host;
-  const canonicalUri = encodeCanonicalPath(`/${bucket}/${objectKey.replace(/^\/+/, '')}`);
-  const { amzDate, dateStamp } = formatAmzTimestamps(now);
-  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
-  const emptyPayloadHash = await sha256Hex('');
-
-  const headersToSign = {
-    host,
-    'x-amz-content-sha256': emptyPayloadHash,
-    'x-amz-date': amzDate,
-  };
-
-  const sortedKeys = Object.keys(headersToSign).sort();
-  const signedHeaders = sortedKeys.join(';');
-  const canonicalHeaders = `${sortedKeys.map((k) => `${k}:${headersToSign[k]}`).join('\n')}\n`;
-
-  const canonicalRequest = [
-    'HEAD',
-    canonicalUri,
-    '',
-    canonicalHeaders,
-    signedHeaders,
-    emptyPayloadHash,
-  ].join('\n');
-
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    amzDate,
-    credentialScope,
-    await sha256Hex(canonicalRequest),
-  ].join('\n');
-
-  const signingKey = await deriveSigningKey(applicationKey, dateStamp, region, 's3');
-  const signature = toHex(await hmacSha256(signingKey, stringToSign));
-
-  const authHeader = `AWS4-HMAC-SHA256 Credential=${keyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-  const resp = await fetchImpl(`${endpointUrl.origin}${canonicalUri}`, {
+  const signedHead = await generateB2PresignedUrl({
     method: 'HEAD',
-    headers: {
-      Authorization: authHeader,
-      'x-amz-content-sha256': emptyPayloadHash,
-      'x-amz-date': amzDate,
-    },
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    expiresInSeconds: 120,
+    now,
+  });
+
+  const resp = await fetchImpl(signedHead.url, {
+    method: 'HEAD',
+    cf: { cacheTtl: 0, cacheEverything: false },
   });
 
   if (resp.status === 404) {
@@ -321,8 +355,138 @@ export async function verifyB2ObjectExists({
     };
   }
 
+  if (resp.status === 403) {
+    // Cloudflare Workers outbound fetch() converts HEAD subrequests to GET on cacheable origins
+    // (such as Backblaze B2 .mp4/.webm objects), causing B2 to return 403 SignatureDoesNotMatch
+    // for HEAD signatures even when the B2 Application Key has full readFiles/listFiles/writeFiles.
+    // Perform a signed 1-byte Range GET (`Range: bytes=0-0`, never transferring video binaries):
+    // - 206 Partial Content / 200 OK -> authoritative total object size from Content-Range, Content-Type & ETag.
+    // - 416 Range Not Satisfiable    -> 0-byte empty object (Content-Range: bytes */0), rejected downstream as empty.
+    // - 404 / NoSuchKey              -> object does not exist (`exists: false`).
+    // - 403 AccessDenied / etc.      -> real permission/signing failure (logged sanitized & thrown).
+    let b2Code = String(resp.headers?.get?.('x-amz-error-code') || '').trim();
+    let safeMsg = '';
+    try {
+      const signedDiagGet = await generateB2PresignedUrl({
+        method: 'GET',
+        endpoint,
+        region,
+        bucket,
+        keyId,
+        applicationKey,
+        objectKey,
+        expiresInSeconds: 60,
+        now,
+      });
+      const diagResp = await fetchImpl(signedDiagGet.url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        cf: { cacheTtl: 0, cacheEverything: false },
+      });
+
+      if (diagResp.status === 206 || diagResp.status === 200) {
+        try {
+          await diagResp.body?.cancel?.();
+        } catch {
+          // Ignore stream cancel errors in mock runtimes
+        }
+        const contentRange = String(diagResp.headers?.get?.('content-range') || '').trim();
+        const rangeMatch = contentRange.match(/\/(\d+)$/);
+        const totalSizeBytes = rangeMatch
+          ? Number(rangeMatch[1])
+          : diagResp.status === 200
+            ? Number(diagResp.headers?.get?.('content-length') || 0)
+            : 0;
+        if (!Number.isFinite(totalSizeBytes) || totalSizeBytes < 0) {
+          throw new Error('Could not parse authoritative object byte size from Backblaze B2 Content-Range header.');
+        }
+        const contentType = String(diagResp.headers?.get?.('content-type') || '').trim();
+        const etag = String(diagResp.headers?.get?.('etag') || '').replace(/"/g, '').trim();
+        return {
+          exists: true,
+          status: 200,
+          sizeBytes: totalSizeBytes,
+          contentType,
+          etag,
+          verifiedVia: 'range_get_fallback',
+        };
+      }
+
+      if (diagResp.status === 416) {
+        try {
+          await diagResp.body?.cancel?.();
+        } catch {
+          // Ignore stream cancel errors in mock runtimes
+        }
+        const contentRange = String(diagResp.headers?.get?.('content-range') || '').trim();
+        const rangeMatch = contentRange.match(/\/(\d+)$/);
+        const totalSizeBytes = rangeMatch ? Number(rangeMatch[1]) : 0;
+        return {
+          exists: true,
+          status: 200,
+          sizeBytes: Number.isFinite(totalSizeBytes) ? totalSizeBytes : 0,
+          contentType: String(diagResp.headers?.get?.('content-type') || '').trim(),
+          etag: String(diagResp.headers?.get?.('etag') || '').replace(/"/g, '').trim(),
+          verifiedVia: 'range_get_fallback',
+        };
+      }
+
+      if (diagResp.status === 404) {
+        return {
+          exists: false,
+          status: 404,
+          sizeBytes: 0,
+          contentType: '',
+          etag: '',
+        };
+      }
+      const diagBody = typeof diagResp.text === 'function' ? await diagResp.text() : '';
+      const parsed = parseSanitizedB2XmlError(diagBody);
+      if (parsed.b2Code) b2Code = parsed.b2Code;
+      if (parsed.safeMsg) safeMsg = parsed.safeMsg;
+      if (String(b2Code).toUpperCase() === 'NOSUCHKEY') {
+        return {
+          exists: false,
+          status: 404,
+          sizeBytes: 0,
+          contentType: '',
+          etag: '',
+        };
+      }
+    } catch {
+      // Keep original 403 if Range GET fallback encounters a network error
+    }
+
+    const mapped = mapB2DiagnosticError(403, b2Code, safeMsg);
+    try {
+      console.error(
+        JSON.stringify({
+          event: 'b2_head_verification_failed',
+          httpStatus: 403,
+          b2ErrorCode: b2Code || 'UNKNOWN_403',
+          diagnosticCode: mapped.code,
+          bucket,
+          objectKeyPrefix: String(objectKey || '').split('/').slice(0, 2).join('/'),
+        })
+      );
+    } catch {
+      // Ignore logging issues in non-standard runtimes
+    }
+    throw Object.assign(new Error(mapped.message), {
+      code: mapped.code,
+      httpStatus: 502,
+      b2HttpStatus: 403,
+      b2ErrorCode: b2Code || 'HTTP_403',
+    });
+  }
+
   if (!resp.ok) {
-    throw new Error(`Backblaze B2 HEAD verification failed with HTTP ${resp.status}.`);
+    const mapped = mapB2DiagnosticError(resp.status, '', '');
+    throw Object.assign(new Error(mapped.message), {
+      code: mapped.code,
+      httpStatus: 502,
+      b2HttpStatus: resp.status,
+    });
   }
 
   const sizeBytes = Number(resp.headers?.get?.('content-length') || 0);
@@ -455,10 +619,22 @@ export async function initiateB2MultipartUpload({
     now,
   });
 
-  const resp = await fetchImpl(url, { method: 'POST', headers });
+  const resp = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    cf: { cacheTtl: 0, cacheEverything: false },
+  });
   const xml = await resp.text();
   if (!resp.ok) {
-    throw new Error(`Backblaze B2 multipart initiation failed with HTTP ${resp.status}.`);
+    const parsed = parseSanitizedB2XmlError(xml);
+    throw Object.assign(
+      new Error(
+        parsed.b2Code
+          ? `Backblaze B2 multipart initiation failed with HTTP ${resp.status} (${parsed.b2Code}).`
+          : `Backblaze B2 multipart initiation failed with HTTP ${resp.status}.`
+      ),
+      { code: 'B2_MULTIPART_INIT_FAILED', b2ErrorCode: parsed.b2Code || `HTTP_${resp.status}` }
+    );
   }
 
   const match = xml.match(/<UploadId>([^<]+)<\/UploadId>/i);
@@ -593,10 +769,23 @@ export async function completeB2MultipartUpload({
     now,
   });
 
-  const resp = await fetchImpl(url, { method: 'POST', headers, body: xmlBody });
+  const resp = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    body: xmlBody,
+    cf: { cacheTtl: 0, cacheEverything: false },
+  });
   const xml = await resp.text();
   if (!resp.ok || /<Error>/i.test(xml)) {
-    throw new Error(`Backblaze B2 multipart completion failed with HTTP ${resp.status}.`);
+    const parsed = parseSanitizedB2XmlError(xml);
+    throw Object.assign(
+      new Error(
+        parsed.b2Code
+          ? `Backblaze B2 multipart completion failed with HTTP ${resp.status} (${parsed.b2Code}).`
+          : `Backblaze B2 multipart completion failed with HTTP ${resp.status}.`
+      ),
+      { code: 'B2_MULTIPART_COMPLETE_FAILED', b2ErrorCode: parsed.b2Code || `HTTP_${resp.status}` }
+    );
   }
 
   const etagMatch = xml.match(/<ETag>([^<]+)<\/ETag>/i);
@@ -631,10 +820,164 @@ export async function abortB2MultipartUpload({
     now,
   });
 
-  const resp = await fetchImpl(url, { method: 'DELETE', headers });
+  const resp = await fetchImpl(url, {
+    method: 'DELETE',
+    headers,
+    cf: { cacheTtl: 0, cacheEverything: false },
+  });
   // 204 / 200 = cleanly aborted; 404 = already completed or expired/aborted on B2
   if (resp.status === 404 || resp.ok) {
     return { ok: true, aborted: true, status: resp.status };
   }
   throw new Error(`Backblaze B2 multipart abort failed with HTTP ${resp.status}.`);
+}
+
+const B2_REQUIRED_CAPABILITIES = Object.freeze(['writeFiles', 'readFiles', 'listFiles', 'deleteFiles']);
+let b2CapabilityCache = null;
+
+/**
+ * Inspects Backblaze B2 Application Key capabilities via `b2_authorize_account` (10-min isolate cache).
+ * Strictly returns ONLY boolean capability & config-alignment flags — NEVER returns keys, tokens,
+ * account IDs, bucket names, prefixes, or endpoints.
+ */
+export async function inspectB2KeyCapabilities(b2Cfg, { fetchImpl = fetch, forceRefresh = false } = {}) {
+  if (!b2Cfg?.configured) {
+    return { checked: false, ok: false, reason: 'B2_NOT_CONFIGURED' };
+  }
+  const nowMs = Date.now();
+  const fingerprint = `${b2Cfg.endpoint}|${b2Cfg.region}|${b2Cfg.bucket.length}`;
+  if (
+    !forceRefresh &&
+    b2CapabilityCache &&
+    b2CapabilityCache.expiresAtMs > nowMs &&
+    b2CapabilityCache.fingerprint === fingerprint
+  ) {
+    return b2CapabilityCache.summary;
+  }
+
+  let resp;
+  try {
+    resp = await fetchImpl('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
+      method: 'GET',
+      headers: { Authorization: `Basic ${btoa(`${b2Cfg.keyId}:${b2Cfg.applicationKey}`)}` },
+      cf: { cacheTtl: 0, cacheEverything: false },
+    });
+  } catch {
+    return { checked: false, ok: false, reason: 'B2_AUTH_NETWORK_ERROR' };
+  }
+
+  if (!resp.ok) {
+    return { checked: true, ok: false, httpStatus: resp.status, reason: 'B2_KEY_AUTHORIZATION_FAILED' };
+  }
+
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    return { checked: false, ok: false, reason: 'B2_AUTH_INVALID_JSON' };
+  }
+
+  const allowed = data?.allowed || data?.apiInfo?.storageApi || {};
+  const caps = Array.isArray(allowed.capabilities) ? allowed.capabilities : [];
+  const capSet = new Set(caps);
+  const missingCapabilities = B2_REQUIRED_CAPABILITIES.filter((c) => !capSet.has(c));
+
+  const allowedBucketName = allowed.bucketName ? String(allowed.bucketName).trim() : null;
+  const bucketMatches = !allowedBucketName || allowedBucketName === b2Cfg.bucket;
+
+  const allowedPrefix = allowed.namePrefix ? String(allowed.namePrefix) : '';
+  const prefixAllowsDatasets = !allowedPrefix || 'datasets/'.startsWith(allowedPrefix);
+
+  const apiS3Url = String(data?.s3ApiUrl || data?.apiInfo?.storageApi?.s3ApiUrl || '').trim();
+  let endpointMatches = true;
+  let regionMatchesEndpoint = true;
+  if (apiS3Url) {
+    try {
+      const expectedHost = new URL(apiS3Url).host.toLowerCase();
+      const configuredHost = new URL(b2Cfg.endpoint).host.toLowerCase();
+      endpointMatches = expectedHost === configuredHost;
+      const regionMatch = expectedHost.match(/^s3\.([a-z0-9-]+)\.backblazeb2\.com$/i);
+      if (regionMatch) {
+        regionMatchesEndpoint = regionMatch[1].toLowerCase() === String(b2Cfg.region || '').toLowerCase();
+      }
+    } catch {
+      endpointMatches = false;
+    }
+  }
+
+  const summary = {
+    checked: true,
+    ok:
+      missingCapabilities.length === 0 &&
+      bucketMatches &&
+      prefixAllowsDatasets &&
+      endpointMatches &&
+      regionMatchesEndpoint,
+    writeFiles: capSet.has('writeFiles'),
+    readFiles: capSet.has('readFiles'),
+    listFiles: capSet.has('listFiles'),
+    deleteFiles: capSet.has('deleteFiles'),
+    bucketMatches,
+    prefixAllowsDatasets,
+    endpointMatches,
+    regionMatchesEndpoint,
+    missingCapabilities,
+  };
+
+  // Non-destructive S3 SigV4 probe against a non-existent .mp4 key (with listFiles=true, valid auth returns 404;
+  // 403 proves Cloudflare/SigV4 HEAD mismatch). Never writes or reads any user object.
+  try {
+    const probeKey = 'datasets/_health_probe/nonexistent.mp4';
+    const probeNow = new Date();
+    const presignedHead = await generateB2PresignedUrl({
+      method: 'HEAD',
+      endpoint: b2Cfg.endpoint,
+      region: b2Cfg.region,
+      bucket: b2Cfg.bucket,
+      keyId: b2Cfg.keyId,
+      applicationKey: b2Cfg.applicationKey,
+      objectKey: probeKey,
+      expiresInSeconds: 60,
+      now: probeNow,
+    });
+    const headerHead = await signB2ServerRequest({
+      method: 'HEAD',
+      endpoint: b2Cfg.endpoint,
+      region: b2Cfg.region,
+      bucket: b2Cfg.bucket,
+      keyId: b2Cfg.keyId,
+      applicationKey: b2Cfg.applicationKey,
+      objectKey: probeKey,
+      now: probeNow,
+    });
+    const presignedGet = await generateB2PresignedUrl({
+      method: 'GET',
+      endpoint: b2Cfg.endpoint,
+      region: b2Cfg.region,
+      bucket: b2Cfg.bucket,
+      keyId: b2Cfg.keyId,
+      applicationKey: b2Cfg.applicationKey,
+      objectKey: probeKey,
+      expiresInSeconds: 60,
+      now: probeNow,
+    });
+
+    const [pHeadResp, hHeadResp, pGetResp] = await Promise.all([
+      fetchImpl(presignedHead.url, { method: 'HEAD', cf: { cacheTtl: 0, cacheEverything: false } }),
+      fetchImpl(headerHead.url, { method: 'HEAD', headers: headerHead.headers, cf: { cacheTtl: 0, cacheEverything: false } }),
+      fetchImpl(presignedGet.url, { method: 'GET', headers: { Range: 'bytes=0-0' }, cf: { cacheTtl: 0, cacheEverything: false } }),
+    ]);
+    const pGetXml = pGetResp.status === 403 || pGetResp.status === 404 ? parseSanitizedB2XmlError(await pGetResp.text()) : { b2Code: '' };
+    summary.s3Probes = {
+      presignedHeadStatus: pHeadResp.status,
+      headerHeadStatus: hHeadResp.status,
+      presignedRangeGetStatus: pGetResp.status,
+      presignedRangeGetCode: pGetXml.b2Code || '',
+    };
+  } catch {
+    summary.s3Probes = { error: 'PROBE_FAILED' };
+  }
+
+  b2CapabilityCache = { expiresAtMs: nowMs + 10 * 60 * 1000, fingerprint, summary };
+  return summary;
 }

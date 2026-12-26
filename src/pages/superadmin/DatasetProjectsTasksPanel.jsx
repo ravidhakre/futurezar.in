@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { collection, doc, limit, query } from 'firebase/firestore';
 import {
   CheckCircle2,
@@ -7,11 +7,13 @@ import {
   Edit3,
   Eye,
   FolderKanban,
+  HardDrive,
   Loader2,
   PauseCircle,
   PlayCircle,
   Plus,
   RotateCcw,
+  Save,
   Search,
   Shield,
   SlidersHorizontal,
@@ -38,8 +40,11 @@ import {
   DATASET_CATEGORIES,
   DATASET_PROJECT_STATUSES,
   DATASET_TASK_STATUSES,
+  DEFAULT_MAX_VIDEO_FILE_SIZE_GB,
   DEFAULT_RECORDING_REQUIREMENTS,
   DEFAULT_RESTRICTION_POLICY,
+  MAX_B2_UPLOAD_CEILING_GB,
+  MIN_CONFIGURABLE_UPLOAD_GB,
   OWNERSHIP_TYPE_META,
   PROJECT_OWNERSHIP_TYPES,
   READY_TO_USE_RESTRICTION_PRESETS,
@@ -50,17 +55,20 @@ import {
   createDatasetProject,
   createDatasetTask,
   formatConfiguredDurationLabel,
+  normalizeVideoUploadConfig,
   removeDatasetAssignment,
   resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
   saveRecordingRestrictionPresets,
+  saveVideoUploadConfiguration,
   setDatasetProjectStatus,
   setDatasetTaskStatus,
   updateDatasetAssignmentRestrictions,
   updateDatasetAssignmentStatusByAdmin,
   updateDatasetProject,
   updateDatasetTask,
+  validateVideoUploadConfigInput,
 } from '../../services/datasetProjectsService';
 
 const LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map((l) => l.name);
@@ -70,6 +78,7 @@ const INITIAL_DATASET_DATA = {
   tasks: [],
   assignments: [],
   restrictionPresetsDoc: null,
+  videoUploadSettingsDoc: null,
 };
 
 function createEmptyProjectForm() {
@@ -177,6 +186,11 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
   const [presetForm, setPresetForm] = useState(createEmptyPresetForm);
   const [viewPreset, setViewPreset] = useState(null);
 
+  // Super Admin-only Video Upload Configuration (central Firestore setting)
+  const [uploadLimitInputGb, setUploadLimitInputGb] = useState(String(DEFAULT_MAX_VIDEO_FILE_SIZE_GB));
+  const [savingUploadConfig, setSavingUploadConfig] = useState(false);
+  const [uploadConfigError, setUploadConfigError] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState('');
 
@@ -204,6 +218,10 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
           type: 'doc',
           ref: doc(db, 'system_config', 'recording_restriction_presets'),
         },
+        videoUploadSettingsDoc: {
+          type: 'doc',
+          ref: doc(db, 'system_config', 'video_upload_settings'),
+        },
       };
     },
     INITIAL_DATASET_DATA,
@@ -213,6 +231,40 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
   const projects = data.projects || [];
   const tasks = data.tasks || [];
   const assignments = data.assignments || [];
+  const uploadConfig = useMemo(
+    () => normalizeVideoUploadConfig(data.videoUploadSettingsDoc),
+    [data.videoUploadSettingsDoc]
+  );
+
+  useEffect(() => {
+    if (uploadConfig.maxVideoFileSizeGb > 0) {
+      setUploadLimitInputGb(String(uploadConfig.maxVideoFileSizeGb));
+    }
+  }, [uploadConfig.maxVideoFileSizeGb]);
+
+  const handleSaveUploadConfig = async (e) => {
+    e.preventDefault();
+    setUploadConfigError('');
+    const check = validateVideoUploadConfigInput(uploadLimitInputGb);
+    if (!check.valid) {
+      setUploadConfigError(check.error);
+      return;
+    }
+    setSavingUploadConfig(true);
+    try {
+      const res = await saveVideoUploadConfiguration({
+        maxVideoFileSizeGb: check.maxVideoFileSizeGb,
+        previousConfig: uploadConfig,
+      });
+      onNotify?.(
+        `Video Upload Configuration updated to ${res.config.maxVideoFileSizeGb} GB (${res.config.maxFileSizeBytes.toLocaleString()} bytes). Applied immediately across Worker, Firestore rules, and Candidate Portal.`
+      );
+    } catch (err) {
+      setUploadConfigError(err?.message || 'Unable to update Video Upload Configuration.');
+    } finally {
+      setSavingUploadConfig(false);
+    }
+  };
   const policyPresets = useMemo(() => {
     const saved = data.restrictionPresetsDoc?.presets;
     if (Array.isArray(saved) && saved.length > 0) return saved;
@@ -1099,9 +1151,103 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
           </div>
         )}
 
-        {/* VIEW 4: READY-TO-USE RECORDING POLICIES & RESTRICTIONS MANAGER */}
+        {/* VIEW 4: VIDEO UPLOAD CONFIGURATION & READY-TO-USE RECORDING POLICIES */}
         {subTab === 'policies' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-4 space-y-5">
+            {/* Super Admin-Only Central Video Upload Configuration */}
+            <div className="rounded-2xl border border-[#159BD7]/30 bg-white p-4 shadow-xs sm:p-5">
+              <div className="flex flex-col justify-between gap-3 border-b border-[#E5EAF0] pb-3.5 sm:flex-row sm:items-center">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+                    <HardDrive className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-sm font-bold text-[#16324F]">
+                        Video Upload Configuration
+                      </h2>
+                      <Badge variant={uploadConfig.invalid ? 'danger' : uploadConfig.configured ? 'success' : 'sky'}>
+                        {uploadConfig.invalid
+                          ? 'Invalid — Fail-Closed'
+                          : uploadConfig.configured
+                            ? 'Live Firestore Policy'
+                            : 'Default Initial (10 GB)'}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#64748B]">
+                      Central Super Admin-only upload ceiling enforced simultaneously by Candidate UI, Cloudflare Worker, and Firestore Security Rules without code redeployment.
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0 rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-3.5 py-2 text-right">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#0E76A8]">
+                    Current Active Limit
+                  </div>
+                  <div className="font-display text-base font-extrabold text-[#16324F]">
+                    {uploadConfig.invalid ? 'Blocked (Invalid)' : `${uploadConfig.maxVideoFileSizeGb} GB`}
+                  </div>
+                  {!uploadConfig.invalid && (
+                    <div className="text-[10px] text-[#475569]">
+                      {uploadConfig.maxFileSizeBytes.toLocaleString()} bytes
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveUploadConfig} className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
+                <div className="lg:col-span-5">
+                  <FormInput
+                    label="Maximum Video File Size (GB)"
+                    type="number"
+                    step="0.5"
+                    min={String(MIN_CONFIGURABLE_UPLOAD_GB)}
+                    max={String(MAX_B2_UPLOAD_CEILING_GB)}
+                    required
+                    value={uploadLimitInputGb}
+                    onChange={(e) => {
+                      setUploadLimitInputGb(e.target.value);
+                      setUploadConfigError('');
+                    }}
+                    placeholder="10"
+                  />
+                  <p className="mt-1 text-[10px] text-[#64748B]">
+                    Positive values up to Backblaze B2 technical ceiling: <strong>10 TB ({MAX_B2_UPLOAD_CEILING_GB.toLocaleString()} GB)</strong>. Minimum file size: any non-empty file (&gt; 0 bytes). Minimum duration retained: <strong>1 minute</strong>.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 lg:col-span-3">
+                  <Button type="submit" size="sm" variant="cta" disabled={savingUploadConfig} className="w-full sm:w-auto">
+                    <Save className="h-3.5 w-3.5" />
+                    {savingUploadConfig ? 'Saving...' : 'Save / Update'}
+                  </Button>
+                </div>
+
+                <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3 text-[11px] text-[#475569] lg:col-span-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#16324F]">Last Updated:</span>
+                    <span>
+                      {uploadConfig.updatedAtIso
+                        ? new Date(uploadConfig.updatedAtIso).toLocaleString()
+                        : 'Using initial 10 GB default'}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#16324F]">Updated By:</span>
+                    <span className="truncate">
+                      {uploadConfig.updatedByName || uploadConfig.updatedByEmail || 'System Default'}
+                      {uploadConfig.updatedByUid ? ` (${uploadConfig.updatedByUid.slice(0, 8)}…)` : ''}
+                    </span>
+                  </div>
+                </div>
+
+                {uploadConfigError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 lg:col-span-12">
+                    {uploadConfigError}
+                  </div>
+                )}
+              </form>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 p-3.5 text-xs">
               <div>
                 <div className="font-bold text-[#16324F]">

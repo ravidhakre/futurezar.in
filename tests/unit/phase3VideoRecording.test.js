@@ -3,8 +3,12 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+  acquireBestCameraStream,
   buildMediaConstraints,
+  buildMediaRecorderOptions,
   checkRecordingCapabilities,
+  enterFullscreenAndLandscape,
+  exitFullscreenAndRestoreOrientation,
   formatFileSize,
   formatRecordingDuration,
   mapMediaError,
@@ -423,5 +427,146 @@ describe('FutureZar Phase 3 — Candidate Video Recording Engine Unit Tests', ()
     expect(adapterSrc).not.toContain('VITE_B2_APPLICATION_KEY');
     expect(adapterSrc).not.toContain('VITE_B2_KEY_ID');
     expect(vercelCfg).toContain('camera=(self), microphone=(self)');
+  });
+
+  it('acquires best native camera quality without upscaling, picks resolution-appropriate bitrate, and handles fullscreen/landscape lock gracefully', async () => {
+    // 1. Progressive fallback (1080p OverconstrainedError -> 720p succeeds) + capability clamping (never upscales 720p sensor)
+    const appliedUpgrades = [];
+    let callIdx = 0;
+    const mockTrack = {
+      getCapabilities: () => ({ width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 }, focusMode: ['continuous'] }),
+      getSettings: () => ({ width: 640, height: 480, frameRate: 24 }),
+      applyConstraints: async (c) => {
+        appliedUpgrades.push(c);
+      },
+      getTracks: () => [],
+    };
+    const mockStream = {
+      getVideoTracks: () => [mockTrack],
+      getAudioTracks: () => [{ readyState: 'live' }],
+      getTracks: () => [mockTrack],
+    };
+    const gumMock = vi.fn().mockImplementation(async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        const err = new Error('1080p overconstrained');
+        err.name = 'OverconstrainedError';
+        throw err;
+      }
+      return mockStream;
+    });
+
+    const stream = await acquireBestCameraStream({
+      recordingRequirements: { resolution: '1080p Full HD', orientation: 'Landscape (16:9)', audioRequired: true },
+      facingMode: 'environment',
+      env: { navigator: { mediaDevices: { getUserMedia: gumMock } } },
+    });
+    expect(stream).toBe(mockStream);
+    expect(gumMock).toHaveBeenCalledTimes(2);
+    // Clamped to real hardware max 1280x720 (never upscaled to 1920x1080!)
+    expect(appliedUpgrades[0]).toMatchObject({
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 },
+      focusMode: 'continuous',
+    });
+
+    // 2. MediaRecorder bitrate options adapt cleanly to actual captured stream resolution
+    const MockMR = class {
+      static isTypeSupported(mime) {
+        return mime.startsWith('video/mp4');
+      }
+    };
+    const opt1080 = buildMediaRecorderOptions({
+      recordingRequirements: { videoFormat: 'MP4 (H.264)' },
+      stream: { getVideoTracks: () => [{ getSettings: () => ({ width: 1920, height: 1080 }) }], getAudioTracks: () => [{}] },
+      MediaRecorderCtor: MockMR,
+    });
+    expect(opt1080.videoBitsPerSecond).toBe(8_000_000);
+    expect(opt1080.options.audioBitsPerSecond).toBe(128_000);
+
+    const opt720 = buildMediaRecorderOptions({
+      recordingRequirements: { videoFormat: 'MP4 (H.264)' },
+      stream: { getVideoTracks: () => [{ getSettings: () => ({ width: 1280, height: 720 }) }], getAudioTracks: () => [] },
+      MediaRecorderCtor: MockMR,
+    });
+    expect(opt720.videoBitsPerSecond).toBe(4_500_000);
+    expect(opt720.options.audioBitsPerSecond).toBeUndefined();
+
+    const opt480 = buildMediaRecorderOptions({
+      recordingRequirements: { videoFormat: 'MP4 (H.264)' },
+      stream: { getVideoTracks: () => [{ getSettings: () => ({ width: 640, height: 480 }) }], getAudioTracks: () => [] },
+      MediaRecorderCtor: MockMR,
+    });
+    expect(opt480.videoBitsPerSecond).toBe(2_500_000);
+
+    // 3. Fullscreen API + Landscape orientation lock succeed when supported and degrade safely on unsupported browsers
+    let lockedTo = '';
+    let unlocked = false;
+    let exited = false;
+    const okEnv = {
+      document: {
+        fullscreenElement: null,
+        exitFullscreen: async () => {
+          exited = true;
+        },
+      },
+      screen: {
+        orientation: {
+          lock: async (mode) => {
+            lockedTo = mode;
+          },
+          unlock: () => {
+            unlocked = true;
+          },
+        },
+      },
+    };
+    const mockEl = {
+      requestFullscreen: async () => {
+        okEnv.document.fullscreenElement = mockEl;
+      },
+    };
+    const entered = await enterFullscreenAndLandscape({ element: mockEl, preferLandscape: true, env: okEnv });
+    expect(entered).toEqual({ fullscreenEntered: true, orientationLocked: true });
+    expect(lockedTo).toBe('landscape');
+
+    await exitFullscreenAndRestoreOrientation({ env: okEnv });
+    expect(unlocked).toBe(true);
+    expect(exited).toBe(true);
+
+    // Unsupported browser (e.g. iOS Safari rejecting fullscreen & orientation lock) fails silently without throwing
+    const restrictedEnv = {
+      document: {},
+      screen: {
+        orientation: {
+          lock: async () => {
+            throw new Error('NotSupportedError');
+          },
+          unlock: () => {
+            throw new Error('NotSupportedError');
+          },
+        },
+      },
+    };
+    const degraded = await enterFullscreenAndLandscape({
+      element: { requestFullscreen: async () => { throw new Error('NotAllowedError'); } },
+      preferLandscape: true,
+      env: restrictedEnv,
+    });
+    expect(degraded).toEqual({ fullscreenEntered: false, orientationLocked: false });
+    await expect(exitFullscreenAndRestoreOrientation({ env: restrictedEnv })).resolves.toBeUndefined();
+
+    // 4. Verify CandidateTaskRecorderPage renders dedicated 100dvh/100dvw fullscreen camera studio without task header during active recording
+    const recorderSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/candidate/sections/CandidateTaskRecorderPage.jsx'),
+      'utf8'
+    );
+    expect(recorderSrc).toContain('data-testid="fullscreen-camera-studio"');
+    expect(recorderSrc).toContain("height: '100dvh', width: '100dvw'");
+    expect(recorderSrc).toContain('data-testid="active-recording-timer"');
+    expect(recorderSrc).toContain('data-testid="active-recording-controls"');
+    expect(recorderSrc).toContain('enterFullscreenAndLandscape');
+    expect(recorderSrc).toContain('exitFullscreenAndRestoreOrientation');
   });
 });

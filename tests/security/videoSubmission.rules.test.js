@@ -432,9 +432,32 @@ describe('FutureZar Phase 3 — Dataset Video Submission Metadata Security Rules
     );
   });
 
-  it('allows valid small clips (no arbitrary min size) and large videos up to 5 GB, while blocking 0-byte and > 5 GB submissions', async () => {
-    const FIVE_GB = 5 * 1024 * 1024 * 1024;
+  it('enforces central Firestore system_config/video_upload_settings (Super Admin-only CRUD, 10 GB default, dynamic limit updates, fail-closed invalid config, >= 1 B non-empty, and >= 60s duration)', async () => {
+    const TEN_GB = 10 * 1024 * 1024 * 1024;
+    const TWO_GB = 2 * 1024 * 1024 * 1024;
+    const superAdmin = authedDb('super-1', { role: 'super_admin' });
+    const admin = authedDb('admin-1', { role: 'admin' });
+    const qcStaff = authedDb('qc-staff-1', { role: 'staff' });
     const candA = authedDb('cand-a', { role: 'candidate' });
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'staff_profiles', 'qc-staff-1'), {
+        uid: 'qc-staff-1',
+        status: 'ACTIVE',
+        staffRole: 'quality_analyst',
+        permissions: ['qc.review'],
+      });
+    });
+
+    const uploadCfgRef = (dbCtx) => doc(dbCtx, 'system_config', 'video_upload_settings');
+
+    // 1. Candidate, QC staff, and non-Super-Admin CANNOT read or write system_config/video_upload_settings
+    for (const nonSuper of [candA, qcStaff, admin]) {
+      await assertFails(
+        setDoc(uploadCfgRef(nonSuper), { maxVideoFileSizeGb: 50, maxFileSizeBytes: 50 * 1024 * 1024 * 1024 })
+      );
+      await assertFails(getDoc(uploadCfgRef(nonSuper)));
+    }
 
     const smallAssignId = await seedAssignment({
       projectId: 'proj-sz',
@@ -443,74 +466,98 @@ describe('FutureZar Phase 3 — Dataset Video Submission Metadata Security Rules
       status: 'In Progress',
     });
 
-    // 0-byte empty file blocked
+    // 2. Empty file (0 B), video < 1 minute (59s), and > 10 GB default are ALL blocked
     await assertFails(
-      setDoc(
-        doc(candA, 'dataset_video_submissions', smallAssignId),
-        {
-          ...buildValidSubmissionMetadata({
-            projectId: 'proj-sz',
-            taskId: 'task-small',
-            candidateUid: 'cand-a',
-            durationSec: 60,
-          }),
-          fileSizeBytes: 0,
-        }
-      )
+      setDoc(doc(candA, 'dataset_video_submissions', smallAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-small', candidateUid: 'cand-a', durationSec: 60 }),
+        fileSizeBytes: 0,
+      })
+    );
+    await assertFails(
+      setDoc(doc(candA, 'dataset_video_submissions', smallAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-small', candidateUid: 'cand-a', durationSec: 59 }),
+        fileSizeBytes: 500_000,
+      })
+    );
+    await assertFails(
+      setDoc(doc(candA, 'dataset_video_submissions', smallAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-small', candidateUid: 'cand-a', durationSec: 60 }),
+        fileSizeBytes: TEN_GB + 1,
+      })
     );
 
-    // > 5 GB file blocked
-    await assertFails(
-      setDoc(
-        doc(candA, 'dataset_video_submissions', smallAssignId),
-        {
-          ...buildValidSubmissionMetadata({
-            projectId: 'proj-sz',
-            taskId: 'task-small',
-            candidateUid: 'cand-a',
-            durationSec: 60,
-          }),
-          fileSizeBytes: FIVE_GB + 1,
-        }
-      )
-    );
-
-    // Small valid file (512 bytes) allowed (zero arbitrary 1 KB / 4 KB/s floor)
+    // 3. Non-empty file < 1 MB (512 bytes) with >= 1 minute (60s) duration is ACCEPTED
     await assertSucceeds(
-      setDoc(
-        doc(candA, 'dataset_video_submissions', smallAssignId),
-        {
-          ...buildValidSubmissionMetadata({
-            projectId: 'proj-sz',
-            taskId: 'task-small',
-            candidateUid: 'cand-a',
-            durationSec: 60,
-          }),
-          fileSizeBytes: 512,
-        }
-      )
+      setDoc(doc(candA, 'dataset_video_submissions', smallAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-small', candidateUid: 'cand-a', durationSec: 60 }),
+        fileSizeBytes: 512,
+      })
     );
 
-    // Exact 5 GB large video allowed
+    // 4. Exact 10 GB default large video ACCEPTED
     const largeAssignId = await seedAssignment({
       projectId: 'proj-sz',
-      taskId: 'task-5gb',
+      taskId: 'task-10gb',
       candidateUid: 'cand-a',
       status: 'In Progress',
     });
     await assertSucceeds(
-      setDoc(
-        doc(candA, 'dataset_video_submissions', largeAssignId),
-        {
-          ...buildValidSubmissionMetadata({
-            projectId: 'proj-sz',
-            taskId: 'task-5gb',
-            candidateUid: 'cand-a',
-            durationSec: 900,
-          }),
-          fileSizeBytes: FIVE_GB,
-        }
-      )
+      setDoc(doc(candA, 'dataset_video_submissions', largeAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-10gb', candidateUid: 'cand-a', durationSec: 900 }),
+        fileSizeBytes: TEN_GB,
+      })
+    );
+
+    // 5. Super Admin updates system_config/video_upload_settings to 2 GB -> rules IMMEDIATELY enforce 2 GB without redeploy!
+    await assertSucceeds(
+      setDoc(uploadCfgRef(superAdmin), {
+        maxVideoFileSizeGb: 2,
+        maxFileSizeBytes: TWO_GB,
+        minDurationSeconds: 60,
+        updatedByUid: 'super-1',
+        updatedAtIso: '2026-12-26T15:00:00.000Z',
+      })
+    );
+    await assertSucceeds(getDoc(uploadCfgRef(superAdmin)));
+    await assertFails(getDoc(uploadCfgRef(candA)));
+    await assertFails(getDoc(uploadCfgRef(qcStaff)));
+    await assertFails(updateDoc(uploadCfgRef(qcStaff), { maxFileSizeBytes: TEN_GB }));
+    await assertFails(updateDoc(uploadCfgRef(candA), { maxFileSizeBytes: TEN_GB }));
+
+    const dynAssignId = await seedAssignment({
+      projectId: 'proj-sz',
+      taskId: 'task-dyn',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+    // 3 GB now blocked by live 2 GB setting
+    await assertFails(
+      setDoc(doc(candA, 'dataset_video_submissions', dynAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-dyn', candidateUid: 'cand-a', durationSec: 90 }),
+        fileSizeBytes: 3 * 1024 * 1024 * 1024,
+      })
+    );
+    // Exact 2 GB succeeds
+    await assertSucceeds(
+      setDoc(doc(candA, 'dataset_video_submissions', dynAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-dyn', candidateUid: 'cand-a', durationSec: 90 }),
+        fileSizeBytes: TWO_GB,
+      })
+    );
+
+    // 6. Corrupted config doc fails CLOSED (blocks even small valid uploads until Super Admin fixes it)
+    await assertSucceeds(updateDoc(uploadCfgRef(superAdmin), { maxFileSizeBytes: -5 }));
+    const failClosedAssignId = await seedAssignment({
+      projectId: 'proj-sz',
+      taskId: 'task-fc',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+    await assertFails(
+      setDoc(doc(candA, 'dataset_video_submissions', failClosedAssignId), {
+        ...buildValidSubmissionMetadata({ projectId: 'proj-sz', taskId: 'task-fc', candidateUid: 'cand-a', durationSec: 90 }),
+        fileSizeBytes: 1024,
+      })
     );
   });
 });

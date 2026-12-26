@@ -266,6 +266,7 @@ export function createBackblazeB2StorageAdapter({
   const baseUrl = resolveVideoApiBaseUrl(apiBaseUrl);
   const endpoints = {
     health: baseUrl ? `${baseUrl}/api/health` : '',
+    uploadPolicy: baseUrl ? `${baseUrl}/api/upload-policy` : '',
     presign: presignEndpoint || (baseUrl ? `${baseUrl}/api/b2-presign` : ''),
     complete: baseUrl ? `${baseUrl}/api/b2-complete` : '',
     multipartInit: baseUrl ? `${baseUrl}/api/b2-multipart/init` : '',
@@ -325,8 +326,16 @@ export function createBackblazeB2StorageAdapter({
           );
         }
 
+        const policyLoaded = data.uploadPolicyLoaded !== false;
+        const resolvedMaxBytes = Number(data.maxFileSizeBytes);
+        const activeMaxFileSizeBytes =
+          policyLoaded && Number.isFinite(resolvedMaxBytes) && resolvedMaxBytes > 0
+            ? resolvedMaxBytes
+            : policyLoaded
+              ? maxFileSizeBytes
+              : 0;
         const isReady = Boolean(
-          data.configured ?? (data.b2Configured && data.firebaseConfigured)
+          policyLoaded && (data.configured ?? (data.b2Configured && data.firebaseConfigured))
         );
         return {
           ok: true,
@@ -336,7 +345,20 @@ export function createBackblazeB2StorageAdapter({
           b2Configured: Boolean(data.b2Configured ?? data.configured),
           firebaseConfigured: Boolean(data.firebaseConfigured ?? data.configured),
           bucketConfigured: Boolean(data.bucketConfigured),
-          status: isReady ? 'READY' : 'STORAGE_NOT_CONFIGURED',
+          uploadPolicyLoaded: policyLoaded,
+          uploadPolicySource: data.uploadPolicySource || '',
+          uploadPolicyUpdatedAtIso: data.uploadPolicyUpdatedAtIso || '',
+          maxFileSizeBytes: activeMaxFileSizeBytes,
+          maxVideoFileSizeGb:
+            activeMaxFileSizeBytes > 0
+              ? Number((activeMaxFileSizeBytes / (1024 * 1024 * 1024)).toFixed(3))
+              : 0,
+          minDurationSeconds: Number(data.minDurationSeconds || 60),
+          status: !policyLoaded
+            ? data.status || 'UPLOAD_POLICY_UNAVAILABLE'
+            : isReady
+              ? 'READY'
+              : 'STORAGE_NOT_CONFIGURED',
           message:
             data.message ||
             (isReady
@@ -504,7 +526,7 @@ export function createBackblazeB2StorageAdapter({
     },
 
     /**
-     * Multipart Step 1: Initiate a Backblaze B2 S3 multipart upload session (supports up to 5 GB).
+     * Multipart Step 1: Initiate a Backblaze B2 S3 multipart upload session (supports configured limit, 10 GB default up to 10 TB B2 ceiling).
      */
     async initMultipartUpload({ metadata, fileSizeBytes, preferredPartSizeBytes, idToken, signal }) {
       if (!endpoints.multipartInit || !fetchImpl) return unconfiguredResponse();
@@ -724,7 +746,7 @@ export function createBackblazeB2StorageAdapter({
 
     /**
      * Full orchestrated upload:
-     * - Enforces the configurable 5 GB technical upload ceiling consistently.
+     * - Enforces the central configurable technical upload ceiling (10 GB default, up to 10 TB B2 ceiling) consistently.
      * - Automatically uses Backblaze B2 S3 Multipart Upload with per-part retry & resumable part tracking
      *   for files > `multipartThresholdBytes` (default 5 MB), keeping memory usage bounded via `blob.slice()`.
      * - Falls back cleanly to single PUT for small files (<= 5 MB) or isolated presignEndpoint test overrides.
@@ -740,7 +762,19 @@ export function createBackblazeB2StorageAdapter({
       onStageChange,
       signal,
       preferredPartSizeBytes,
+      maxFileSizeBytes: overrideMaxFileSizeBytes,
     }) {
+      const effectiveMaxFileSizeBytes =
+        overrideMaxFileSizeBytes !== undefined ? Number(overrideMaxFileSizeBytes) : maxFileSizeBytes;
+      if (!Number.isFinite(effectiveMaxFileSizeBytes) || effectiveMaxFileSizeBytes <= 0) {
+        return {
+          ok: false,
+          uploaded: false,
+          status: 'UPLOAD_POLICY_UNAVAILABLE',
+          message:
+            'Authoritative Video Upload Configuration could not be loaded or validated. Uploads are blocked fail-closed.',
+        };
+      }
       if (!blob || !(blob.size > 0)) {
         return {
           ok: false,
@@ -749,13 +783,13 @@ export function createBackblazeB2StorageAdapter({
           message: 'Recorded video blob is missing or empty.',
         };
       }
-      if (blob.size > maxFileSizeBytes) {
+      if (blob.size > effectiveMaxFileSizeBytes) {
         return {
           ok: false,
           uploaded: false,
           status: 'FILE_TOO_LARGE',
-          maxFileSizeBytes,
-          message: `Video file (${formatFileSize(blob.size)}) exceeds the maximum supported upload capacity of ${formatFileSize(maxFileSizeBytes)}.`,
+          maxFileSizeBytes: effectiveMaxFileSizeBytes,
+          message: `Video file (${formatFileSize(blob.size)}) exceeds the active configured upload limit of ${formatFileSize(effectiveMaxFileSizeBytes)}.`,
         };
       }
 

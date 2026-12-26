@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
 import {
@@ -50,17 +51,19 @@ import {
   DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
   LOCKED_ASSIGNMENT_STATUSES,
   RECORDABLE_ASSIGNMENT_STATUSES,
-  buildMediaConstraints,
+  acquireBestCameraStream,
+  buildMediaRecorderOptions,
   checkRecordingCapabilities,
   createActiveRecordingTimer,
   createRecordingAttemptTracker,
+  enterFullscreenAndLandscape,
+  exitFullscreenAndRestoreOrientation,
   formatFileSize,
   formatRecordingDuration,
   inspectRecordedVideoMetadata,
   listAvailableCameras,
   mapMediaError,
   parseVideoMimeDetails,
-  selectBestRecordingMimeType,
   stopMediaStream,
   supportsMediaRecorderPauseResume,
   validateRecordedVideo,
@@ -142,6 +145,8 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [storageStatus, setStorageStatus] = useState({
     checked: false,
     configured: false,
+    uploadPolicyLoaded: true,
+    maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
     status: 'CHECKING',
     message: 'Checking Backblaze B2 upload service...',
     missingInfrastructure: [],
@@ -176,6 +181,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [submittedPlayback, setSubmittedPlayback] = useState({ loading: false, url: '', expiresAtIso: '', error: '' });
 
   // Refs for hardware & recording lifecycle
+  const fullScreenStageRef = useRef(null);
   const liveVideoRef = useRef(null);
   const streamRef = useRef(null);
   const mediaRecorderRef = useRef(null);
@@ -187,8 +193,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const submittingRef = useRef(false);
   const recordedUrlRef = useRef('');
   const abortControllerRef = useRef(null);
+  const autoCameraStartedRef = useRef(false);
 
   const req = assignment?.recordingRequirements || {};
+  const preferLandscape = !String(req.orientation || '').toLowerCase().includes('portrait');
   const effectiveRestrictions = useMemo(
     () => resolveEffectiveRestrictions(assignment || {}),
     [assignment]
@@ -211,6 +219,13 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       setStorageStatus({
         checked: true,
         configured: Boolean(res?.configured),
+        uploadPolicyLoaded: res?.uploadPolicyLoaded !== false,
+        maxFileSizeBytes:
+          res?.uploadPolicyLoaded === false
+            ? 0
+            : Number(res?.maxFileSizeBytes) > 0
+              ? Number(res.maxFileSizeBytes)
+              : DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
         status: res?.status || 'STORAGE_NOT_CONFIGURED',
         message: res?.message || 'Backblaze B2 upload backend is not configured yet.',
         missingInfrastructure: res?.missingInfrastructure || [],
@@ -320,6 +335,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       clearTimer();
       try {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.onstop = null;
           mediaRecorderRef.current.stop();
         }
       } catch {
@@ -329,6 +345,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         abortControllerRef.current.abort();
       }
       releaseCamera();
+      exitFullscreenAndRestoreOrientation().catch(() => {});
       if (recordedUrlRef.current) {
         URL.revokeObjectURL(recordedUrlRef.current);
         recordedUrlRef.current = '';
@@ -362,9 +379,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     if (recordingState !== 'recorded' && streamRef.current) {
       attachStreamToPreview(streamRef.current);
     }
-  }, [recordingState, attachStreamToPreview]);
+  }, [recordingState, permissionState, attachStreamToPreview]);
 
-  // Request camera + microphone permissions and start live preview
+  // Request camera + microphone permissions at best practical native resolution (preferring 1080p, never upscaling)
   const startCameraPreview = useCallback(
     async ({ nextFacingMode = facingMode, deviceId = '' } = {}) => {
       if (!capabilities.supported) {
@@ -385,41 +402,19 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         ...(assignment?.recordingRequirements || {}),
         audioRequired,
       };
-      const constraints = buildMediaConstraints({
-        recordingRequirements: effectiveReq,
-        facingMode: nextFacingMode,
-        deviceId,
-        fallbackSimple: false,
-      });
 
       let stream = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia(constraints);
-      } catch (firstErr) {
-        if (
-          firstErr?.name === 'OverconstrainedError' ||
-          firstErr?.name === 'ConstraintNotSatisfiedError'
-        ) {
-          try {
-            const simpleConstraints = buildMediaConstraints({
-              recordingRequirements: effectiveReq,
-              facingMode: nextFacingMode,
-              deviceId: '',
-              fallbackSimple: true,
-            });
-            stream = await navigator.mediaDevices.getUserMedia(simpleConstraints);
-          } catch (fallbackErr) {
-            const mapped = mapMediaError(fallbackErr);
-            setPermissionState(mapped.code === 'PERMISSION_DENIED' ? 'denied' : 'error');
-            setMediaError(mapped);
-            return;
-          }
-        } else {
-          const mapped = mapMediaError(firstErr);
-          setPermissionState(mapped.code === 'PERMISSION_DENIED' ? 'denied' : 'error');
-          setMediaError(mapped);
-          return;
-        }
+        stream = await acquireBestCameraStream({
+          recordingRequirements: effectiveReq,
+          facingMode: nextFacingMode,
+          deviceId,
+        });
+      } catch (err) {
+        const mapped = mapMediaError(err);
+        setPermissionState(mapped.code === 'PERMISSION_DENIED' ? 'denied' : 'error');
+        setMediaError(mapped);
+        return;
       }
 
       streamRef.current = stream;
@@ -446,6 +441,43 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     },
     [assignment?.recordingRequirements, attachStreamToPreview, audioRequired, capabilities, facingMode, releaseCamera]
   );
+
+  // Derived fullscreen-camera visibility flag (kept above early returns for hook ordering)
+  const isRevisionRequestedEarly =
+    assignment?.status === 'Revision Requested' ||
+    existingSubmission?.qcStatus === 'REVISION_REQUESTED';
+  const alreadySubmittedEarly = Boolean(
+    assignment &&
+      !isRevisionRequestedEarly &&
+      (Boolean(existingSubmission) || !RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status))
+  );
+  const showFullScreenCamera = Boolean(
+    !loadingTask &&
+      !taskError &&
+      assignment &&
+      !alreadySubmittedEarly &&
+      recordingState !== 'recorded'
+  );
+
+  // Automatically open camera preview once recordable task loads in full-screen studio
+  useEffect(() => {
+    if (!showFullScreenCamera || !capabilities.supported) return;
+    if (autoCameraStartedRef.current) return;
+    if (permissionState === 'idle' && recordingState === 'idle') {
+      autoCameraStartedRef.current = true;
+      startCameraPreview({ nextFacingMode: 'environment' });
+    }
+  }, [showFullScreenCamera, capabilities.supported, permissionState, recordingState, startCameraPreview]);
+
+  // Lock page background scroll while dedicated full-screen camera interface is mounted
+  useEffect(() => {
+    if (!showFullScreenCamera || typeof document === 'undefined') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showFullScreenCamera]);
 
   // Switch between front and rear cameras (or cycle video inputs)
   const handleSwitchCamera = async () => {
@@ -475,7 +507,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
   }, [clearTimer]);
 
-  // Start MediaRecorder with monotonic performance.now() timer & attempt audit tracking
+  // Start MediaRecorder with full-screen/landscape lock, optimal bitrate, monotonic timer & attempt tracking
   const handleStartRecording = async () => {
     if (!streamRef.current || recordingState !== 'idle') return;
     if (!durationMeta.isConfigured) {
@@ -489,22 +521,37 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     setSubmitBanner(null);
     setPauseError('');
 
-    const bestMime = selectBestRecordingMimeType(assignment?.recordingRequirements || {});
-    const options = bestMime.mimeType ? { mimeType: bestMime.mimeType } : undefined;
+    // Trigger Fullscreen API + Landscape orientation lock inside the user gesture (fails gracefully on unsupported browsers)
+    enterFullscreenAndLandscape({
+      element: fullScreenStageRef.current,
+      preferLandscape,
+    }).catch(() => {});
+
+    const { options: qualityOptions, bestMime } = buildMediaRecorderOptions({
+      recordingRequirements: assignment?.recordingRequirements || {},
+      stream: streamRef.current,
+    });
 
     let recorder;
     try {
-      recorder = options ? new MediaRecorder(streamRef.current, options) : new MediaRecorder(streamRef.current);
+      recorder = new MediaRecorder(streamRef.current, qualityOptions);
     } catch {
       try {
-        recorder = new MediaRecorder(streamRef.current);
-      } catch (err) {
-        setMediaError({
-          code: 'RECORDER_INIT_FAILED',
-          title: 'Unable to Start Video Recorder',
-          message: err?.message || 'Your browser could not initialize MediaRecorder for this camera stream.',
-        });
-        return;
+        recorder = bestMime.mimeType
+          ? new MediaRecorder(streamRef.current, { mimeType: bestMime.mimeType })
+          : new MediaRecorder(streamRef.current);
+      } catch {
+        try {
+          recorder = new MediaRecorder(streamRef.current);
+        } catch (err) {
+          exitFullscreenAndRestoreOrientation().catch(() => {});
+          setMediaError({
+            code: 'RECORDER_INIT_FAILED',
+            title: 'Unable to Start Video Recorder',
+            message: err?.message || 'Your browser could not initialize MediaRecorder for this camera stream.',
+          });
+          return;
+        }
       }
     }
 
@@ -529,6 +576,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     recorder.onerror = (event) => {
       clearTimer();
       activeTimerRef.current.stop();
+      exitFullscreenAndRestoreOrientation().catch(() => {});
       setRecordingState('idle');
       setMediaError({
         code: 'RECORDER_ERROR',
@@ -545,6 +593,18 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       const actualMime = recorder.mimeType || bestMime.mimeType || 'video/webm';
       const blob = new Blob(chunksRef.current, { type: actualMime });
       const { codec } = parseVideoMimeDetails(actualMime);
+
+      // Capture live track metadata BEFORE immediately releasing hardware camera/mic tracks
+      const audioTracks = streamRef.current?.getAudioTracks?.() || [];
+      const hasAudio = audioTracks.length > 0;
+      const videoTrack = streamRef.current?.getVideoTracks?.()[0];
+      const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
+
+      // Stop camera tracks immediately so camera/mic never remain active during review,
+      // and restore fullscreen / orientation cleanly
+      releaseCamera();
+      setPermissionState('idle');
+      exitFullscreenAndRestoreOrientation().catch(() => {});
 
       if (recordedUrlRef.current) {
         URL.revokeObjectURL(recordedUrlRef.current);
@@ -568,11 +628,6 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         metadataDurationSec,
       });
       const auditSummary = attemptTrackerRef.current.getAuditSummary();
-
-      const audioTracks = streamRef.current?.getAudioTracks?.() || [];
-      const hasAudio = audioTracks.length > 0;
-      const videoTrack = streamRef.current?.getVideoTracks?.()[0];
-      const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() : {};
 
       setElapsedSec(activeDurationSec);
       setPauseSec(pauseDurationSec);
@@ -686,6 +741,8 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     if (recordedClip || recordingState === 'recording' || recordingState === 'paused') {
       setConfirmDiscardModal({ open: true, action });
     } else if (action === 'back') {
+      releaseCamera();
+      exitFullscreenAndRestoreOrientation().catch(() => {});
       navigate(
         assignment?.id
           ? `/candidate/tasks/${encodeURIComponent(assignment.id)}`
@@ -778,6 +835,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
     if (action === 'back') {
       releaseCamera();
+      exitFullscreenAndRestoreOrientation().catch(() => {});
       navigate(
         assignment?.id
           ? `/candidate/tasks/${encodeURIComponent(assignment.id)}`
@@ -802,6 +860,14 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     document.body.removeChild(a);
   };
 
+  // Active authoritative file-size limit (from Worker/Firestore policy; fail-closed if policy failed to load)
+  const activeMaxFileSizeBytes =
+    storageStatus.checked && storageStatus.uploadPolicyLoaded === false
+      ? 0
+      : Number(storageStatus.maxFileSizeBytes) > 0
+        ? Number(storageStatus.maxFileSizeBytes)
+        : DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES;
+
   // Live validation of the recorded clip
   const validation = useMemo(() => {
     if (!recordedClip || !assignment) return null;
@@ -810,9 +876,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       currentUserUid: effectiveUid,
       existingSubmission,
       recording: recordedClip,
-      maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+      maxFileSizeBytes: activeMaxFileSizeBytes,
     });
-  }, [recordedClip, assignment, effectiveUid, existingSubmission]);
+  }, [recordedClip, assignment, effectiveUid, existingSubmission, activeMaxFileSizeBytes]);
 
   // Cancel an in-flight upload cleanly without discarding the recorded clip
   const handleCancelUpload = () => {
@@ -896,6 +962,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         recording: { ...recordedClip, attemptSummary: finalAttemptSummary },
         candidateNotes,
         storageAdapter,
+        maxFileSizeBytes: activeMaxFileSizeBytes,
         onUploadProgress: (prog) => {
           setUploadProgress(prog?.percent ?? 0);
           if (prog?.uploadMode === 'MULTIPART') {
@@ -937,8 +1004,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               : result.status === 'UPLOAD_ABORTED'
                 ? 'Upload Paused / Cancelled'
                 : result.status === 'FILE_TOO_LARGE'
-                  ? 'Video Exceeds 5 GB Technical Upload Capacity'
-                  : 'Upload Failed',
+                  ? `Video Exceeds Active Upload Size Limit (${formatFileSize(activeMaxFileSizeBytes)})`
+                  : result.status === 'UPLOAD_POLICY_UNAVAILABLE' || result.status === 'UPLOAD_POLICY_INVALID'
+                    ? 'Upload Configuration Unavailable (Fail-Closed)'
+                    : 'Upload Failed',
           text: result.message,
           missingInfrastructure: result.missingInfrastructure || [],
         });
@@ -1018,80 +1087,387 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const timerPct = Math.min(100, Math.round((elapsedSec / Math.max(1, progressDenominator)) * 100));
   const remainingSec = minDurationSec > 0 ? Math.max(0, minDurationSec - elapsedSec) : 0;
   const minDurationReached = minDurationSec > 0 && elapsedSec >= minDurationSec;
+  const isActivelyRecording = recordingState === 'recording' || recordingState === 'paused';
 
-  return (
-    <div className="space-y-5">
-      {/* Top Header Bar */}
-      <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+  // Dedicated Full-Screen Camera Interface (active for pre-recording viewfinder, active recording, and metadata handoff)
+  if (showFullScreenCamera) {
+    const fullScreenCameraContent = (
+      <div
+        ref={fullScreenStageRef}
+        data-testid="fullscreen-camera-studio"
+        className="fixed inset-0 z-[9999] flex flex-col overflow-hidden bg-black text-white select-none"
+        style={{ height: '100dvh', width: '100dvw' }}
+      >
+        {/* Full-bleed live camera preview (object-contain preserves exact native frame without stretching/distortion) */}
+        <video
+          ref={liveVideoRef}
+          autoPlay
+          playsInline
+          muted
+          className={`h-full w-full bg-black object-contain ${
+            permissionState === 'granted' && recordingState !== 'inspecting' ? 'block' : 'hidden'
+          }`}
+        />
+
+        {/* ACTIVE RECORDING OVERLAY: ONLY Timer/Status + Pause/Resume + Stop */}
+        {isActivelyRecording && (
+          <>
+            {/* Minimal Recording Timer / Status Overlay (top-left, safe-area aware) */}
+            <div
+              data-testid="active-recording-timer"
+              className="pointer-events-none fixed left-4 top-4 z-20 flex items-center gap-2.5 rounded-full bg-black/65 px-3.5 py-2 backdrop-blur-md"
+              style={{
+                top: 'max(1rem, env(safe-area-inset-top))',
+                left: 'max(1rem, env(safe-area-inset-left))',
+              }}
+            >
+              {recordingState === 'recording' ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-white">
+                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+                  REC
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-amber-300">
+                  <Pause className="h-3.5 w-3.5" />
+                  PAUSED
+                </span>
+              )}
+              <span className="h-3.5 w-px bg-white/25" />
+              <span className="font-mono text-base font-bold tracking-tight text-white">
+                {formatRecordingDuration(elapsedSec)}
+              </span>
+              {minDurationSec > 0 && (
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    minDurationReached ? 'text-emerald-400' : 'text-white/70'
+                  }`}
+                >
+                  / {formatRecordingDuration(minDurationSec)}
+                </span>
+              )}
+            </div>
+
+            {pauseError && (
+              <div
+                role="status"
+                className="fixed left-1/2 top-16 z-20 max-w-xs -translate-x-1/2 rounded-xl border border-amber-400/40 bg-black/80 px-3 py-2 text-center text-[11px] font-medium text-amber-200 backdrop-blur-md"
+              >
+                {pauseError}
+              </div>
+            )}
+
+            {/* Minimal Non-Obstructive Mobile Camera Controls: Pause/Resume + Stop */}
+            <div
+              data-testid="active-recording-controls"
+              className="fixed z-20 flex items-center justify-center gap-6 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-6 py-5 portrait:inset-x-0 portrait:bottom-0 portrait:flex-row landscape:inset-y-0 landscape:right-0 landscape:w-28 landscape:flex-col landscape:bg-gradient-to-l landscape:px-3 landscape:py-6"
+              style={{
+                paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+                paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+              }}
+            >
+              {recordingState === 'recording' ? (
+                <button
+                  type="button"
+                  disabled={!pauseResumeSupported}
+                  onClick={handlePauseRecording}
+                  aria-label="Pause Recording"
+                  title={
+                    pauseResumeSupported
+                      ? 'Pause recording (paused time does not count toward duration)'
+                      : 'Pause is not supported by this browser codec'
+                  }
+                  className="flex flex-col items-center gap-1.5 disabled:opacity-40"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-white/80 bg-black/55 text-white shadow-lg backdrop-blur-md transition active:scale-95 sm:h-16 sm:w-16">
+                    <Pause className="h-6 w-6" />
+                  </span>
+                  <span className="text-[11px] font-bold tracking-wide text-white/95 drop-shadow">
+                    Pause
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleResumeRecording}
+                  aria-label="Resume Recording"
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-emerald-400 bg-emerald-500/90 text-white shadow-lg transition active:scale-95 sm:h-16 sm:w-16">
+                    <Play className="h-6 w-6 fill-current" />
+                  </span>
+                  <span className="text-[11px] font-bold tracking-wide text-emerald-300 drop-shadow">
+                    Resume
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleStopRecording}
+                aria-label="Stop Recording"
+                className="flex flex-col items-center gap-1.5"
+              >
+                <span className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-white/90 bg-rose-600 text-white shadow-xl transition active:scale-95 sm:h-[72px] sm:w-[72px]">
+                  <Square className="h-6 w-6 fill-current" />
+                </span>
+                <span className="text-[11px] font-bold tracking-wide text-white drop-shadow">
+                  Stop
+                </span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* INSPECTING METADATA TRANSITION */}
+        {recordingState === 'inspecting' && (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-black px-6 text-center">
+            <Loader2 className="h-9 w-9 animate-spin text-[#159BD7]" />
+            <p className="text-sm font-semibold text-white">Preparing video review...</p>
+          </div>
+        )}
+
+        {/* IDLE FULL-SCREEN CAMERA VIEWFINDER (No Task Header — Camera Ready / Permission Setup) */}
+        {recordingState === 'idle' && (
+          <>
+            {/* Minimal top-left Exit button + subtle camera telemetry when granted */}
+            <div
+              className="fixed left-4 top-4 z-20 flex items-center gap-2"
+              style={{
+                top: 'max(1rem, env(safe-area-inset-top))',
+                left: 'max(1rem, env(safe-area-inset-left))',
+              }}
+            >
               <button
                 type="button"
                 onClick={() => requestDiscardAction('back')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
+                aria-label="Exit Camera"
+                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-black/60 px-3.5 text-xs font-semibold text-white backdrop-blur-md transition hover:bg-black/80 active:scale-95"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> My Recording Tasks
+                <ArrowLeft className="h-4 w-4" />
+                <span>Exit</span>
               </button>
-              <Badge variant={ownershipType === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
-                {OWNERSHIP_TYPE_META[ownershipType]?.shortLabel || 'Recording Task'}
-              </Badge>
-              <Badge autoStatus>{assignment.status}</Badge>
-              {isDevDemoTask && <Badge variant="warning">DEV DEMO TASK</Badge>}
+
+              {permissionState === 'granted' && (
+                <div className="inline-flex items-center gap-2 rounded-full bg-black/55 px-3 py-2 text-[11px] font-semibold text-white/90 backdrop-blur-md">
+                  {streamMeta.width > 0 && (
+                    <span className="font-mono">
+                      {streamMeta.width}×{streamMeta.height}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1">
+                    {streamMeta.hasAudio ? (
+                      <Mic className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <MicOff className="h-3.5 w-3.5 text-amber-300" />
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
 
-            <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
-              {assignment.taskTitle}
-            </h1>
-            <p className="mt-0.5 text-xs text-slate-200/90">
-              {assignment.projectName} • {assignment.language || 'English'} • Required duration:{' '}
-              <strong>
-                {durationMeta.isConfigured
-                  ? formatConfiguredDurationLabel(minDurationSec)
-                  : 'Not Configured'}
-              </strong>
-              {maxDurationSec > 0 ? ` (max ${formatRecordingDuration(maxDurationSec)})` : ''}
-            </p>
-          </div>
+            {/* Compact Fail-Closed / Interrupted Multipart Notices (Idle Only) */}
+            {(storageStatus.checked && storageStatus.uploadPolicyLoaded === false) ||
+            !durationMeta.isConfigured ||
+            (interruptedMultipart && !recordedClip) ? (
+              <div
+                className="fixed left-1/2 top-16 z-20 w-[92vw] max-w-md -translate-x-1/2 space-y-2"
+              >
+                {storageStatus.checked && storageStatus.uploadPolicyLoaded === false && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-400/50 bg-rose-950/90 px-3.5 py-2.5 text-xs text-rose-100 backdrop-blur-md"
+                  >
+                    <strong>Upload Policy Unavailable:</strong> {storageStatus.message}
+                  </div>
+                )}
+                {!durationMeta.isConfigured && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-400/50 bg-amber-950/90 px-3.5 py-2.5 text-xs text-amber-100 backdrop-blur-md"
+                  >
+                    <strong>Duration Not Configured:</strong> {durationMeta.warning}
+                  </div>
+                )}
+                {interruptedMultipart && !recordedClip && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-950/90 px-3.5 py-2.5 text-xs text-amber-100 backdrop-blur-md">
+                    <span>
+                      Previous upload interrupted ({interruptedMultipart.completedParts?.length || 0}/
+                      {interruptedMultipart.totalParts || 0} parts).
+                    </span>
+                    <button
+                      type="button"
+                      disabled={abortingMultipart}
+                      onClick={() => handleAbortMultipartSession(interruptedMultipart.uploadSessionId)}
+                      className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+                    >
+                      {abortingMultipart ? 'Cleaning...' : 'Clean Up'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : null}
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                storageStatus.configured
-                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
-                  : 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
-              }`}
+            {/* Camera Granted -> Edge/Bottom Shutter & Switch Camera Controls */}
+            {permissionState === 'granted' ? (
+              <div
+                className="fixed z-20 flex items-center justify-center gap-7 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-6 py-5 portrait:inset-x-0 portrait:bottom-0 portrait:flex-row landscape:inset-y-0 landscape:right-0 landscape:w-28 landscape:flex-col landscape:bg-gradient-to-l landscape:px-3 landscape:py-6"
+                style={{
+                  paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+                  paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleSwitchCamera}
+                  aria-label="Switch Camera"
+                  title="Switch between front and rear camera"
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full border border-white/40 bg-black/55 text-white backdrop-blur-md transition active:scale-95">
+                    <SwitchCamera className="h-5 w-5" />
+                  </span>
+                  <span className="text-[11px] font-semibold text-white/90">
+                    {facingMode === 'user' ? 'Front' : 'Rear'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!durationMeta.isConfigured}
+                  onClick={handleStartRecording}
+                  aria-label="Start Recording"
+                  className="flex flex-col items-center gap-1.5 disabled:opacity-40"
+                >
+                  <span className="flex h-[74px] w-[74px] items-center justify-center rounded-full border-4 border-white bg-black/30 p-1.5 shadow-xl transition active:scale-95">
+                    <span className="h-full w-full rounded-full bg-rose-600" />
+                  </span>
+                  <span className="text-[11px] font-bold tracking-wide text-white drop-shadow">
+                    Start Recording
+                  </span>
+                </button>
+              </div>
+            ) : (
+              /* Camera Requesting / Denied / Error / Unsupported State inside Full-Screen Dark Stage */
+              <div className="flex h-full w-full flex-col items-center justify-center px-6 text-center">
+                {!capabilities.supported ? (
+                  <>
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-300">
+                      <AlertCircle className="h-7 w-7" />
+                    </div>
+                    <h2 className="mt-4 font-display text-lg font-bold">
+                      Browser Video Recording Unavailable
+                    </h2>
+                    <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-300">
+                      {capabilities.reason}
+                    </p>
+                  </>
+                ) : permissionState === 'requesting' ? (
+                  <>
+                    <Loader2 className="h-10 w-10 animate-spin text-[#159BD7]" />
+                    <h2 className="mt-4 font-display text-base font-bold">
+                      Opening Camera{audioRequired ? ' & Microphone' : ''}...
+                    </h2>
+                    <p className="mt-1.5 max-w-sm text-xs text-slate-300">
+                      Allow camera{audioRequired ? ' and microphone' : ''} access in your browser prompt.
+                    </p>
+                  </>
+                ) : mediaError ? (
+                  <>
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-300">
+                      <AlertTriangle className="h-7 w-7" />
+                    </div>
+                    <h2 className="mt-4 font-display text-base font-bold">{mediaError.title}</h2>
+                    <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-300">
+                      {mediaError.message}
+                    </p>
+                    <div className="mt-5">
+                      <Button
+                        size="md"
+                        variant="cta"
+                        onClick={() => startCameraPreview({ nextFacingMode: facingMode })}
+                      >
+                        <RefreshCw className="h-4 w-4" /> Retry Camera{audioRequired ? ' & Mic' : ''}
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#159BD7]/20 text-[#38BDF8]">
+                      <Video className="h-7 w-7" />
+                    </div>
+                    <h2 className="mt-4 font-display text-base font-bold">
+                      Camera Ready to Open
+                    </h2>
+                    <p className="mt-1.5 max-w-sm text-xs text-slate-300">
+                      Enable your camera{audioRequired ? ' and microphone' : ''} to start full-screen recording.
+                    </p>
+                    <div className="mt-5">
+                      <Button
+                        size="md"
+                        variant="cta"
+                        onClick={() => startCameraPreview({ nextFacingMode: facingMode })}
+                      >
+                        <Camera className="h-4 w-4" /> Enable Camera{audioRequired ? ' & Microphone' : ''}
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+
+    return typeof document !== 'undefined'
+      ? createPortal(fullScreenCameraContent, document.body)
+      : fullScreenCameraContent;
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Compact Review / Submitted Header (shown ONLY on Video Review & Already-Submitted screens — never during recording) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5EAF0] bg-white px-4 py-3.5 shadow-sm sm:px-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => requestDiscardAction('back')}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5EAF0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-slate-100"
             >
-              {storageStatus.configured ? (
-                <>
-                  <ShieldCheck className="h-3.5 w-3.5" /> Backblaze B2 Ready
-                </>
-              ) : (
-                <>
-                  <CloudOff className="h-3.5 w-3.5" /> B2 Upload Pending Setup
-                </>
-              )}
-            </span>
+              <ArrowLeft className="h-3.5 w-3.5" /> Task Instructions
+            </button>
+            <Badge autoStatus>{assignment.status}</Badge>
+            {isDevDemoTask && <Badge variant="warning">DEV DEMO TASK</Badge>}
           </div>
+          <h1 className="mt-1.5 font-display text-base font-bold tracking-tight text-[#16324F] sm:text-lg">
+            {assignment.taskTitle}
+          </h1>
+          <p className="mt-0.5 text-xs text-[#64748B]">
+            {assignment.projectName} • Required duration:{' '}
+            <strong className="text-[#16324F]">
+              {durationMeta.isConfigured
+                ? formatConfiguredDurationLabel(minDurationSec)
+                : 'Not Configured'}
+            </strong>
+            {maxDurationSec > 0 ? ` (max ${formatRecordingDuration(maxDurationSec)})` : ''}
+          </p>
         </div>
       </div>
 
-      {/* Browser Compatibility Error */}
-      {!capabilities.supported && (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800"
-        >
-          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+      {/* Fail-Closed Upload Policy Warning */}
+      {storageStatus.checked && storageStatus.uploadPolicyLoaded === false && (
+        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           <div>
-            <div className="font-bold">Browser Video Recording Unavailable</div>
-            <p className="mt-1 leading-relaxed">{capabilities.reason}</p>
+            <div className="font-bold">Video Upload Configuration Unavailable (Fail-Closed)</div>
+            <p className="mt-0.5 leading-relaxed">{storageStatus.message}</p>
           </div>
         </div>
       )}
 
       {/* Honest Cloudflare Worker + Backblaze B2 Storage Readiness Notice */}
-      {storageStatus.checked && !storageStatus.configured && (
+      {storageStatus.checked && storageStatus.uploadPolicyLoaded !== false && !storageStatus.configured && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-amber-900">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div className="space-y-1">
@@ -1099,32 +1475,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               Recording Engine Ready • Cloudflare Worker &amp; Backblaze B2 Pending Configuration
             </div>
             <p className="leading-relaxed text-amber-800">
-              You can test camera permissions, record, pause/resume, preview playback, validate requirements, and download a local backup now. Permanent private upload to Backblaze B2 will activate once <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">workers/futurezar-api</code> is deployed and <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">VITE_VIDEO_API_BASE_URL</code> is configured.
+              You can review playback, validate requirements, and download a local backup now. Permanent private upload to Backblaze B2 requires <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">workers/futurezar-api</code> and <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">VITE_VIDEO_API_BASE_URL</code>.
             </p>
           </div>
-        </div>
-      )}
-
-      {/* Browser Refresh / Interrupted Multipart Upload Recovery Banner */}
-      {interruptedMultipart && !recordedClip && !alreadySubmitted && (
-        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950 sm:flex-row sm:items-center">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <div>
-              <div className="font-bold">Previous Multipart Upload Interrupted (Browser Refresh Detected)</div>
-              <p className="mt-0.5 leading-relaxed text-amber-900">
-                An unfinished upload ({interruptedMultipart.completedParts?.length || 0} of {interruptedMultipart.totalParts || 0} parts) was interrupted before completion. Because browser memory clears local video clips on page refresh, clean up the abandoned upload session and record again.
-              </p>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={abortingMultipart}
-            onClick={() => handleAbortMultipartSession(interruptedMultipart.uploadSessionId)}
-          >
-            {abortingMultipart ? 'Cleaning Up...' : 'Abort Abandoned Upload'}
-          </Button>
         </div>
       )}
 
@@ -1239,20 +1592,14 @@ export default function CandidateTaskRecorderPage({ authUid }) {
           )}
         </Card>
       ) : (
-        /* Main Responsive Studio Grid: Recorder (7 cols) + Instructions & Specs (5 cols) */
+        /* Existing Video Review & Submission Grid: Playback + Validation (7 cols) + Instructions & Specs (5 cols) */
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* LEFT: Camera Preview / Recorded Video Player & Controls */}
+          {/* LEFT: Recorded Video Player & Controls */}
           <div className="space-y-4 lg:col-span-7">
             <Card className="overflow-hidden p-0">
-              {/* Stage Viewport */}
-              <div
-                className={`relative w-full overflow-hidden rounded-2xl bg-[#0F2338] ${
-                  permissionState === 'granted' || recordingState === 'recorded'
-                    ? 'aspect-video'
-                    : 'min-h-[270px] sm:aspect-video sm:flex sm:items-center sm:justify-center'
-                }`}
-              >
-                {recordingState === 'recorded' && recordedClip ? (
+              {/* Review Video Viewport */}
+              <div className="relative aspect-video w-full overflow-hidden rounded-t-2xl bg-black">
+                {recordedClip && (
                   <video
                     key={recordedClip.url}
                     src={recordedClip.url}
@@ -1260,121 +1607,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     playsInline
                     className="h-full w-full bg-black object-contain"
                   />
-                ) : (
-                  <>
-                    <video
-                      ref={liveVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className={`h-full w-full object-cover ${
-                        permissionState === 'granted' ? 'block' : 'hidden'
-                      }`}
-                    />
-
-                    {/* Overlay Badges when Camera Active */}
-                    {permissionState === 'granted' && (
-                      <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          {recordingState === 'recording' ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600/95 px-3 py-1 text-xs font-bold text-white shadow">
-                              <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> REC
-                            </span>
-                          ) : recordingState === 'paused' ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/95 px-3 py-1 text-xs font-bold text-white shadow">
-                              <Pause className="h-3 w-3" /> PAUSED
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
-                              <Camera className="h-3.5 w-3.5 text-[#159BD7]" /> LIVE PREVIEW
-                            </span>
-                          )}
-
-                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
-                            {streamMeta.hasAudio ? (
-                              <>
-                                <Mic className="h-3 w-3 text-emerald-400" /> Mic Ready
-                              </>
-                            ) : (
-                              <>
-                                <MicOff className="h-3 w-3 text-amber-300" /> No Mic
-                              </>
-                            )}
-                          </span>
-                        </div>
-
-                        <div className="rounded-full bg-slate-900/80 px-3 py-1 font-mono text-sm font-bold text-white backdrop-blur-sm">
-                          {formatRecordingDuration(elapsedSec)}{' '}
-                          <span className="text-xs font-normal text-slate-300">
-                            / {formatRecordingDuration(minDurationSec)}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Initial / Permission Denied / Error Placeholder */}
-                    {permissionState !== 'granted' && (
-                      <div className="flex min-h-[270px] w-full flex-col items-center justify-center px-5 py-7 text-center text-white sm:h-full sm:min-h-0">
-                        {permissionState === 'requesting' ? (
-                          <>
-                            <Loader2 className="h-10 w-10 animate-spin text-[#159BD7]" />
-                            <h2 className="mt-3 font-display text-base font-bold">
-                              Requesting Camera &amp; Microphone Access...
-                            </h2>
-                            <p className="mt-1 max-w-sm text-xs text-slate-300">
-                              Click <strong>Allow</strong> in your browser permission prompt to start the live preview.
-                            </p>
-                          </>
-                        ) : mediaError ? (
-                          <>
-                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-300">
-                              <AlertTriangle className="h-6 w-6" />
-                            </div>
-                            <h2 className="mt-3 font-display text-base font-bold">{mediaError.title}</h2>
-                            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                              {mediaError.message}
-                            </p>
-                            <div className="mt-4">
-                              <Button
-                                size="sm"
-                                variant="cta"
-                                onClick={() => startCameraPreview({ nextFacingMode: facingMode })}
-                                disabled={!capabilities.supported}
-                              >
-                                <RefreshCw className="h-4 w-4" /> Retry Camera &amp; Mic
-                              </Button>
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#159BD7]/20 text-[#38BDF8]">
-                              <Video className="h-7 w-7" />
-                            </div>
-                            <h2 className="mt-3 font-display text-base font-bold sm:text-lg">
-                              Ready to Record Your Task
-                            </h2>
-                            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                              Enable your camera{audioRequired ? ' and microphone' : ''} to preview framing, lighting, and audio before recording begins.
-                            </p>
-                            <div className="mt-5">
-                              <Button
-                                size="md"
-                                variant="cta"
-                                onClick={() => startCameraPreview({ nextFacingMode: facingMode })}
-                                disabled={!capabilities.supported}
-                              >
-                                <Camera className="h-4 w-4" /> Enable Camera{audioRequired ? ' & Microphone' : ''}
-                              </Button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </>
                 )}
               </div>
 
-              {/* Recording Timer Progress Bar */}
+              {/* Recorded Duration Summary Bar */}
               <div className="border-t border-[#E5EAF0] bg-[#F8FAFC] px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#475569]">
                   <span className="inline-flex items-center gap-1.5">
@@ -1387,10 +1623,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     )}
                   </span>
                   <span>
-                    Required: <strong>{formatRecordingDuration(minDurationSec)}</strong> • Remaining:{' '}
-                    <strong className={minDurationReached ? 'text-emerald-700' : 'text-[#FF8A35]'}>
-                      {formatRecordingDuration(remainingSec)}
-                    </strong>
+                    Required: <strong>{formatRecordingDuration(minDurationSec)}</strong>
                     {attemptMeta.attemptNumber > 0 && (
                       <span className="ml-2 text-[#64748B]">
                         • Attempt #{attemptMeta.attemptNumber}
@@ -1406,99 +1639,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                     style={{ width: `${timerPct}%` }}
                   />
                 </div>
-                {pauseError && (
-                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
-                    {pauseError}
-                  </div>
-                )}
-                {recordingState === 'inspecting' && (
-                  <div className="mt-2 flex items-center gap-2 text-[11px] font-semibold text-[#159BD7]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Inspecting recorded video metadata duration...</span>
-                  </div>
-                )}
               </div>
 
-              {/* Control Bar */}
+              {/* Review Action Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E5EAF0] bg-white p-4">
-                {recordingState === 'idle' && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {permissionState === 'granted' ? (
-                        <>
-                          <Button variant="cta" size="sm" onClick={handleStartRecording}>
-                            <Circle className="h-3.5 w-3.5 fill-current" /> Start Recording
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={handleSwitchCamera}
-                            title="Switch between front and rear camera"
-                          >
-                            <SwitchCamera className="h-4 w-4" />
-                            <span>
-                              Switch Camera ({facingMode === 'user' ? 'Front' : 'Rear'})
-                            </span>
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => startCameraPreview({ nextFacingMode: facingMode })}
-                          disabled={!capabilities.supported || permissionState === 'requesting'}
-                        >
-                          <Camera className="h-4 w-4" />
-                          {permissionState === 'requesting' ? 'Requesting...' : 'Enable Camera'}
-                        </Button>
-                      )}
-                    </div>
-                    {permissionState === 'granted' && streamMeta.width > 0 && (
-                      <span className="text-[11px] font-medium text-[#64748B]">
-                        {streamMeta.width}×{streamMeta.height}
-                      </span>
-                    )}
-                  </>
-                )}
-
-                {(recordingState === 'recording' || recordingState === 'paused') && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {recordingState === 'recording' ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={!pauseResumeSupported}
-                          onClick={handlePauseRecording}
-                          title={
-                            pauseResumeSupported
-                              ? 'Pause recording (paused time does not count toward duration)'
-                              : 'Pause is not supported by this browser codec'
-                          }
-                        >
-                          <Pause className="h-4 w-4" /> Pause
-                        </Button>
-                      ) : (
-                        <Button variant="primary" size="sm" onClick={handleResumeRecording}>
-                          <Play className="h-4 w-4" /> Resume
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        className="bg-rose-600 text-white hover:bg-rose-700"
-                        onClick={handleStopRecording}
-                      >
-                        <Square className="h-3.5 w-3.5 fill-current" /> Stop Recording
-                      </Button>
-                    </div>
-                    <span className="text-[11px] font-semibold text-[#64748B]">
-                      {minDurationReached
-                        ? 'Minimum duration met — stop whenever ready'
-                        : `Record at least ${formatRecordingDuration(minDurationSec - elapsedSec)} more`}
-                    </span>
-                  </>
-                )}
-
                 {recordingState === 'recorded' && recordedClip && (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1801,7 +1945,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                       • <strong>Preferred Format / FPS:</strong> {req.videoFormat || 'MP4 (H.264)'} • {req.fps || '30 fps'}
                     </li>
                     <li>
-                      • <strong>Technical Upload Capacity:</strong> {formatFileSize(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES)} (Multipart Upload)
+                      • <strong>Active Maximum File Size:</strong>{' '}
+                      {activeMaxFileSizeBytes > 0
+                        ? `${formatFileSize(activeMaxFileSizeBytes)} (Multipart Upload • Min duration: 1 minute)`
+                        : 'Unavailable (Upload Policy Error)'}
                     </li>
                     {assignment.deadline && (
                       <li>

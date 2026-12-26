@@ -542,15 +542,21 @@ service cloud.firestore {
 
     // -------------------------------------------------------------------------
     // 6. system_config/{configId} — Platform Governance (Super Admin Write Only)
-    //    `recording_restriction_presets` is strictly Super Admin-only for
-    //    create, read, update, and delete.
+    //    `recording_restriction_presets` and `video_upload_settings` are strictly
+    //    Super Admin-only for create, read, update, and delete.
     // -------------------------------------------------------------------------
     match /system_config/recording_restriction_presets {
       allow read, create, update, delete: if isSuperAdmin();
     }
 
+    match /system_config/video_upload_settings {
+      allow read, create, update, delete: if isSuperAdmin();
+    }
+
     match /system_config/{configId} {
-      allow read: if configId != 'recording_restriction_presets' && isAdminOrAbove();
+      allow read: if configId != 'recording_restriction_presets'
+        && configId != 'video_upload_settings'
+        && isAdminOrAbove();
       allow write: if isSuperAdmin();
     }
 
@@ -1647,6 +1653,22 @@ service cloud.firestore {
     //       `qcStatus == 'PENDING_QC'` and `approvalStatus == 'Pending'`.
     //     - Candidate can NEVER edit QC status, approval status, admin fields, or overwrite/delete.
     // -------------------------------------------------------------------------
+    // Authoritative central upload limit lookup for `dataset_video_submissions`:
+    // - Uses `system_config/video_upload_settings.maxFileSizeBytes` when configured (1 MB .. 10 TB).
+    // - Fails CLOSED (returns 0) if the config document exists with an invalid/corrupted value.
+    // - Defaults to initial 10 GB (10,737,418,240 bytes) before first Super Admin customization.
+    function configuredMaxVideoFileSizeBytes() {
+      return exists(/databases/$(database)/documents/system_config/video_upload_settings)
+        ? (
+            get(/databases/$(database)/documents/system_config/video_upload_settings).data.get('maxFileSizeBytes', 0) is number
+            && get(/databases/$(database)/documents/system_config/video_upload_settings).data.get('maxFileSizeBytes', 0) >= 1048576
+            && get(/databases/$(database)/documents/system_config/video_upload_settings).data.get('maxFileSizeBytes', 0) <= 10995116277760
+              ? get(/databases/$(database)/documents/system_config/video_upload_settings).data.maxFileSizeBytes
+              : 0
+          )
+        : 10737418240;
+    }
+
     match /dataset_video_submissions/{submissionId} {
       allow get: if isSuperAdmin()
         || hasStaffPermission('qc.review')
@@ -1692,9 +1714,9 @@ service cloud.firestore {
         && request.resource.data.mimeType.matches('^video/(webm|mp4|quicktime)(;.*)?$')
         && request.resource.data.fileSizeBytes is number
         && request.resource.data.fileSizeBytes >= 1
-        && request.resource.data.fileSizeBytes <= 5368709120
+        && request.resource.data.fileSizeBytes <= configuredMaxVideoFileSizeBytes()
         && request.resource.data.durationSec is number
-        && request.resource.data.durationSec > 0
+        && request.resource.data.durationSec >= 60
         && request.resource.data.durationSec <= 7200
         && (
           !('requiredDurationSeconds' in get(/databases/$(database)/documents/dataset_task_assignments/$(submissionId)).data)

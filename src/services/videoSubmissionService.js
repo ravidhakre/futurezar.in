@@ -144,6 +144,7 @@ export async function submitTaskVideoRecording({
   recording,
   candidateNotes = '',
   storageAdapter = createBackblazeB2StorageAdapter(),
+  maxFileSizeBytes,
   onUploadProgress,
   onStageChange,
   signal,
@@ -181,12 +182,13 @@ export async function submitTaskVideoRecording({
     }
   }
 
-  // 2. Validate recording + ownership + task status + duplicate guard
+  // 2. Validate recording + ownership + task status + duplicate guard + active upload limit
   const validation = validateRecordedVideo({
     assignment,
     currentUserUid: actor.uid,
     existingSubmission,
     recording,
+    ...(maxFileSizeBytes !== undefined ? { maxFileSizeBytes } : {}),
   });
 
   if (!validation.valid) {
@@ -219,6 +221,7 @@ export async function submitTaskVideoRecording({
     },
     idToken,
     getIdToken,
+    ...(maxFileSizeBytes !== undefined ? { maxFileSizeBytes } : {}),
     onProgress: onUploadProgress,
     onStageChange,
     signal,

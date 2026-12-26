@@ -615,8 +615,8 @@ describe('FutureZar Phase 7 — Candidate Project/Task Navigation, Configurable 
     expect(crossCand.status).toBe(403);
 
     // 3. Small valid file (5 KB with valid 905s duration) is ACCEPTED (zero arbitrary min bitrate/size restriction),
-    //    while files exceeding the 5 GB technical upload capacity are REJECTED with FILE_TOO_LARGE
-    const over5Gb = await handleWorkerRequest(
+    //    while files exceeding the 10 GB default upload capacity are REJECTED with FILE_TOO_LARGE
+    const over10Gb = await handleWorkerRequest(
       new Request('https://api.futurezar.ai/api/b2-presign', {
         method: 'POST',
         headers: { Authorization: 'Bearer tok1', 'Content-Type': 'application/json' },
@@ -626,15 +626,15 @@ describe('FutureZar Phase 7 — Candidate Project/Task Navigation, Configurable 
           taskId: 'task-15m',
           ownershipType: 'FUTUREZAR_OWNED_DATASET',
           contentType: 'video/mp4',
-          fileSizeBytes: 5 * 1024 * 1024 * 1024 + 1,
+          fileSizeBytes: 10 * 1024 * 1024 * 1024 + 1,
           durationSec: 905,
         }),
       }),
       TEST_ENV,
       { verifyToken: verifyCand1, firestore, generateB2PresignedUrl: mockPresign, now }
     );
-    expect(over5Gb.status).toBe(400);
-    expect((await over5Gb.json()).status).toBe('FILE_TOO_LARGE');
+    expect(over10Gb.status).toBe(400);
+    expect((await over10Gb.json()).status).toBe('FILE_TOO_LARGE');
 
     const smallValidFile = await handleWorkerRequest(
       new Request('https://api.futurezar.ai/api/b2-presign', {

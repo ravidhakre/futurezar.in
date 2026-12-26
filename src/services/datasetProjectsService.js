@@ -86,6 +86,107 @@ export const DEFAULT_RECORDING_REQUIREMENTS = {
   notes: '',
 };
 
+export const BYTES_PER_GB = 1024 * 1024 * 1024;
+export const DEFAULT_MAX_VIDEO_FILE_SIZE_GB = 10;
+export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = DEFAULT_MAX_VIDEO_FILE_SIZE_GB * BYTES_PER_GB; // 10,737,418,240 bytes
+export const MIN_CONFIGURABLE_UPLOAD_GB = 0.01; // ~10 MB safe lower bound (rules enforce >= 1 MB)
+export const MAX_B2_UPLOAD_CEILING_GB = 10240; // 10 TB documented Backblaze B2 large-file ceiling
+export const MAX_B2_UPLOAD_CEILING_BYTES = MAX_B2_UPLOAD_CEILING_GB * BYTES_PER_GB; // 10,995,116,277,760 bytes
+export const MIN_VIDEO_DURATION_SECONDS = 60; // Retained 1-minute minimum actual video duration
+
+export function validateVideoUploadConfigInput(rawMaxGb) {
+  const num = Number(rawMaxGb);
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      valid: false,
+      error: 'Maximum Video File Size (GB) must be a positive number.',
+    };
+  }
+  if (num < MIN_CONFIGURABLE_UPLOAD_GB) {
+    return {
+      valid: false,
+      error: `Maximum Video File Size must be at least ${MIN_CONFIGURABLE_UPLOAD_GB} GB.`,
+    };
+  }
+  if (num > MAX_B2_UPLOAD_CEILING_GB) {
+    return {
+      valid: false,
+      error: `Maximum Video File Size cannot exceed Backblaze B2's documented technical ceiling of 10 TB (${MAX_B2_UPLOAD_CEILING_GB.toLocaleString()} GB).`,
+    };
+  }
+  const roundedGb = Math.round(num * 1000) / 1000;
+  const maxFileSizeBytes = Math.round(roundedGb * BYTES_PER_GB);
+  if (maxFileSizeBytes > MAX_B2_UPLOAD_CEILING_BYTES || maxFileSizeBytes < 1048576) {
+    return {
+      valid: false,
+      error: 'Calculated byte limit is outside supported Backblaze B2 bounds (1 MB to 10 TB).',
+    };
+  }
+  return {
+    valid: true,
+    maxVideoFileSizeGb: roundedGb,
+    maxFileSizeBytes,
+  };
+}
+
+export function normalizeVideoUploadConfig(raw = null) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      configured: false,
+      source: 'default_initial_10gb',
+      maxVideoFileSizeGb: DEFAULT_MAX_VIDEO_FILE_SIZE_GB,
+      maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
+      minDurationSeconds: MIN_VIDEO_DURATION_SECONDS,
+      updatedAtIso: '',
+      updatedByUid: '',
+      updatedByEmail: '',
+      updatedByName: '',
+    };
+  }
+
+  const rawBytes = Number(raw.maxFileSizeBytes);
+  const rawGb = Number(raw.maxVideoFileSizeGb);
+  const validBytes =
+    Number.isFinite(rawBytes) && rawBytes >= 1048576 && rawBytes <= MAX_B2_UPLOAD_CEILING_BYTES
+      ? Math.round(rawBytes)
+      : Number.isFinite(rawGb) && rawGb >= MIN_CONFIGURABLE_UPLOAD_GB && rawGb <= MAX_B2_UPLOAD_CEILING_GB
+        ? Math.round(rawGb * BYTES_PER_GB)
+        : 0;
+
+  if (validBytes <= 0) {
+    return {
+      configured: true,
+      invalid: true,
+      source: 'invalid_firestore_config',
+      maxVideoFileSizeGb: 0,
+      maxFileSizeBytes: 0,
+      minDurationSeconds: MIN_VIDEO_DURATION_SECONDS,
+      updatedAtIso: String(raw.updatedAtIso || ''),
+      updatedByUid: String(raw.updatedByUid || ''),
+      updatedByEmail: String(raw.updatedByEmail || ''),
+      updatedByName: String(raw.updatedByName || ''),
+    };
+  }
+
+  const resolvedGb =
+    Number.isFinite(rawGb) && rawGb > 0
+      ? Math.round(rawGb * 1000) / 1000
+      : Math.round((validBytes / BYTES_PER_GB) * 1000) / 1000;
+
+  return {
+    configured: true,
+    invalid: false,
+    source: 'firestore_system_config',
+    maxVideoFileSizeGb: resolvedGb,
+    maxFileSizeBytes: validBytes,
+    minDurationSeconds: MIN_VIDEO_DURATION_SECONDS,
+    updatedAtIso: String(raw.updatedAtIso || ''),
+    updatedByUid: String(raw.updatedByUid || ''),
+    updatedByEmail: String(raw.updatedByEmail || ''),
+    updatedByName: String(raw.updatedByName || ''),
+  };
+}
+
 export const DEFAULT_RESTRICTION_POLICY = {
   enabled: true,
   presetId: 'preset-strict-1080p',
@@ -1011,6 +1112,64 @@ export async function saveRecordingRestrictionPresets(presets = []) {
   });
 
   return { ok: true, presets: sanitized };
+}
+
+/**
+ * Super Admin-only central Video Upload Configuration writer (`system_config/video_upload_settings`).
+ * Enforces positive values up to Backblaze B2's 10 TB technical ceiling and logs an immutable audit entry
+ * containing old value, new value, admin UID, and timestamp.
+ */
+export async function saveVideoUploadConfiguration({
+  maxVideoFileSizeGb,
+  previousConfig = null,
+  updatedByName = '',
+  firestoreDb = db,
+  authInstance = auth,
+} = {}) {
+  if (!firestoreDb) throw new Error('Cloud Firestore is not initialized.');
+  const actor = authInstance?.currentUser;
+  if (!actor) throw new Error('Super Admin authentication required.');
+
+  const check = validateVideoUploadConfigInput(maxVideoFileSizeGb);
+  if (!check.valid) {
+    throw new Error(check.error);
+  }
+
+  const prevNormalized = normalizeVideoUploadConfig(previousConfig);
+  const nowIso = new Date().toISOString();
+  const payload = {
+    maxVideoFileSizeGb: check.maxVideoFileSizeGb,
+    maxFileSizeBytes: check.maxFileSizeBytes,
+    minDurationSeconds: MIN_VIDEO_DURATION_SECONDS,
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email || '',
+    updatedByName: String(updatedByName || actor.displayName || actor.email || 'Super Admin').trim().slice(0, 120),
+    updatedAtIso: nowIso,
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(doc(firestoreDb, 'system_config', 'video_upload_settings'), payload, { merge: true });
+
+  await logPlatformActivity({
+    action: 'DATASET_VIDEO_UPLOAD_CONFIG_UPDATED',
+    targetCollection: 'system_config',
+    targetId: 'video_upload_settings',
+    summary: `Updated Maximum Video File Size from ${prevNormalized.maxVideoFileSizeGb} GB to ${check.maxVideoFileSizeGb} GB (${check.maxFileSizeBytes.toLocaleString()} bytes).`,
+    metadata: {
+      oldMaxVideoFileSizeGb: prevNormalized.maxVideoFileSizeGb,
+      oldMaxFileSizeBytes: prevNormalized.maxFileSizeBytes,
+      newMaxVideoFileSizeGb: check.maxVideoFileSizeGb,
+      newMaxFileSizeBytes: check.maxFileSizeBytes,
+      adminUid: actor.uid,
+      adminEmail: actor.email || '',
+      updatedAtIso: nowIso,
+    },
+  });
+
+  return {
+    ok: true,
+    config: normalizeVideoUploadConfig(payload),
+  };
 }
 
 /**

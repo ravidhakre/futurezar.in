@@ -30,6 +30,7 @@ import { verifyFirebaseIdToken } from './firebaseAuth.js';
 import {
   ALLOWED_VIDEO_MIME_TYPES,
   B2_DEFAULT_MULTIPART_PART_SIZE_BYTES,
+  B2_MAX_LARGE_FILE_BYTES,
   B2_MIN_MULTIPART_PART_SIZE_BYTES,
   abortB2MultipartUpload,
   buildSafeB2ObjectKey,
@@ -39,6 +40,7 @@ import {
   generateB2PresignedUrl,
   getB2Config,
   initiateB2MultipartUpload,
+  inspectB2KeyCapabilities,
   verifyB2ObjectExists,
 } from './b2Signer.js';
 import {
@@ -47,9 +49,13 @@ import {
 } from './firestoreRest.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB cap — prevents binary video streaming through Worker
-const MAX_MULTIPART_COMPLETE_JSON_BYTES = 128 * 1024; // 128 KB cap — allows up to ~1,500+ part ETags in JSON only
-const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB configurable technical upload capacity
-const MIN_VIDEO_FILE_SIZE_BYTES = 1; // Non-empty file guard only — zero arbitrary minimum bitrate/size restrictions
+const MAX_MULTIPART_COMPLETE_JSON_BYTES = 768 * 1024; // 768 KB cap — supports up to 10,000 part ETags in JSON only
+const DEFAULT_MAX_VIDEO_FILE_SIZE_GB = 10;
+const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = DEFAULT_MAX_VIDEO_FILE_SIZE_GB * 1024 * 1024 * 1024; // 10 GB (10,737,418,240 bytes) initial default
+const MIN_CONFIGURABLE_FILE_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB lowest configurable admin limit
+const MAX_PROVIDER_FILE_SIZE_BYTES = B2_MAX_LARGE_FILE_BYTES; // 10 TB Backblaze B2 large-file ceiling
+const MIN_VIDEO_FILE_SIZE_BYTES = 1; // Non-empty file guard only — zero arbitrary minimum file-size restriction
+const MIN_RECORDING_DURATION_SECONDS = 60; // Retained 1-minute minimum actual video duration
 const DEFAULT_MULTIPART_SESSION_TTL_SECONDS = 4 * 3600; // 4-hour session window for large resumable mobile uploads
 const MAX_SIGN_PART_BATCH_SIZE = 25;
 const MAX_BULK_EXPORT_BATCH_SIZE = 50;
@@ -58,8 +64,97 @@ const PRESIGN_ELIGIBLE_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revisi
 const DURATION_ROUNDING_TOLERANCE_SEC = 2;
 
 function formatCapacityGb(bytes) {
-  const gb = Number(bytes || 0) / (1024 * 1024 * 1024);
-  return gb >= 1 ? `${Number(gb.toFixed(2))} GB` : `${Math.round(Number(bytes || 0) / (1024 * 1024))} MB`;
+  const n = Number(bytes || 0);
+  const tb = n / (1024 * 1024 * 1024 * 1024);
+  if (tb >= 1) return `${Number(tb.toFixed(2))} TB`;
+  const gb = n / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${Number(gb.toFixed(2))} GB`;
+  return `${Number((n / (1024 * 1024)).toFixed(2))} MB`;
+}
+
+/**
+ * Loads the authoritative Video Upload Configuration from Firestore (`system_config/video_upload_settings`).
+ * - NEVER trusts a limit supplied by the browser.
+ * - Takes effect immediately when Super Admin updates the setting (zero Worker redeployment required).
+ * - Fails CLOSED if Firestore is unreachable or the stored configuration document is invalid/corrupted.
+ */
+async function loadAuthoritativeUploadPolicy(firestore, env = {}) {
+  const envDefaultRaw = Number(
+    env.DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES || env.MAX_VIDEO_FILE_SIZE_BYTES || DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES
+  );
+  const fallbackBytes =
+    Number.isFinite(envDefaultRaw) &&
+    envDefaultRaw >= MIN_CONFIGURABLE_FILE_SIZE_BYTES &&
+    envDefaultRaw <= MAX_PROVIDER_FILE_SIZE_BYTES
+      ? Math.round(envDefaultRaw)
+      : DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES;
+
+  if (!firestore || !firestore.configured) {
+    return {
+      ok: true,
+      maxFileSizeBytes: fallbackBytes,
+      maxVideoFileSizeGb: Number((fallbackBytes / (1024 * 1024 * 1024)).toFixed(4)),
+      minDurationSeconds: MIN_RECORDING_DURATION_SECONDS,
+      source: 'default_initial_10gb',
+      updatedAtIso: '',
+    };
+  }
+
+  let configDoc;
+  try {
+    configDoc = await firestore.getDoc('system_config', 'video_upload_settings');
+  } catch {
+    return {
+      ok: false,
+      status: 'UPLOAD_POLICY_UNAVAILABLE',
+      httpStatus: 503,
+      message:
+        'Unable to load authoritative Video Upload Configuration from Firestore. Uploads are paused fail-closed until configuration is reachable.',
+    };
+  }
+
+  if (!configDoc) {
+    return {
+      ok: true,
+      maxFileSizeBytes: fallbackBytes,
+      maxVideoFileSizeGb: Number((fallbackBytes / (1024 * 1024 * 1024)).toFixed(4)),
+      minDurationSeconds: MIN_RECORDING_DURATION_SECONDS,
+      source: 'default_initial_10gb',
+      updatedAtIso: '',
+    };
+  }
+
+  const rawBytes = Number(configDoc.maxFileSizeBytes);
+  const rawGb = Number(configDoc.maxVideoFileSizeGb);
+  const resolvedBytes =
+    Number.isFinite(rawBytes) && rawBytes > 0
+      ? Math.round(rawBytes)
+      : Number.isFinite(rawGb) && rawGb > 0
+        ? Math.round(rawGb * 1024 * 1024 * 1024)
+        : NaN;
+
+  if (
+    !Number.isFinite(resolvedBytes) ||
+    resolvedBytes < MIN_CONFIGURABLE_FILE_SIZE_BYTES ||
+    resolvedBytes > MAX_PROVIDER_FILE_SIZE_BYTES
+  ) {
+    return {
+      ok: false,
+      status: 'UPLOAD_POLICY_INVALID',
+      httpStatus: 503,
+      message:
+        'Stored Video Upload Configuration in Firestore is invalid or outside Backblaze B2 limits (1 MB to 10 TB). Uploads are blocked fail-closed until Super Admin updates Video Upload Configuration.',
+    };
+  }
+
+  return {
+    ok: true,
+    maxFileSizeBytes: resolvedBytes,
+    maxVideoFileSizeGb: Number((resolvedBytes / (1024 * 1024 * 1024)).toFixed(4)),
+    minDurationSeconds: MIN_RECORDING_DURATION_SECONDS,
+    source: 'firestore_system_config',
+    updatedAtIso: String(configDoc.updatedAtIso || configDoc.updatedAt || ''),
+  };
 }
 
 function resolveAuthoritativeRequiredDurationSec(assignment, task) {
@@ -73,10 +168,10 @@ function resolveAuthoritativeRequiredDurationSec(assignment, task) {
   ];
   for (const val of candidates) {
     if (Number.isFinite(val) && val > 0) {
-      return Math.round(val);
+      return Math.max(MIN_RECORDING_DURATION_SECONDS, Math.round(val));
     }
   }
-  return 0;
+  return MIN_RECORDING_DURATION_SECONDS;
 }
 
 function sanitizeAttemptSummary(raw) {
@@ -269,7 +364,6 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
 
   const b2Cfg = getB2Config(env);
   const fbCfg = getFirebaseServiceAccountConfig(env);
-  const maxFileSizeBytes = Number(env.MAX_VIDEO_FILE_SIZE_BYTES || DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES);
   const putTtl = Number(env.PRESIGN_PUT_TTL_SECONDS || 900);
   const getTtl = Number(env.PRESIGN_GET_TTL_SECONDS || 300);
   const downloadTtl = Number(env.PRESIGN_DOWNLOAD_TTL_SECONDS || 180);
@@ -280,32 +374,62 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     B2_MIN_MULTIPART_PART_SIZE_BYTES,
     Number(env.MULTIPART_PART_SIZE_BYTES || B2_DEFAULT_MULTIPART_PART_SIZE_BYTES)
   );
+  const firestoreForHealth =
+    deps.firestore ||
+    createFirestoreRestClient({
+      env,
+      fetchImpl: deps.fetchImpl || fetch,
+    });
 
   // ==========================================================================
   // A. GET /api/health
   // ==========================================================================
   if (method === 'GET' && pathname === '/api/health') {
     const missingConfiguration = [...b2Cfg.missing, ...fbCfg.missing];
-    const ready = b2Cfg.configured && fbCfg.configured;
+    const policy =
+      fbCfg.configured || deps.firestore
+        ? await loadAuthoritativeUploadPolicy(firestoreForHealth, env)
+        : await loadAuthoritativeUploadPolicy(null, env);
+    const checkB2 = url.searchParams.get('checkB2') === '1';
+    const b2Capabilities =
+      checkB2 && b2Cfg.configured
+        ? await (deps.inspectB2KeyCapabilities || inspectB2KeyCapabilities)(b2Cfg, {
+            fetchImpl: deps.fetchImpl || fetch,
+          })
+        : undefined;
+    const ready = b2Cfg.configured && fbCfg.configured && policy.ok;
     return jsonResponse(
       {
         ok: true,
-        status: ready ? 'READY' : 'STORAGE_NOT_CONFIGURED',
+        status: !b2Cfg.configured || !fbCfg.configured
+          ? 'STORAGE_NOT_CONFIGURED'
+          : policy.ok
+            ? 'READY'
+            : policy.status,
         environment: String(env.ENVIRONMENT || 'production'),
         provider: 'backblaze_b2',
         backend: 'cloudflare_workers',
         b2Configured: b2Cfg.configured,
         bucketConfigured: Boolean(b2Cfg.bucket),
+        ...(b2Capabilities ? { b2Capabilities } : {}),
         firebaseConfigured: fbCfg.configured,
         firebaseAuthVerificationReady: true,
         configured: ready,
         multipartSupported: true,
         defaultPartSizeBytes: preferredPartSizeBytes,
-        maxFileSizeBytes,
+        uploadPolicyLoaded: policy.ok,
+        uploadPolicySource: policy.ok ? policy.source : 'error',
+        uploadPolicyUpdatedAtIso: policy.ok ? policy.updatedAtIso : '',
+        maxFileSizeBytes: policy.ok ? policy.maxFileSizeBytes : 0,
+        maxVideoFileSizeGb: policy.ok ? policy.maxVideoFileSizeGb : 0,
+        minDurationSeconds: MIN_RECORDING_DURATION_SECONDS,
+        providerCeilingBytes: MAX_PROVIDER_FILE_SIZE_BYTES,
         missingConfiguration,
-        message: ready
-          ? 'Cloudflare Worker API, Firebase verification, and Backblaze B2 private storage are ready.'
-          : 'Cloudflare Worker is online, but required server secrets (B2 and/or Firebase service account) are not configured yet.',
+        message: !policy.ok
+          ? policy.message
+          : ready
+            ? 'Cloudflare Worker API, Firebase verification, and Backblaze B2 private storage are ready.'
+            : 'Cloudflare Worker is online, but required server secrets (B2 and/or Firebase service account) are not configured yet.',
       },
       200,
       request,
@@ -343,12 +467,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
   }
 
-  const firestore =
-    deps.firestore ||
-    createFirestoreRestClient({
-      env,
-      fetchImpl: deps.fetchImpl || fetch,
-    });
+  const firestore = firestoreForHealth;
   const signPresignedUrl = deps.generateB2PresignedUrl || generateB2PresignedUrl;
   const checkB2Head = deps.verifyB2ObjectExists || verifyB2ObjectExists;
   const initB2Multipart = deps.initiateB2MultipartUpload || initiateB2MultipartUpload;
@@ -356,6 +475,36 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   const finishB2Multipart = deps.completeB2MultipartUpload || completeB2MultipartUpload;
   const cancelB2Multipart = deps.abortB2MultipartUpload || abortB2MultipartUpload;
   const now = deps.now instanceof Date ? deps.now : new Date();
+
+  // ==========================================================================
+  // A2. GET /api/upload-policy — Authoritative Active Upload Limit for Signed-In Users
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/upload-policy') {
+    const policy = await loadAuthoritativeUploadPolicy(firestore, env);
+    if (!policy.ok) {
+      return jsonResponse(
+        { ok: false, status: policy.status, message: policy.message },
+        policy.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        status: 'POLICY_READY',
+        maxFileSizeBytes: policy.maxFileSizeBytes,
+        maxVideoFileSizeGb: policy.maxVideoFileSizeGb,
+        minDurationSeconds: policy.minDurationSeconds,
+        providerCeilingBytes: MAX_PROVIDER_FILE_SIZE_BYTES,
+        source: policy.source,
+        updatedAtIso: policy.updatedAtIso,
+      },
+      200,
+      request,
+      env
+    );
+  }
 
   // ==========================================================================
   // B. POST /api/b2-presign — Create Verified Upload Session & Presigned PUT URL
@@ -402,6 +551,18 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
+
+    // 1B. Load authoritative Video Upload Configuration from Firestore (fail-closed; never trusts browser limit)
+    const uploadPolicy = await loadAuthoritativeUploadPolicy(firestore, env);
+    if (!uploadPolicy.ok) {
+      return jsonResponse(
+        { ok: false, status: uploadPolicy.status, message: uploadPolicy.message },
+        uploadPolicy.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    const maxFileSizeBytes = uploadPolicy.maxFileSizeBytes;
 
     const assignmentId = String(body.assignmentId || '').trim();
     const projectId = String(body.projectId || '').trim();
@@ -908,6 +1069,17 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    const uploadPolicy = await loadAuthoritativeUploadPolicy(firestore, env);
+    if (!uploadPolicy.ok) {
+      return jsonResponse(
+        { ok: false, status: uploadPolicy.status, message: uploadPolicy.message },
+        uploadPolicy.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    const maxFileSizeBytes = uploadPolicy.maxFileSizeBytes;
+
     // 3. Authoritative Backblaze B2 S3 HEAD verification (NEVER trust browser upload claim alone!)
     let headResult;
     try {
@@ -925,10 +1097,11 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       return jsonResponse(
         {
           ok: false,
-          status: 'B2_VERIFICATION_ERROR',
+          status: err?.code || 'B2_VERIFICATION_ERROR',
+          ...(err?.b2ErrorCode ? { b2ErrorCode: err.b2ErrorCode } : {}),
           message: err?.message || 'Unable to verify uploaded video in Backblaze B2.',
         },
-        502,
+        err?.httpStatus || 502,
         request,
         env
       );
@@ -1213,7 +1386,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   }
 
   // ==========================================================================
-  // C2. POST /api/b2-multipart/init — Initiate Private B2 S3 Multipart Upload (up to 5 GB)
+  // C2. POST /api/b2-multipart/init — Initiate Private B2 S3 Multipart Upload (Central Configurable Limit)
   // ==========================================================================
   if (method === 'POST' && pathname === '/api/b2-multipart/init') {
     let body;
@@ -1256,6 +1429,17 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
+
+    const uploadPolicy = await loadAuthoritativeUploadPolicy(firestore, env);
+    if (!uploadPolicy.ok) {
+      return jsonResponse(
+        { ok: false, status: uploadPolicy.status, message: uploadPolicy.message },
+        uploadPolicy.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    const maxFileSizeBytes = uploadPolicy.maxFileSizeBytes;
 
     const assignmentId = String(body.assignmentId || '').trim();
     const projectId = String(body.projectId || '').trim();
@@ -1925,6 +2109,17 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    const uploadPolicy = await loadAuthoritativeUploadPolicy(firestore, env);
+    if (!uploadPolicy.ok) {
+      return jsonResponse(
+        { ok: false, status: uploadPolicy.status, message: uploadPolicy.message },
+        uploadPolicy.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    const maxFileSizeBytes = uploadPolicy.maxFileSizeBytes;
+
     // Step 2: Authoritative B2 S3 HEAD verification of the assembled object
     let headResult;
     try {
@@ -1942,10 +2137,11 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       return jsonResponse(
         {
           ok: false,
-          status: 'B2_VERIFICATION_ERROR',
+          status: err?.code || 'B2_VERIFICATION_ERROR',
+          ...(err?.b2ErrorCode ? { b2ErrorCode: err.b2ErrorCode } : {}),
           message: err?.message || 'Unable to verify assembled video in Backblaze B2.',
         },
-        502,
+        err?.httpStatus || 502,
         request,
         env
       );
