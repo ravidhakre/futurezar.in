@@ -55,6 +55,32 @@ import {
   normalizeQcAssignmentStatus,
   selectEligibleQcReviewer,
 } from './qcAssignmentEngine.js';
+import {
+  SUPPORTED_TRANSLATION_LANGUAGES,
+  TRANSLATION_STATUSES,
+  buildTaskTranslationDocId,
+  extractTranslatableTaskFields,
+  isSupportedTranslationLanguage,
+  resolveAuthoritativeTaskVersion,
+  resolveTranslationProviderConfig,
+  translateTaskFieldsWithProvider,
+} from './translationService.js';
+
+const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
+const translationRateBuckets = new Map(); // uid -> number[] timestamps
+
+function checkTranslationRateLimit(uid, nowMs) {
+  const history = translationRateBuckets.get(uid) || [];
+  const recent = history.filter((ts) => nowMs - ts < TRANSLATION_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= TRANSLATION_RATE_LIMIT_MAX_REQUESTS) {
+    translationRateBuckets.set(uid, recent);
+    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((TRANSLATION_RATE_LIMIT_WINDOW_MS - (nowMs - recent[0])) / 1000)) };
+  }
+  recent.push(nowMs);
+  translationRateBuckets.set(uid, recent);
+  return { allowed: true };
+}
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB cap — prevents binary video streaming through Worker
 const MAX_MULTIPART_COMPLETE_JSON_BYTES = 768 * 1024; // 768 KB cap — supports up to 10,000 part ETags in JSON only
@@ -632,6 +658,25 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
           : ready
             ? 'Cloudflare Worker API, Firebase verification, and Backblaze B2 private storage are ready.'
             : 'Cloudflare Worker is online, but required server secrets (B2 and/or Firebase service account) are not configured yet.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // A1B. GET /api/translation-status — Non-Secret Translation Provider Readiness
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/translation-status') {
+    const providerCfg = resolveTranslationProviderConfig(env);
+    return jsonResponse(
+      {
+        ok: true,
+        configured: providerCfg.configured,
+        provider: providerCfg.provider,
+        supportedLanguages: SUPPORTED_TRANSLATION_LANGUAGES,
+        ...(providerCfg.missingSecrets ? { missingSecrets: providerCfg.missingSecrets } : {}),
       },
       200,
       request,
@@ -3861,6 +3906,374 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         succeededCount,
         failedCount,
         results,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // I. POST /api/tasks/translate — Authorized Cached English -> Indian Language Task Translation
+  //    Cache doc: task_translations/{taskId}_{taskVersion}_{languageCode}
+  //    Never mutates original English `dataset_tasks` or `dataset_task_assignments`.
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/tasks/translate') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request, MAX_JSON_BODY_BYTES);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    const taskId = String(body.taskId || '').trim();
+    const assignmentIdParam = String(body.assignmentId || '').trim();
+    const targetLanguage = String(body.targetLanguage || '').trim().toLowerCase();
+
+    if (!taskId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_TASK_ID', message: 'taskId is required.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (!isSupportedTranslationLanguage(targetLanguage)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'UNSUPPORTED_LANGUAGE',
+          supportedLanguages: SUPPORTED_TRANSLATION_LANGUAGES,
+          message: `Language "${targetLanguage || 'empty'}" is not supported.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    if (!firestore.configured && !deps.firestore) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FIRESTORE_NOT_CONFIGURED',
+          fallbackToEnglish: true,
+          message: 'Firestore backend is not configured for task translation caching.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    // 1. Authorization: Super Admin / Admin OR candidate who owns an assignment for this taskId
+    const isAdminCaller = caller.role === 'super_admin' || caller.role === 'admin';
+    const expectedAssignmentId = `${taskId}_${caller.uid}`;
+    let assignmentDoc = null;
+
+    if (!isAdminCaller) {
+      if (assignmentIdParam && assignmentIdParam !== expectedAssignmentId) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'FORBIDDEN_TASK_TRANSLATION',
+            message: 'You can only request translations for tasks assigned to your account.',
+          },
+          403,
+          request,
+          env
+        );
+      }
+      assignmentDoc = await firestore.getDoc('dataset_task_assignments', expectedAssignmentId);
+      if (!assignmentDoc || assignmentDoc.candidateUid !== caller.uid || assignmentDoc.taskId !== taskId) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'FORBIDDEN_TASK_TRANSLATION',
+            message: 'Access denied: this task is not assigned to your account.',
+          },
+          403,
+          request,
+          env
+        );
+      }
+    } else if (assignmentIdParam) {
+      assignmentDoc = await firestore.getDoc('dataset_task_assignments', assignmentIdParam).catch(() => null);
+    }
+
+    // 2. Load authoritative English task & parent project (never trust client-supplied task copy!)
+    const taskDoc = await firestore.getDoc('dataset_tasks', taskId);
+    if (!taskDoc && !assignmentDoc) {
+      return jsonResponse(
+        { ok: false, status: 'TASK_NOT_FOUND', message: 'Dataset task not found.' },
+        404,
+        request,
+        env
+      );
+    }
+
+    const projectId = String(taskDoc?.projectId || assignmentDoc?.projectId || '').trim();
+    const projectDoc = projectId
+      ? await firestore.getDoc('dataset_projects', projectId).catch(() => null)
+      : null;
+
+    const sourceFields = extractTranslatableTaskFields({
+      task: taskDoc || {},
+      assignment: assignmentDoc || {},
+      project: projectDoc || {},
+    });
+    const taskVersion = resolveAuthoritativeTaskVersion(taskDoc || {}, assignmentDoc || null);
+
+    // Identity English short-circuit (zero cache write, zero provider calls)
+    if (targetLanguage === 'en') {
+      return jsonResponse(
+        {
+          ok: true,
+          cached: true,
+          taskId,
+          taskVersion,
+          sourceLanguage: 'en',
+          targetLanguage: 'en',
+          translationStatus: TRANSLATION_STATUSES.READY,
+          translationProvider: 'identity',
+          translatedFields: sourceFields,
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    const translationDocId = buildTaskTranslationDocId(taskId, taskVersion, targetLanguage);
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    // 3. Check Firestore translation cache FIRST (never re-translate the same taskVersion)
+    const existingCache = await firestore.getDoc('task_translations', translationDocId).catch(() => null);
+    if (
+      existingCache &&
+      existingCache.translationStatus === TRANSLATION_STATUSES.READY &&
+      existingCache.taskVersion === taskVersion &&
+      existingCache.targetLanguage === targetLanguage &&
+      existingCache.translatedFields
+    ) {
+      return jsonResponse(
+        {
+          ok: true,
+          cached: true,
+          translationDocId,
+          taskId,
+          taskVersion,
+          sourceLanguage: existingCache.sourceLanguage || 'en',
+          targetLanguage,
+          translationStatus: TRANSLATION_STATUSES.READY,
+          translationProvider: existingCache.translationProvider || 'cached',
+          translatedFields: existingCache.translatedFields,
+          updatedAt: existingCache.updatedAt || '',
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // 4. Concurrency guard: avoid duplicate simultaneous external provider calls for same cache key
+    if (existingCache && existingCache.translationStatus === TRANSLATION_STATUSES.IN_PROGRESS) {
+      const lockAgeMs = nowMs - Date.parse(String(existingCache.updatedAt || existingCache.createdAt || ''));
+      if (Number.isFinite(lockAgeMs) && lockAgeMs >= 0 && lockAgeMs < 25000) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'TRANSLATION_IN_PROGRESS',
+            fallbackToEnglish: true,
+            translationDocId,
+            taskId,
+            taskVersion,
+            targetLanguage,
+            message: 'Translation is currently being generated for this task. Please retry shortly.',
+          },
+          202,
+          request,
+          env
+        );
+      }
+    }
+
+    // 5. Rate limit uncached translation generation per authenticated user
+    const rateCheck = checkTranslationRateLimit(caller.uid, nowMs);
+    if (!rateCheck.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'RATE_LIMITED',
+          fallbackToEnglish: true,
+          retryAfterSeconds: rateCheck.retryAfterSeconds,
+          message: 'Too many translation requests in a short period. Showing English fallback temporarily.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    // 6. Check provider readiness BEFORE acquiring lock so unconfigured setup fails cleanly & fast
+    const providerCfg = deps.customTranslateBatch
+      ? { configured: true, provider: 'custom_injected_provider' }
+      : resolveTranslationProviderConfig(env);
+    if (!providerCfg.configured) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'TRANSLATION_PROVIDER_NOT_CONFIGURED',
+          fallbackToEnglish: true,
+          translationProvider: providerCfg.provider,
+          missingSecrets: providerCfg.missingSecrets || [],
+          taskId,
+          taskVersion,
+          targetLanguage,
+          message:
+            'Automatic task translation provider is not configured on Cloudflare Worker yet. Showing original English task.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    // 7. Acquire best-effort IN_PROGRESS lock in task_translations (separate from task publishing)
+    try {
+      await firestore.commitWrites([
+        {
+          type: existingCache ? 'set' : 'create',
+          collection: 'task_translations',
+          docId: translationDocId,
+          data: {
+            taskId,
+            projectId,
+            taskVersion,
+            sourceLanguage: 'en',
+            targetLanguage,
+            translatedFields: {},
+            translationProvider: providerCfg.provider,
+            translationStatus: TRANSLATION_STATUSES.IN_PROGRESS,
+            createdAt: existingCache?.createdAt || nowIso,
+            updatedAt: nowIso,
+          },
+          ...(existingCache?._updateTime ? { updateTime: existingCache._updateTime } : {}),
+        },
+      ]);
+    } catch {
+      // Another concurrent request grabbed the lock first
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'TRANSLATION_IN_PROGRESS',
+          fallbackToEnglish: true,
+          translationDocId,
+          taskId,
+          taskVersion,
+          targetLanguage,
+          message: 'Translation is already being generated by a concurrent request. Please retry shortly.',
+        },
+        202,
+        request,
+        env
+      );
+    }
+
+    // 8. Execute provider translation with quality protection & strict completeness validation
+    let translationOutcome;
+    try {
+      translationOutcome = await translateTaskFieldsWithProvider({
+        sourceFields,
+        sourceLanguage: 'en',
+        targetLanguage,
+        env,
+        fetchImpl: deps.fetchImpl || fetch,
+        customTranslateBatch: deps.customTranslateBatch || null,
+      });
+    } catch (err) {
+      translationOutcome = {
+        ok: false,
+        code: err?.code || 'TRANSLATION_PROVIDER_ERROR',
+        provider: providerCfg.provider,
+        message: 'Translation provider encountered an error. Falling back to original English.',
+      };
+    }
+
+    const doneIso = new Date(nowMs + 1).toISOString();
+
+    if (!translationOutcome?.ok) {
+      // Record FAILED status (never store failed/incomplete output as READY)
+      await firestore
+        .setDoc('task_translations', translationDocId, {
+          taskId,
+          projectId,
+          taskVersion,
+          sourceLanguage: 'en',
+          targetLanguage,
+          translatedFields: {},
+          translationProvider: translationOutcome?.provider || providerCfg.provider,
+          translationStatus: TRANSLATION_STATUSES.FAILED,
+          errorCode: translationOutcome?.code || 'TRANSLATION_FAILED',
+          createdAt: existingCache?.createdAt || nowIso,
+          updatedAt: doneIso,
+        })
+        .catch(() => {});
+
+      return jsonResponse(
+        {
+          ok: false,
+          status: translationOutcome?.code || 'TRANSLATION_FAILED',
+          fallbackToEnglish: true,
+          translationDocId,
+          taskId,
+          taskVersion,
+          targetLanguage,
+          translationProvider: translationOutcome?.provider || providerCfg.provider,
+          message:
+            translationOutcome?.message ||
+            'Automatic translation failed. Showing original English task instructions.',
+        },
+        502,
+        request,
+        env
+      );
+    }
+
+    // 9. Persist READY translation into Firestore cache (original English task remains completely untouched)
+    await firestore.setDoc('task_translations', translationDocId, {
+      taskId,
+      projectId,
+      taskVersion,
+      sourceLanguage: 'en',
+      targetLanguage,
+      translatedFields: translationOutcome.translatedFields,
+      translationProvider: translationOutcome.provider,
+      translationStatus: TRANSLATION_STATUSES.READY,
+      createdAt: existingCache?.createdAt || nowIso,
+      updatedAt: doneIso,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        cached: false,
+        translationDocId,
+        taskId,
+        taskVersion,
+        sourceLanguage: 'en',
+        targetLanguage,
+        translationStatus: TRANSLATION_STATUSES.READY,
+        translationProvider: translationOutcome.provider,
+        translatedFields: translationOutcome.translatedFields,
+        createdAt: existingCache?.createdAt || nowIso,
+        updatedAt: doneIso,
       },
       200,
       request,

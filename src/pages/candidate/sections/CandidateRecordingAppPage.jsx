@@ -26,6 +26,7 @@ import {
   resolveInstructionForLanguage,
   saveCandidateLanguagePreference,
 } from '../../../services/recordingAppAndInstructionsService';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 export default function CandidateRecordingAppPage({
   authUid,
@@ -34,12 +35,16 @@ export default function CandidateRecordingAppPage({
   instructions = [],
   onNavigate,
 }) {
+  const { language: portalLanguage, t, setLanguage: setPortalLanguage } = useCandidateLanguage();
   const initialLang = useMemo(() => {
+    if (portalLanguage && isValidLanguageCode(portalLanguage)) {
+      return portalLanguage;
+    }
     if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
       return profile.preferredLanguage;
     }
     return getSavedLocalLanguagePreference();
-  }, [profile?.preferredLanguage]);
+  }, [portalLanguage, profile?.preferredLanguage]);
 
   const [selectedLang, setSelectedLang] = useState(initialLang);
   const [savingLang, setSavingLang] = useState(false);
@@ -47,10 +52,12 @@ export default function CandidateRecordingAppPage({
   const [showEnglishRefIds, setShowEnglishRefIds] = useState({});
 
   useEffect(() => {
-    if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
+    if (portalLanguage && isValidLanguageCode(portalLanguage)) {
+      setSelectedLang(portalLanguage);
+    } else if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
       setSelectedLang(profile.preferredLanguage);
     }
-  }, [profile?.preferredLanguage]);
+  }, [portalLanguage, profile?.preferredLanguage]);
 
   const cfg = useMemo(
     () => ({ ...DEFAULT_RECORDING_APP_CONFIG, ...(appConfig || {}) }),
@@ -84,9 +91,9 @@ export default function CandidateRecordingAppPage({
     setSelectedLang(nextCode);
     setSavingLang(true);
     try {
-      await saveCandidateLanguagePreference(authUid, nextCode);
+      await setPortalLanguage(nextCode);
     } catch {
-      // LocalStorage preference already persisted even if offline
+      await saveCandidateLanguagePreference(authUid, nextCode).catch(() => {});
     } finally {
       setSavingLang(false);
     }

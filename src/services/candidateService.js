@@ -23,6 +23,7 @@ export const ALLOWED_PROFILE_UPDATE_KEYS = [
   'education',
   'workPreference',
   'preferredIndustry',
+  'preferredLanguage',
   'recordingDevice',
 ];
 

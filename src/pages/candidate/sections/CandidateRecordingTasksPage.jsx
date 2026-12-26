@@ -38,6 +38,7 @@ import {
   resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
 import { LOCKED_ASSIGNMENT_STATUSES } from '../../../services/videoRecordingEngine';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 const INITIAL_TASKS_STATE = {
   assignments: [],
@@ -188,6 +189,7 @@ export default function CandidateRecordingTasksPage({ authUid }) {
   const navigate = useNavigate();
   const { projectId: selectedProjectId } = useParams();
   const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
+  const { t } = useCandidateLanguage();
   const showDevDemoData = Boolean(import.meta.env.DEV && isDevDemoAllowed && isDemoActive && !authUid);
 
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -306,7 +308,7 @@ export default function CandidateRecordingTasksPage({ authUid }) {
                   onClick={() => navigate('/candidate/tasks')}
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" /> All Assigned Projects
+                  <ArrowLeft className="h-3.5 w-3.5" /> {t('backToProjects')}
                 </button>
                 <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
                   {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Project'}
@@ -543,15 +545,15 @@ export default function CandidateRecordingTasksPage({ authUid }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF]">
-                <FolderKanban className="h-3.5 w-3.5 text-[#38BDF8]" /> My Recording Tasks • Assigned Projects
+                <FolderKanban className="h-3.5 w-3.5 text-[#38BDF8]" /> {t('tasksHeroBadge')}
               </span>
               <LiveStatusBadge status={syncStatus} />
             </div>
             <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
-              My Assigned Recording Projects
+              {t('tasksProjectsHeading')}
             </h1>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
-              Select a project below to view project-level guidelines and all recording tasks assigned to your account.
+              {t('tasksProjectsSubtitle')}
             </p>
           </div>
         </div>
@@ -559,10 +561,10 @@ export default function CandidateRecordingTasksPage({ authUid }) {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <KpiCard label="Assigned Projects" value={String(overallCounts.projects)} subtitle={`${overallCounts.total} total tasks`} tone="navy" icon={FolderKanban} />
-        <KpiCard label="Available Tasks" value={String(overallCounts.available)} subtitle="Ready or revision open" tone="orange" icon={PlayCircle} />
-        <KpiCard label="Submitted / QC" value={String(overallCounts.submitted)} subtitle="Locked awaiting QC" tone="sky" icon={Clock} />
-        <KpiCard label="Completed" value={String(overallCounts.completed)} subtitle="QC approved" tone="sky" icon={CheckCircle2} />
+        <KpiCard label={t('totalAssigned')} value={String(overallCounts.projects)} subtitle={`${overallCounts.total} tasks`} tone="navy" icon={FolderKanban} />
+        <KpiCard label={t('availableTasks')} value={String(overallCounts.available)} subtitle={t('inProgress')} tone="orange" icon={PlayCircle} />
+        <KpiCard label={t('submittedTasks')} value={String(overallCounts.submitted)} subtitle="QC" tone="sky" icon={Clock} />
+        <KpiCard label={t('completedTasks')} value={String(overallCounts.completed)} subtitle="QC" tone="sky" icon={CheckCircle2} />
       </div>
 
       {/* Search Projects */}
@@ -596,11 +598,11 @@ export default function CandidateRecordingTasksPage({ authUid }) {
             <Sparkles className="h-6 w-6" />
           </div>
           <h2 className="mt-4 font-display text-base font-bold text-[#16324F]">
-            {projectGroups.length === 0 ? 'No Recording Projects Assigned Yet' : 'No Matching Projects'}
+            {projectGroups.length === 0 ? t('noProjectsAssigned') : 'No Matching Projects'}
           </h2>
           <p className="mx-auto mt-1.5 max-w-md text-xs text-[#64748B]">
             {projectGroups.length === 0
-              ? 'When FutureZar assigns a dataset recording project and tasks to your account, your project cards will appear here automatically in real time.'
+              ? t('noProjectsAssignedDesc')
               : 'Try clearing your search filter.'}
           </p>
         </Card>

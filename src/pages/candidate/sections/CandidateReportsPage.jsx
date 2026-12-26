@@ -11,6 +11,7 @@ import {
   filterWorkReports,
   triggerCsvDownload,
 } from '../../../services/candidatePortalSparkService';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 const INITIAL_FILTERS = {
   datePreset: 'all',
@@ -28,6 +29,7 @@ export default function CandidateReportsPage({
   loading = false,
   onRefresh,
 }) {
+  const { t } = useCandidateLanguage();
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [selectedReport, setSelectedReport] = useState(null);
 
@@ -84,9 +86,9 @@ export default function CandidateReportsPage({
       {/* Page Header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Work Reports</h1>
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">{t('reportsHeading')}</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Filter, inspect, and export your personal FutureZar work reports. You only see your own records.
+            {t('reportsSubtitle')}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

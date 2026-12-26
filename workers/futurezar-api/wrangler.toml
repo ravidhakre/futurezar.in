@@ -34,3 +34,16 @@ MULTIPART_SESSION_TTL_SECONDS = "14400"
 # npx wrangler secret put B2_KEY_ID
 # npx wrangler secret put B2_APPLICATION_KEY
 # npx wrangler secret put FIREBASE_SERVICE_ACCOUNT
+#
+# OPTIONAL TASK TRANSLATION PROVIDER SECRETS (choose ONE provider):
+# Option A (Google Cloud Translation v2):
+#   npx wrangler secret put TRANSLATION_PROVIDER         # value: google
+#   npx wrangler secret put GOOGLE_TRANSLATE_API_KEY
+# Option B (Microsoft Azure Translator v3):
+#   npx wrangler secret put TRANSLATION_PROVIDER         # value: azure
+#   npx wrangler secret put AZURE_TRANSLATOR_KEY
+#   npx wrangler secret put AZURE_TRANSLATOR_REGION
+# Option C (Custom HTTPS Translation Service):
+#   npx wrangler secret put TRANSLATION_PROVIDER         # value: custom_http
+#   npx wrangler secret put TRANSLATION_API_ENDPOINT
+#   npx wrangler secret put TRANSLATION_API_KEY

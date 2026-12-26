@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   KeyRound,
   Landmark,
   Lock,
@@ -36,6 +37,12 @@ import {
   sendPasswordReset,
 } from '../../../lib/firebaseAuth';
 import { useAuth } from '../../../context/AuthContext';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
+import {
+  CANDIDATE_PORTAL_LANGUAGES,
+  formatLanguageOptionLabel,
+  getPortalLanguageMeta,
+} from '../../../i18n/portalLanguages';
 
 export default function CandidateSimplifiedProfile({
   profile,
@@ -49,6 +56,31 @@ export default function CandidateSimplifiedProfile({
 }) {
   const navigate = useNavigate();
   const { user, emailVerified, logout } = useAuth();
+  const { language, savingLanguage, t, setLanguage } = useCandidateLanguage();
+  const [selectedLangDraft, setSelectedLangDraft] = useState(language);
+  const [langFeedback, setLangFeedback] = useState(null);
+
+  useEffect(() => {
+    setSelectedLangDraft(language);
+  }, [language]);
+
+  const handleSavePortalLanguage = async (e) => {
+    e.preventDefault();
+    setLangFeedback(null);
+    const res = await setLanguage(selectedLangDraft);
+    const meta = getPortalLanguageMeta(selectedLangDraft);
+    if (res?.ok) {
+      setLangFeedback({
+        type: 'success',
+        text: t('langSavedSuccess', { language: formatLanguageOptionLabel(meta) }),
+      });
+    } else {
+      setLangFeedback({
+        type: 'error',
+        text: res?.message || 'Unable to save preferred language.',
+      });
+    }
+  };
 
   // 1. Personal Information Form State
   const initialPersonal = {
@@ -300,6 +332,61 @@ export default function CandidateSimplifiedProfile({
 
   return (
     <div className="space-y-6">
+      {/* 0. PORTAL LANGUAGE SETTINGS */}
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E5EAF0] pb-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+              <Globe className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-extrabold text-[#16324F]">
+                {t('profileLanguageSectionTitle')}
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                {t('profileLanguageSectionDesc')}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {langFeedback && (
+          <div
+            role="status"
+            className={`mt-4 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold ${
+              langFeedback.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {langFeedback.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{langFeedback.text}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSavePortalLanguage} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex-1 max-w-md">
+            <FormSelect
+              id="profile-preferred-language"
+              label={t('portalLanguage')}
+              options={CANDIDATE_PORTAL_LANGUAGES.map((lang) => ({
+                value: lang.code,
+                label: formatLanguageOptionLabel(lang),
+              }))}
+              value={selectedLangDraft}
+              onChange={(e) => setSelectedLangDraft(e.target.value)}
+            />
+          </div>
+          <Button type="submit" size="md" variant="primary" disabled={savingLanguage}>
+            {savingLanguage ? t('btnSaving') : t('btnSaveLanguage')}
+          </Button>
+        </form>
+      </Card>
+
       {/* 1. PERSONAL INFORMATION */}
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E5EAF0] pb-4">
@@ -308,16 +395,16 @@ export default function CandidateSimplifiedProfile({
               <User className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">My Profile</h1>
+              <h1 className="font-display text-2xl font-extrabold text-[#16324F]">{t('profileHeading')}</h1>
               <p className="mt-0.5 text-sm text-[#64748B]">
-                Manage your personal details, optional TDS PAN record, payment bank account, and password security.
+                {t('profileSubtitle')}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             {permissions.canEditProfile && !editingPersonal && !profileEmpty && (
               <Button size="sm" variant="primary" onClick={() => setEditingPersonal(true)}>
-                Edit Personal Info
+                {t('btnEdit')}
               </Button>
             )}
           </div>

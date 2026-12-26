@@ -22,6 +22,13 @@ import { useAuth } from '../../context/AuthContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
 import {
+  CANDIDATE_PORTAL_LANGUAGES,
+  DEFAULT_PORTAL_LANGUAGE,
+  formatLanguageOptionLabel,
+  getPortalLanguageMeta,
+  normalizePortalLanguageCode,
+} from '../../i18n/portalLanguages';
+import {
   ANDROID_BRANDS,
   IPHONE_MODELS,
   OTHER_ANDROID_BRAND,
@@ -86,6 +93,7 @@ const INITIAL_CANDIDATE = {
   education: '',
   workPreference: '',
   preferredIndustry: '',
+  preferredLanguage: DEFAULT_PORTAL_LANGUAGE,
   terms: false,
   recordingDevice: {
     deviceType: '',
@@ -316,6 +324,7 @@ export default function CandidateRegistrationForm() {
       education: form.education,
       workPreference: form.workPreference,
       preferredIndustry: form.preferredIndustry,
+      preferredLanguage: normalizePortalLanguageCode(form.preferredLanguage),
       termsAccepted: form.terms,
       recordingDevice: {
         deviceType: recordingDevice.deviceType,
@@ -517,6 +526,18 @@ export default function CandidateRegistrationForm() {
                 onChange={(e) => handleFieldChange('confirmPassword', e.target.value)}
                 error={errors.confirmPassword}
                 placeholder="Re-enter password"
+              />
+              <FormSelect
+                id="cand-preferred-language"
+                label="Preferred Portal Language"
+                helper="Portal menus and English task instructions will appear in your selected language."
+                className="sm:col-span-2"
+                options={CANDIDATE_PORTAL_LANGUAGES.map((lang) => ({
+                  value: lang.code,
+                  label: formatLanguageOptionLabel(lang),
+                }))}
+                value={form.preferredLanguage}
+                onChange={(e) => handleFieldChange('preferredLanguage', e.target.value)}
               />
             </div>
           </div>
@@ -785,6 +806,10 @@ export default function CandidateRegistrationForm() {
               items={[
                 { label: 'Full Name', value: form.fullName },
                 { label: 'Mobile Number', value: form.mobile },
+                {
+                  label: 'Preferred Language',
+                  value: formatLanguageOptionLabel(getPortalLanguageMeta(form.preferredLanguage)),
+                },
                 { label: 'Email Address', value: form.email, fullWidth: true },
               ]}
             />

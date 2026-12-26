@@ -262,6 +262,7 @@ export async function registerCandidateAccount({ email, password, fullName, prof
           education: profilePayload.education,
           workPreference: profilePayload.workPreference,
           preferredIndustry: profilePayload.preferredIndustry,
+          preferredLanguage: String(profilePayload.preferredLanguage || 'en').trim().toLowerCase(),
           recordingDevice: profilePayload.recordingDevice,
           termsAccepted: Boolean(profilePayload.termsAccepted),
         });
@@ -301,6 +302,7 @@ export async function registerCandidateAccount({ email, password, fullName, prof
           education: profilePayload.education,
           workPreference: profilePayload.workPreference,
           preferredIndustry: profilePayload.preferredIndustry,
+          preferredLanguage: String(profilePayload.preferredLanguage || 'en').trim().toLowerCase(),
           recordingDevice: profilePayload.recordingDevice,
           termsAccepted: Boolean(profilePayload.termsAccepted),
           createdAt: serverTimestamp(),

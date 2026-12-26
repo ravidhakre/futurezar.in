@@ -271,6 +271,10 @@ service cloud.firestore {
         && request.resource.data.uid == uid()
         && request.resource.data.email == request.auth.token.email
         && hasNoProtectedKeys(request.resource.data)
+        && (
+          !('preferredLanguage' in request.resource.data)
+          || (request.resource.data.preferredLanguage is string && request.resource.data.preferredLanguage.size() <= 16)
+        )
         && hasOnlyKeys([
           'uid',
           'fullName',
@@ -282,6 +286,7 @@ service cloud.firestore {
           'education',
           'workPreference',
           'preferredIndustry',
+          'preferredLanguage',
           'recordingDevice',
           'termsAccepted',
           'createdAt',
@@ -1512,6 +1517,7 @@ service cloud.firestore {
           'restrictionPolicy',
           'deadline',
           'status',
+          'taskVersion',
           'createdByUid',
           'createdByEmail',
           'updatedByUid',
@@ -1556,6 +1562,7 @@ service cloud.firestore {
           'projectStatus',
           'ownershipType',
           'taskId',
+          'taskVersion',
           'taskTitle',
           'taskDescription',
           'taskInstructions',
@@ -1975,6 +1982,49 @@ service cloud.firestore {
         && changedKeysExclude(['clientUid', 'ownershipType', 'createdAt']);
 
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 21. Multilingual Candidate Portal — Cached Task Translations (`task_translations`)
+    //     Doc ID: `{taskId}_{taskVersion}_{languageCode}`
+    //     - Candidates can read ONLY translations for tasks assigned to their own UID.
+    //     - Only Admin/Super Admin (or Cloudflare Worker via service account) may create/update.
+    //     - Candidates and QC staff can NEVER overwrite translations or original English tasks.
+    // -------------------------------------------------------------------------
+    match /task_translations/{translationId} {
+      allow get: if isAdminOrAbove()
+        || (
+          isSignedIn()
+          && resource != null
+          && resource.data.taskId is string
+          && exists(/databases/$(database)/documents/dataset_task_assignments/$(resource.data.taskId + '_' + uid()))
+        );
+
+      allow list: if isAdminOrAbove();
+
+      allow create, update: if isAdminOrAbove()
+        && request.resource.data.taskId is string
+        && request.resource.data.taskVersion is string
+        && request.resource.data.sourceLanguage == 'en'
+        && request.resource.data.targetLanguage in [
+          'en', 'hi', 'bn', 'te', 'mr', 'ta', 'gu', 'kn', 'ml', 'pa', 'or', 'as', 'ur'
+        ]
+        && request.resource.data.translationStatus in ['READY', 'IN_PROGRESS', 'FAILED']
+        && hasOnlyKeys([
+          'taskId',
+          'projectId',
+          'taskVersion',
+          'sourceLanguage',
+          'targetLanguage',
+          'translatedFields',
+          'translationProvider',
+          'translationStatus',
+          'errorCode',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin();
     }
 
     // -------------------------------------------------------------------------

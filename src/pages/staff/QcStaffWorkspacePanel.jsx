@@ -19,6 +19,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
+import QcVideoPlayer from '../../components/video/QcVideoPlayer';
 import { FormTextarea } from '../../components/common/FormControls';
 import { db } from '../../lib/firebase';
 import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
@@ -304,12 +305,17 @@ export default function QcStaffWorkspacePanel({ authUid, onNotify }) {
                   <p className="mt-2 font-semibold">Signing private Backblaze B2 playback URL...</p>
                 </div>
               ) : playbackState.url ? (
-                <video
-                  key={playbackState.url}
+                <QcVideoPlayer
                   src={playbackState.url}
-                  controls
-                  playsInline
-                  className="aspect-video w-full bg-black"
+                  submissionKey={selectedSub.id}
+                  onError={() =>
+                    setPlaybackState((prev) => ({
+                      ...prev,
+                      url: '',
+                      error: 'Your short-lived playback link expired or failed to stream. Click Retry Signed Link.',
+                    }))
+                  }
+                  onRefreshLink={() => loadPlayback(selectedSub.id)}
                 />
               ) : (
                 <div className="flex min-h-[200px] flex-col items-center justify-center p-6 text-center text-white">

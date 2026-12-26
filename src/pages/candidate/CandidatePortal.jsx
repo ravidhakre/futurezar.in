@@ -4,6 +4,7 @@ import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
   ClipboardList,
   FileBarChart2,
+  Globe,
   LayoutDashboard,
   Loader2,
   Smartphone,
@@ -11,6 +12,15 @@ import {
   Wallet,
 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
+import CandidateLanguageOnboardingModal from '../../components/candidate/CandidateLanguageOnboardingModal';
+import {
+  CandidateLanguageProvider,
+  useCandidateLanguage,
+} from '../../context/CandidateLanguageContext';
+import {
+  CANDIDATE_PORTAL_LANGUAGES,
+  formatLanguageOptionLabel,
+} from '../../i18n/portalLanguages';
 import { getCandidatePermissions } from '../../data/candidateLifecycle';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
@@ -290,154 +300,264 @@ export default function CandidatePortal() {
   const noopRefresh = () => {};
 
   return (
-    <DashboardShell
-      roleId="candidate"
-      roleLabel="Candidate Portal"
-      userProfile={{
-        name: activeProfile.fullName,
-        subtitle: activeProfile.candidateId,
-        email: activeProfile.email,
-      }}
-      navGroups={navGroups}
-      activeTab={activeTab}
-      onSelectTab={handleSelectTab}
-      profileMenuItems={CANDIDATE_PROFILE_MENU}
-      syncStatus={syncStatus}
-      notifications={[]}
+    <CandidateLanguageProvider
+      authUid={user?.uid || null}
+      profilePreferredLanguage={activeProfile.preferredLanguage}
+      profileLoaded={!loading && Boolean(raw.profile)}
     >
-      {loading && (
-        <div
-          className="mb-5 flex items-center gap-2.5 rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-4 py-3 text-xs font-semibold text-[#16324F]"
-          aria-busy="true"
-        >
-          <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-          <span>Connecting live stream for your work reports, wallet ledger, and profile...</span>
-        </div>
-      )}
+      <CandidatePortalShell
+        activeTab={activeTab}
+        activeProfile={activeProfile}
+        metrics={metrics}
+        raw={raw}
+        payoutProfile={payoutProfile}
+        walletTransactions={walletTransactions}
+        withdrawalRequests={withdrawalRequests}
+        permissions={permissions}
+        loading={loading}
+        syncStatus={syncStatus}
+        user={user}
+        isTaskRecorderRoute={isTaskRecorderRoute}
+        isTaskInstructionsRoute={isTaskInstructionsRoute}
+        navigate={navigate}
+        handleSelectTab={handleSelectTab}
+        noopRefresh={noopRefresh}
+      />
+    </CandidateLanguageProvider>
+  );
+}
 
-      {activeTab === 'overview' && (
-        <CandidateSimplifiedOverview
-          authUid={user?.uid || null}
-          profile={activeProfile}
-          metrics={metrics}
-          workReports={raw.workReports || []}
-          walletTransactions={walletTransactions}
-          withdrawalRequests={withdrawalRequests}
-          payoutProfile={payoutProfile}
-          appConfig={raw.recordingAppConfig}
-          instructions={raw.publishedInstructions || []}
-          loading={loading}
-          onRefresh={noopRefresh}
-          onNavigate={navigate}
-        />
-      )}
+const NAV_I18N_KEY = {
+  overview: 'navDashboard',
+  'recording-app': 'navRecordingApp',
+  'recording-tasks': 'navRecordingTasks',
+  reports: 'navReports',
+  wallet: 'navWallet',
+  profile: 'navProfile',
+};
 
-      {activeTab === 'recording-app' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>Loading Recording App &amp; Guides...</span>
+function CandidatePortalShell({
+  activeTab,
+  activeProfile,
+  metrics,
+  raw,
+  payoutProfile,
+  walletTransactions,
+  withdrawalRequests,
+  permissions,
+  loading,
+  syncStatus,
+  user,
+  isTaskRecorderRoute,
+  isTaskInstructionsRoute,
+  navigate,
+  handleSelectTab,
+  noopRefresh,
+}) {
+  const { language, dir, isLoadingPack, savingLanguage, t, setLanguage } = useCandidateLanguage();
+
+  const localizedNavGroups = useMemo(
+    () => [
+      {
+        title: t('navSectionTitle'),
+        items: CANDIDATE_PRIMARY_NAV.map((item) => ({
+          id: item.id,
+          label: t(NAV_I18N_KEY[item.id] || item.label),
+          icon: item.icon,
+        })),
+      },
+    ],
+    [t]
+  );
+
+  const localizedProfileMenu = useMemo(
+    () => [
+      { label: t('menuMyProfile'), icon: User, tabId: 'profile' },
+      { label: t('menuMyTasks'), icon: ClipboardList, tabId: 'recording-tasks' },
+      { label: t('menuRecordingGuides'), icon: Smartphone, tabId: 'recording-app' },
+      { label: t('menuWalletWithdrawals'), icon: Wallet, tabId: 'wallet' },
+      { label: t('menuWorkReports'), icon: FileBarChart2, tabId: 'reports' },
+    ],
+    [t]
+  );
+
+  return (
+    <div dir={dir}>
+      <CandidateLanguageOnboardingModal />
+      <DashboardShell
+        roleId="candidate"
+        roleLabel={t('portalTitle')}
+        userProfile={{
+          name: activeProfile.fullName,
+          subtitle: activeProfile.candidateId,
+          email: activeProfile.email,
+        }}
+        navGroups={localizedNavGroups}
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        profileMenuItems={localizedProfileMenu}
+        syncStatus={syncStatus}
+        notifications={[]}
+      >
+        {/* Lightweight Multilingual Switcher Bar (hidden during active full-screen recording) */}
+        {!isTaskRecorderRoute && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5EAF0] bg-white/85 px-3.5 py-2 text-xs shadow-xs backdrop-blur-md">
+            <div className="flex items-center gap-2 text-[#475569]">
+              <Globe className="h-3.5 w-3.5 text-[#159BD7]" />
+              <span className="font-semibold text-[#16324F]">{t('portalLanguage')}:</span>
+              {(isLoadingPack || savingLanguage) && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#159BD7]" />
+              )}
             </div>
-          }
-        >
-          <CandidateRecordingAppPage
-            authUid={user?.uid || null}
-            profile={activeProfile}
-            appConfig={raw.recordingAppConfig}
-            instructions={raw.publishedInstructions || []}
-            onNavigate={navigate}
-          />
-        </Suspense>
-      )}
+            <select
+              aria-label={t('portalLanguage')}
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="rounded-xl border border-[#DCE5EE] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+            >
+              {CANDIDATE_PORTAL_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {formatLanguageOptionLabel(lang)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
-      {activeTab === 'recording-tasks' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>
-                {isTaskRecorderRoute
-                  ? 'Loading Video Recording Studio...'
-                  : isTaskInstructionsRoute
-                    ? 'Loading Task Instructions...'
-                    : 'Loading My Recording Tasks...'}
-              </span>
-            </div>
-          }
-        >
-          {isTaskRecorderRoute ? (
-            <CandidateTaskRecorderPage authUid={user?.uid || null} />
-          ) : isTaskInstructionsRoute ? (
-            <CandidateTaskInstructionsPage authUid={user?.uid || null} />
-          ) : (
-            <CandidateRecordingTasksPage authUid={user?.uid || null} />
-          )}
-        </Suspense>
-      )}
+        {loading && (
+          <div
+            className="mb-5 flex items-center gap-2.5 rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-4 py-3 text-xs font-semibold text-[#16324F]"
+            aria-busy="true"
+          >
+            <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+            <span>Connecting live stream for your work reports, wallet ledger, and profile...</span>
+          </div>
+        )}
 
-      {activeTab === 'reports' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>Loading Work Reports...</span>
-            </div>
-          }
-        >
-          <CandidateReportsPage
-            workReports={raw.workReports || []}
-            loading={loading}
-            onRefresh={noopRefresh}
-          />
-        </Suspense>
-      )}
-
-      {activeTab === 'wallet' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>Loading Wallet &amp; Withdrawals...</span>
-            </div>
-          }
-        >
-          <CandidateWalletPage
+        {activeTab === 'overview' && (
+          <CandidateSimplifiedOverview
             authUid={user?.uid || null}
             profile={activeProfile}
             metrics={metrics}
-            payoutProfile={payoutProfile}
+            workReports={raw.workReports || []}
             walletTransactions={walletTransactions}
             withdrawalRequests={withdrawalRequests}
-            hasActiveWithdrawalLock={Boolean(raw.withdrawalLock)}
+            payoutProfile={payoutProfile}
+            appConfig={raw.recordingAppConfig}
+            instructions={raw.publishedInstructions || []}
             loading={loading}
             onRefresh={noopRefresh}
             onNavigate={navigate}
           />
-        </Suspense>
-      )}
+        )}
 
-      {activeTab === 'profile' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
-              <span>Loading Profile &amp; Payout Settings...</span>
-            </div>
-          }
-        >
-          <CandidateSimplifiedProfile
-            profile={activeProfile}
-            payoutProfile={payoutProfile}
-            permissions={permissions}
-            loading={loading}
-            profileEmpty={!loading && !raw.profile}
-            authUid={user?.uid || null}
-            onProfileSaved={noopRefresh}
-            onPayoutUpdated={noopRefresh}
-          />
-        </Suspense>
-      )}
-    </DashboardShell>
+        {activeTab === 'recording-app' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Loading Recording App &amp; Guides...</span>
+              </div>
+            }
+          >
+            <CandidateRecordingAppPage
+              authUid={user?.uid || null}
+              profile={activeProfile}
+              appConfig={raw.recordingAppConfig}
+              instructions={raw.publishedInstructions || []}
+              onNavigate={navigate}
+            />
+          </Suspense>
+        )}
+
+        {activeTab === 'recording-tasks' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>
+                  {isTaskRecorderRoute
+                    ? 'Loading Video Recording Studio...'
+                    : isTaskInstructionsRoute
+                      ? 'Loading Task Instructions...'
+                      : 'Loading My Recording Tasks...'}
+                </span>
+              </div>
+            }
+          >
+            {isTaskRecorderRoute ? (
+              <CandidateTaskRecorderPage authUid={user?.uid || null} />
+            ) : isTaskInstructionsRoute ? (
+              <CandidateTaskInstructionsPage authUid={user?.uid || null} />
+            ) : (
+              <CandidateRecordingTasksPage authUid={user?.uid || null} />
+            )}
+          </Suspense>
+        )}
+
+        {activeTab === 'reports' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Loading Work Reports...</span>
+              </div>
+            }
+          >
+            <CandidateReportsPage
+              workReports={raw.workReports || []}
+              loading={loading}
+              onRefresh={noopRefresh}
+            />
+          </Suspense>
+        )}
+
+        {activeTab === 'wallet' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Loading Wallet &amp; Withdrawals...</span>
+              </div>
+            }
+          >
+            <CandidateWalletPage
+              authUid={user?.uid || null}
+              profile={activeProfile}
+              metrics={metrics}
+              payoutProfile={payoutProfile}
+              walletTransactions={walletTransactions}
+              withdrawalRequests={withdrawalRequests}
+              hasActiveWithdrawalLock={Boolean(raw.withdrawalLock)}
+              loading={loading}
+              onRefresh={noopRefresh}
+              onNavigate={navigate}
+            />
+          </Suspense>
+        )}
+
+        {activeTab === 'profile' && (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Loading Profile &amp; Payout Settings...</span>
+              </div>
+            }
+          >
+            <CandidateSimplifiedProfile
+              profile={activeProfile}
+              payoutProfile={payoutProfile}
+              permissions={permissions}
+              loading={loading}
+              profileEmpty={!loading && !raw.profile}
+              authUid={user?.uid || null}
+              onProfileSaved={noopRefresh}
+              onPayoutUpdated={noopRefresh}
+            />
+          </Suspense>
+        )}
+      </DashboardShell>
+    </div>
   );
 }

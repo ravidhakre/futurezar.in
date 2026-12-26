@@ -48,11 +48,24 @@ import {
 import { createBackblazeB2StorageAdapter } from '../../../services/videoStorageAdapter';
 import { getTaskVideoSubmission } from '../../../services/videoSubmissionService';
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
+import { fetchTaskTranslation } from '../../../services/taskTranslationService';
 
 export default function CandidateTaskInstructionsPage({ authUid }) {
   const { assignmentId } = useParams();
   const navigate = useNavigate();
   const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
+  const { language, languageMeta, t } = useCandidateLanguage();
+
+  const [translationState, setTranslationState] = useState({
+    loading: false,
+    status: 'ORIGINAL_ENGLISH',
+    translatedFields: null,
+    fallbackReason: '',
+    provider: '',
+    cached: false,
+  });
+  const [showOriginalEnglish, setShowOriginalEnglish] = useState(false);
 
   const devDemoTask = useMemo(() => {
     if (!import.meta.env.DEV || !isDevDemoAllowed || !isDemoActive || authUid) return null;
@@ -174,6 +187,43 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
     };
   }, [assignmentId, authUid, devDemoTask]);
 
+  // Auto-load cached or Worker-generated translation when candidate selects a non-English language
+  useEffect(() => {
+    let active = true;
+    setShowOriginalEnglish(false);
+    if (!assignment || language === 'en') {
+      setTranslationState({
+        loading: false,
+        status: 'ORIGINAL_ENGLISH',
+        translatedFields: null,
+        fallbackReason: '',
+        provider: '',
+        cached: false,
+      });
+      return undefined;
+    }
+
+    setTranslationState((prev) => ({ ...prev, loading: true, fallbackReason: '' }));
+    fetchTaskTranslation({
+      assignment,
+      targetLanguage: language,
+    }).then((res) => {
+      if (!active) return;
+      setTranslationState({
+        loading: false,
+        status: res?.status || 'FALLBACK_ENGLISH',
+        translatedFields: res?.ok ? res.translatedFields : null,
+        fallbackReason: res?.fallbackReason || '',
+        provider: res?.provider || '',
+        cached: Boolean(res?.cached),
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [assignment, language]);
+
   const handleRunCompatibilityCheck = async () => {
     if (!assignment) return;
     setCheckingDevice(true);
@@ -222,11 +272,28 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
   const req = assignment.recordingRequirements || {};
   const effectiveRestrictions = resolveEffectiveRestrictions(assignment);
   const durationMeta = resolveTaskRequiredDuration(assignment);
-  const steps = parseStepByStepInstructions(assignment.stepByStepInstructions);
+
+  const activeTranslated =
+    language !== 'en' && !showOriginalEnglish && translationState.status === 'READY'
+      ? translationState.translatedFields
+      : null;
+
+  const displayProjectName = activeTranslated?.projectName || assignment.projectName;
+  const displayProjectDescription = activeTranslated?.projectDescription || assignment.projectDescription;
+  const displayProjectInstructions = activeTranslated?.projectInstructions || assignment.projectInstructions;
+  const displayGeneralGuidelines = activeTranslated?.generalGuidelines || assignment.generalGuidelines;
+  const displayTaskTitle = activeTranslated?.title || assignment.taskTitle;
+  const displayTaskDescription = activeTranslated?.description || assignment.taskDescription;
+  const displayTaskInstructions = activeTranslated?.instructions || assignment.taskInstructions;
+  const displayStepsRaw = activeTranslated?.stepByStepInstructions || assignment.stepByStepInstructions;
+
+  const steps = parseStepByStepInstructions(displayStepsRaw);
   const checklist =
-    Array.isArray(assignment.qualityChecklist) && assignment.qualityChecklist.length > 0
-      ? assignment.qualityChecklist
-      : DEFAULT_QUALITY_CHECKLIST;
+    Array.isArray(activeTranslated?.checklistItems) && activeTranslated.checklistItems.length > 0
+      ? activeTranslated.checklistItems
+      : Array.isArray(assignment.qualityChecklist) && assignment.qualityChecklist.length > 0
+        ? assignment.qualityChecklist
+        : DEFAULT_QUALITY_CHECKLIST;
 
   const isRevisionRequested =
     assignment.status === 'Revision Requested' ||
@@ -266,7 +333,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 onClick={() => navigate(backToProjectPath)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#EAF7FF] transition hover:bg-white/20"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> {assignment.projectName || 'Back to Project'}
+                <ArrowLeft className="h-3.5 w-3.5" /> {displayProjectName || t('backToProject')}
               </button>
               <Badge variant={ow === 'FUTUREZAR_OWNED_DATASET' ? 'sky' : 'orange'}>
                 {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Task'}
@@ -274,10 +341,10 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
               <Badge autoStatus>{assignment.status || 'Assigned'}</Badge>
             </div>
             <h1 className="mt-2 font-display text-lg font-bold tracking-tight sm:text-xl">
-              {assignment.taskTitle}
+              {displayTaskTitle}
             </h1>
             <p className="mt-1 text-xs text-slate-200/90">
-              {assignment.projectName} • {assignment.language || 'English'}
+              {displayProjectName} • {assignment.language || 'English'}
               {assignment.deadline ? ` • Due ${assignment.deadline}` : ''}
             </p>
           </div>
@@ -285,7 +352,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
           {/* Prominent Required Duration Pill */}
           <div className="shrink-0 rounded-2xl border border-white/20 bg-white/10 px-4 py-2.5 backdrop-blur-md">
             <div className="text-[10px] font-bold uppercase tracking-wider text-sky-200">
-              Required Video Duration
+              {t('requiredDurationLabel')}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 font-display text-base font-bold text-white sm:text-lg">
               <Clock className="h-4 w-4 text-[#FF8A35]" />
@@ -298,6 +365,58 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
           </div>
         </div>
       </div>
+
+      {/* Task Translation Status & Original English Switcher (when preferred language != English) */}
+      {language !== 'en' && (
+        <div className="rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-4 py-3 text-xs text-[#16324F]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {translationState.loading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                  <span className="font-semibold">
+                    {t('loadingTranslation', { language: languageMeta.nativeName })}
+                  </span>
+                </>
+              ) : translationState.status === 'READY' ? (
+                <>
+                  <Globe className="h-4 w-4 text-[#159BD7]" />
+                  <Badge variant={showOriginalEnglish ? 'neutral' : 'sky'}>
+                    {showOriginalEnglish
+                      ? t('viewingOriginalBadge')
+                      : t('viewingTranslatedBadge', { language: languageMeta.nativeName })}
+                  </Badge>
+                  <span className="text-[11px] text-[#475569]">
+                    {t('translationOriginalPreservedNote')}
+                  </span>
+                </>
+              ) : (
+                <div className="flex items-start gap-2 text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    {t('translationFallbackNotice', {
+                      language: `${languageMeta.nativeName} (${languageMeta.name})`,
+                      reason: translationState.fallbackReason || 'provider not configured',
+                    })}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {translationState.status === 'READY' && (
+              <button
+                type="button"
+                onClick={() => setShowOriginalEnglish((prev) => !prev)}
+                className="shrink-0 rounded-xl border border-[#159BD7]/40 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0E76A8] transition hover:bg-[#159BD7] hover:text-white"
+              >
+                {showOriginalEnglish
+                  ? t('switchToTranslated', { language: languageMeta.nativeName })
+                  : t('switchToOriginalEnglish')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Status Banners: Locked / Revision / Unconfigured Duration */}
       {isLockedSubmitted && (
@@ -366,23 +485,23 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 A
               </span>
               <h2 className="font-display text-sm font-bold text-[#16324F]">
-                Project Instructions &amp; General Guidelines
+                {t('projectGuidelinesTitle')}
               </h2>
             </div>
-            {assignment.projectDescription && (
+            {displayProjectDescription && (
               <p className="mt-2.5 text-xs leading-relaxed text-[#475569]">
-                {assignment.projectDescription}
+                {displayProjectDescription}
               </p>
             )}
             <div className="mt-2.5 whitespace-pre-line rounded-xl border border-slate-200/75 bg-white/80 p-3 text-xs leading-relaxed text-[#16324F]">
-              {assignment.projectInstructions || 'Follow the task-specific instructions and FutureZar quality guidelines below.'}
+              {displayProjectInstructions || 'Follow the task-specific instructions and FutureZar quality guidelines below.'}
             </div>
-            {assignment.generalGuidelines && (
+            {displayGeneralGuidelines && (
               <div className="mt-2.5 rounded-xl border border-[#159BD7]/20 bg-[#EAF7FF]/60 p-3 text-xs text-[#16324F]">
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0E76A8]">
-                  <BookOpen className="h-3.5 w-3.5" /> General Recording Guidelines
+                  <BookOpen className="h-3.5 w-3.5" /> {t('projectGuidelinesTitle')}
                 </div>
-                <p className="whitespace-pre-line leading-relaxed">{assignment.generalGuidelines}</p>
+                <p className="whitespace-pre-line leading-relaxed">{displayGeneralGuidelines}</p>
               </div>
             )}
           </Card>
@@ -394,14 +513,14 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 B
               </span>
               <h2 className="font-display text-sm font-bold text-[#16324F]">
-                Task-Specific Instructions
+                {t('taskInstructionsTitle')}
               </h2>
             </div>
-            {assignment.taskDescription && (
-              <p className="mt-2.5 text-xs font-medium text-[#475569]">{assignment.taskDescription}</p>
+            {displayTaskDescription && (
+              <p className="mt-2.5 text-xs font-medium text-[#475569]">{displayTaskDescription}</p>
             )}
             <div className="mt-2.5 whitespace-pre-line rounded-xl border border-slate-200/75 bg-white/80 p-3 text-xs leading-relaxed text-[#16324F]">
-              {assignment.taskInstructions}
+              {displayTaskInstructions}
             </div>
             {assignment.adminNotes && (
               <div className="mt-2.5 rounded-xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 p-3 text-xs text-[#16324F]">
@@ -417,7 +536,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 C
               </span>
               <h2 className="font-display text-sm font-bold text-[#16324F]">
-                Step-by-Step Recording Instructions
+                {t('stepByStepTitle')}
               </h2>
             </div>
             {steps.length > 0 ? (
@@ -532,7 +651,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/12 text-xs font-bold text-indigo-700">
                 E
               </span>
-              <h2 className="font-display text-sm font-bold text-[#16324F]">Quality Checklist</h2>
+              <h2 className="font-display text-sm font-bold text-[#16324F]">{t('qualityChecklistTitle')}</h2>
             </div>
             <ul className="mt-3 space-y-2 text-xs text-[#16324F]">
               {checklist.map((item) => (
@@ -550,7 +669,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
               <div className="flex items-center gap-2">
                 <Camera className="h-4 w-4 text-[#159BD7]" />
                 <h2 className="font-display text-sm font-bold text-[#16324F]">
-                  Device Compatibility Check
+                  {t('deviceCheckTitle')}
                 </h2>
               </div>
               {deviceResult && (
@@ -593,15 +712,15 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
               >
                 {checkingDevice ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking Camera, Mic &amp; Codecs...
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t('checkingDevice')}
                   </>
                 ) : deviceResult ? (
                   <>
-                    <RefreshCw className="h-3.5 w-3.5" /> Re-Run Compatibility Check
+                    <RefreshCw className="h-3.5 w-3.5" /> {t('reRunDeviceCheck')}
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-3.5 w-3.5" /> Run Device Compatibility Check
+                    <ShieldCheck className="h-3.5 w-3.5" /> {t('runDeviceCheck')}
                   </>
                 )}
               </Button>
@@ -639,7 +758,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                 checked={acknowledged}
                 disabled={!isRecordableStatus}
                 onChange={(e) => setAcknowledged(e.target.checked)}
-                label="I have read and understood the project and task recording instructions."
+                label={t('acknowledgeInstructionsLabel')}
               />
 
               <div className="mt-4">
@@ -662,11 +781,11 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
                   {isLockedSubmitted ? (
                     <>
                       <Lock className="h-4 w-4" />{' '}
-                      {assignment.status === 'Completed' ? 'Completed — Locked' : 'Submitted — Awaiting QC'}
+                      {assignment.status === 'Completed' ? t('completedTasks') : t('submittedTasks')}
                     </>
                   ) : (
                     <>
-                      <Video className="h-4 w-4" /> Start Recording
+                      <Video className="h-4 w-4" /> {t('startRecordingCta')}
                     </>
                   )}
                 </Button>

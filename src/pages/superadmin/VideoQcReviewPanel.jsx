@@ -28,6 +28,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
+import QcVideoPlayer from '../../components/video/QcVideoPlayer';
 import { FormCheckbox, FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { db } from '../../lib/firebase';
 import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
@@ -931,11 +932,9 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                   <p className="mt-2 font-semibold">Requesting short-lived signed Backblaze B2 playback URL...</p>
                 </div>
               ) : playbackState.url ? (
-                <video
-                  key={playbackState.url}
+                <QcVideoPlayer
                   src={playbackState.url}
-                  controls
-                  playsInline
+                  submissionKey={selectedSub.id}
                   onError={() =>
                     setPlaybackState((prev) => ({
                       ...prev,
@@ -944,37 +943,38 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                         'Your short-lived playback link expired or failed to stream. Click Retry Signed Playback Link to request a fresh signed URL.',
                     }))
                   }
-                  className="aspect-video w-full bg-black"
+                  onRefreshLink={() => loadPlaybackUrl(selectedSub.id)}
                 />
               ) : (
-                <div className="flex min-h-[220px] flex-col items-center justify-center p-6 text-center text-white">
-                  <CloudOff className="h-8 w-8 text-amber-300" />
-                  <p className="mt-2 font-bold">Signed Private B2 Playback Unavailable</p>
-                  <p className="mt-1 max-w-md text-[11px] leading-relaxed text-slate-300">
-                    {playbackState.error ||
-                      'Configure Cloudflare Worker (VITE_VIDEO_API_BASE_URL) and Backblaze B2 secrets to stream private videos via short-lived signed GET URLs.'}
-                  </p>
-                  <div className="mt-4">
-                    <Button size="sm" variant="outlineLight" onClick={() => loadPlaybackUrl(selectedSub.id)}>
-                      <RefreshCw className="h-3.5 w-3.5" /> Retry Signed Playback Link
-                    </Button>
+                <>
+                  <div className="flex min-h-[220px] flex-col items-center justify-center p-6 text-center text-white">
+                    <CloudOff className="h-8 w-8 text-amber-300" />
+                    <p className="mt-2 font-bold">Signed Private B2 Playback Unavailable</p>
+                    <p className="mt-1 max-w-md text-[11px] leading-relaxed text-slate-300">
+                      {playbackState.error ||
+                        'Configure Cloudflare Worker (VITE_VIDEO_API_BASE_URL) and Backblaze B2 secrets to stream private videos via short-lived signed GET URLs.'}
+                    </p>
+                    <div className="mt-4">
+                      <Button size="sm" variant="outlineLight" onClick={() => loadPlaybackUrl(selectedSub.id)}>
+                        <RefreshCw className="h-3.5 w-3.5" /> Retry Signed Playback Link
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#16324F] px-4 py-2 text-[11px] text-slate-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <PlayCircle className="h-3.5 w-3.5 text-[#38BDF8]" />
+                      Private Backblaze B2 Stream (Short-lived signed URL — never permanent public URL)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => loadPlaybackUrl(selectedSub.id)}
+                      className="inline-flex items-center gap-1 font-semibold text-[#38BDF8] hover:underline"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Refresh Link
+                    </button>
+                  </div>
+                </>
               )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#16324F] px-4 py-2 text-[11px] text-slate-200">
-                <span className="inline-flex items-center gap-1.5">
-                  <PlayCircle className="h-3.5 w-3.5 text-[#38BDF8]" />
-                  Private Backblaze B2 Stream (Short-lived signed URL — never permanent public URL)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => loadPlaybackUrl(selectedSub.id)}
-                  className="inline-flex items-center gap-1 font-semibold text-[#38BDF8] hover:underline"
-                >
-                  <RefreshCw className="h-3 w-3" /> Refresh Link
-                </button>
-              </div>
             </div>
 
             {/* Submission Metadata Grid */}

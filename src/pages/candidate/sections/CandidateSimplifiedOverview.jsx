@@ -35,6 +35,7 @@ import {
   resolveInstructionForLanguage,
   saveCandidateLanguagePreference,
 } from '../../../services/recordingAppAndInstructionsService';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 function formatHours(val) {
   const n = Number(val || 0);
@@ -60,18 +61,21 @@ export default function CandidateSimplifiedOverview({
   loading = false,
   onNavigate,
 }) {
+  const { language: portalLanguage, t, setLanguage: setPortalLanguage } = useCandidateLanguage();
   const accountStatus = formatAccountStatus(profile?.accountStatus || profile?.lifecycleState);
   const initialLang =
     profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)
       ? profile.preferredLanguage
-      : getSavedLocalLanguagePreference();
+      : portalLanguage || getSavedLocalLanguagePreference();
   const [selectedLang, setSelectedLang] = useState(initialLang);
 
   useEffect(() => {
-    if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
+    if (portalLanguage && isValidLanguageCode(portalLanguage)) {
+      setSelectedLang(portalLanguage);
+    } else if (profile?.preferredLanguage && isValidLanguageCode(profile.preferredLanguage)) {
       setSelectedLang(profile.preferredLanguage);
     }
-  }, [profile?.preferredLanguage]);
+  }, [portalLanguage, profile?.preferredLanguage]);
 
   const cfg = useMemo(
     () => ({ ...DEFAULT_RECORDING_APP_CONFIG, ...(appConfig || {}) }),
@@ -92,9 +96,9 @@ export default function CandidateSimplifiedOverview({
   const handleLangChange = async (code) => {
     setSelectedLang(code);
     try {
-      await saveCandidateLanguagePreference(authUid, code);
+      await setPortalLanguage(code);
     } catch {
-      // LocalStorage fallback already saved
+      await saveCandidateLanguagePreference(authUid, code).catch(() => {});
     }
   };
   const recentWork = workReports.slice(0, 6);
@@ -136,21 +140,21 @@ export default function CandidateSimplifiedOverview({
               </span>
             </div>
             <h1 className="mt-3 font-display text-2xl font-extrabold sm:text-3xl">
-              Welcome, {profile.fullName || 'Candidate'}
+              {t('welcomeUser', { name: profile.fullName || 'Candidate' })}
             </h1>
             <p className="mt-1 text-sm text-slate-300">
-              Live overview of your working hours, approved earnings, wallet balance, and withdrawal activity.
+              {t('overviewSubtitle')}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <Button variant="cta" size="sm" onClick={() => onNavigate('/candidate/recording-app')}>
-              <Smartphone className="h-4 w-4" /> Recording App &amp; Guides
+            <Button variant="cta" size="sm" onClick={() => onNavigate('/candidate/tasks')}>
+              <PlayCircle className="h-4 w-4" /> {t('btnOpenRecordingTasks')}
             </Button>
             <Button variant="primary" size="sm" onClick={() => onNavigate('/candidate/reports')}>
-              <FileBarChart2 className="h-4 w-4" /> My Reports
+              <FileBarChart2 className="h-4 w-4" /> {t('btnViewReports')}
             </Button>
             <Button variant="outlineLight" size="sm" onClick={() => onNavigate('/candidate/wallet')}>
-              <Wallet className="h-4 w-4" /> Wallet
+              <Wallet className="h-4 w-4" /> {t('btnOpenWallet')}
             </Button>
           </div>
         </div>

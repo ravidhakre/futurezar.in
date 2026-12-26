@@ -22,6 +22,7 @@ import {
   MINIMUM_WITHDRAWAL_INR,
   submitCandidateWithdrawal,
 } from '../../../services/candidatePortalSparkService';
+import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 export default function CandidateWalletPage({
   authUid,
@@ -35,6 +36,7 @@ export default function CandidateWalletPage({
   onRefresh,
   onNavigate,
 }) {
+  const { t } = useCandidateLanguage();
   const [amountInput, setAmountInput] = useState('');
   const [remarks, setRemarks] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -86,9 +88,9 @@ export default function CandidateWalletPage({
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Wallet &amp; Withdrawals</h1>
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">{t('walletHeading')}</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Read-only earnings ledger, withdrawable wallet balance, and bank withdrawal requests (minimum ₹1,000).
+            {t('walletSubtitle')}
           </p>
         </div>
         <Button variant="primary" size="sm" onClick={onRefresh} disabled={loading}>

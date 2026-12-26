@@ -31,6 +31,7 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
+import QcVideoPlayer from '../../components/video/QcVideoPlayer';
 import { db } from '../../lib/firebase';
 import {
   OWNERSHIP_TYPE_META,
@@ -1096,11 +1097,11 @@ export default function DatasetLibraryPanel({ onNotify, onOpenQcPanel }) {
                   <p className="mt-2 font-semibold">Generating short-lived signed playback URL...</p>
                 </div>
               ) : playbackState.url ? (
-                <video
-                  key={playbackState.url}
+                <QcVideoPlayer
                   src={playbackState.url}
-                  controls
-                  playsInline
+                  submissionKey={previewSub.id}
+                  footerLabel="Short-lived Worker signed URL (never permanent public URL)"
+                  refreshLabel="Refresh Link"
                   onError={() =>
                     setPlaybackState((prev) => ({
                       ...prev,
@@ -1109,30 +1110,32 @@ export default function DatasetLibraryPanel({ onNotify, onOpenQcPanel }) {
                         'Your short-lived playback link expired or failed to stream. Click Refresh Signed Link to generate a fresh URL.',
                     }))
                   }
-                  className="aspect-video w-full bg-black"
+                  onRefreshLink={() => loadSignedPreview(previewSub)}
                 />
               ) : (
-                <div className="flex min-h-[220px] flex-col items-center justify-center p-6 text-center text-white">
-                  <CloudOff className="h-8 w-8 text-amber-300" />
-                  <p className="mt-2 font-bold">Signed B2 Playback Unavailable</p>
-                  <p className="mt-1 max-w-md text-[11px] text-slate-300">{playbackState.error}</p>
-                  <div className="mt-4">
-                    <Button size="sm" variant="outlineLight" onClick={() => loadSignedPreview(previewSub)}>
-                      <RefreshCw className="h-3.5 w-3.5" /> Refresh Signed Link
-                    </Button>
+                <>
+                  <div className="flex min-h-[220px] flex-col items-center justify-center p-6 text-center text-white">
+                    <CloudOff className="h-8 w-8 text-amber-300" />
+                    <p className="mt-2 font-bold">Signed B2 Playback Unavailable</p>
+                    <p className="mt-1 max-w-md text-[11px] text-slate-300">{playbackState.error}</p>
+                    <div className="mt-4">
+                      <Button size="sm" variant="outlineLight" onClick={() => loadSignedPreview(previewSub)}>
+                        <RefreshCw className="h-3.5 w-3.5" /> Refresh Signed Link
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#16324F] px-4 py-2 text-[11px] text-slate-200">
+                    <span>Short-lived Worker signed URL (never permanent public URL)</span>
+                    <button
+                      type="button"
+                      onClick={() => loadSignedPreview(previewSub)}
+                      className="inline-flex items-center gap-1 font-semibold text-[#38BDF8] hover:underline"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Refresh Link
+                    </button>
+                  </div>
+                </>
               )}
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#16324F] px-4 py-2 text-[11px] text-slate-200">
-                <span>Short-lived Worker signed URL (never permanent public URL)</span>
-                <button
-                  type="button"
-                  onClick={() => loadSignedPreview(previewSub)}
-                  className="inline-flex items-center gap-1 font-semibold text-[#38BDF8] hover:underline"
-                >
-                  <RefreshCw className="h-3 w-3" /> Refresh Link
-                </button>
-              </div>
             </div>
 
             <div className="flex justify-end gap-2">
