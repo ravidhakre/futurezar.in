@@ -1691,8 +1691,8 @@ service cloud.firestore {
         && request.resource.data.mimeType is string
         && request.resource.data.mimeType.matches('^video/(webm|mp4|quicktime)(;.*)?$')
         && request.resource.data.fileSizeBytes is number
-        && request.resource.data.fileSizeBytes >= 1024
-        && request.resource.data.fileSizeBytes <= 524288000
+        && request.resource.data.fileSizeBytes >= 1
+        && request.resource.data.fileSizeBytes <= 5368709120
         && request.resource.data.durationSec is number
         && request.resource.data.durationSec > 0
         && request.resource.data.durationSec <= 7200

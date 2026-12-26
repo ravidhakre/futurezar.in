@@ -5,6 +5,10 @@
  *   GET  /api/health
  *   POST /api/b2-presign
  *   POST /api/b2-complete
+ *   POST /api/b2-multipart/init
+ *   POST /api/b2-multipart/sign-part
+ *   POST /api/b2-multipart/complete
+ *   POST /api/b2-multipart/abort
  *   GET  /api/b2-playback/:submissionId
  *   GET  /api/b2-download/:submissionId
  *   POST /api/b2-export-links
@@ -25,9 +29,16 @@
 import { verifyFirebaseIdToken } from './firebaseAuth.js';
 import {
   ALLOWED_VIDEO_MIME_TYPES,
+  B2_DEFAULT_MULTIPART_PART_SIZE_BYTES,
+  B2_MIN_MULTIPART_PART_SIZE_BYTES,
+  abortB2MultipartUpload,
   buildSafeB2ObjectKey,
+  calculateB2MultipartPlan,
+  completeB2MultipartUpload,
+  generateB2MultipartPartPresignedUrl,
   generateB2PresignedUrl,
   getB2Config,
+  initiateB2MultipartUpload,
   verifyB2ObjectExists,
 } from './b2Signer.js';
 import {
@@ -36,13 +47,20 @@ import {
 } from './firestoreRest.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB cap — prevents binary video streaming through Worker
-const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB
-const MIN_VIDEO_FILE_SIZE_BYTES = 1024; // 1 KB
+const MAX_MULTIPART_COMPLETE_JSON_BYTES = 128 * 1024; // 128 KB cap — allows up to ~1,500+ part ETags in JSON only
+const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB configurable technical upload capacity
+const MIN_VIDEO_FILE_SIZE_BYTES = 1; // Non-empty file guard only — zero arbitrary minimum bitrate/size restrictions
+const DEFAULT_MULTIPART_SESSION_TTL_SECONDS = 4 * 3600; // 4-hour session window for large resumable mobile uploads
+const MAX_SIGN_PART_BATCH_SIZE = 25;
 const MAX_BULK_EXPORT_BATCH_SIZE = 50;
 const VALID_OWNERSHIP_TYPES = ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET'];
 const PRESIGN_ELIGIBLE_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revision Requested'];
 const DURATION_ROUNDING_TOLERANCE_SEC = 2;
-const MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC = 4000; // ~32 kbps conservative floor to block tiny-file duration spoofing
+
+function formatCapacityGb(bytes) {
+  const gb = Number(bytes || 0) / (1024 * 1024 * 1024);
+  return gb >= 1 ? `${Number(gb.toFixed(2))} GB` : `${Math.round(Number(bytes || 0) / (1024 * 1024))} MB`;
+}
 
 function resolveAuthoritativeRequiredDurationSec(assignment, task) {
   const candidates = [
@@ -166,18 +184,18 @@ function generateSafeId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${hex}`;
 }
 
-async function parseBoundedJsonBody(request) {
+async function parseBoundedJsonBody(request, maxBytes = MAX_JSON_BODY_BYTES) {
   const contentLength = Number(request.headers.get('content-length') || 0);
-  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     throw Object.assign(
       new Error('Video binary uploads must NEVER be sent through the Worker API. Send JSON metadata only.'),
       { code: 'BINARY_UPLOAD_NOT_ALLOWED_ON_API', httpStatus: 413 }
     );
   }
   const text = await request.text();
-  if (text.length > MAX_JSON_BODY_BYTES) {
+  if (text.length > maxBytes) {
     throw Object.assign(
-      new Error('Request payload exceeds 16 KB JSON metadata limit.'),
+      new Error(`Request payload exceeds ${Math.round(maxBytes / 1024)} KB JSON metadata limit.`),
       { code: 'BINARY_UPLOAD_NOT_ALLOWED_ON_API', httpStatus: 413 }
     );
   }
@@ -255,6 +273,13 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   const putTtl = Number(env.PRESIGN_PUT_TTL_SECONDS || 900);
   const getTtl = Number(env.PRESIGN_GET_TTL_SECONDS || 300);
   const downloadTtl = Number(env.PRESIGN_DOWNLOAD_TTL_SECONDS || 180);
+  const multipartSessionTtl = Number(
+    env.MULTIPART_SESSION_TTL_SECONDS || DEFAULT_MULTIPART_SESSION_TTL_SECONDS
+  );
+  const preferredPartSizeBytes = Math.max(
+    B2_MIN_MULTIPART_PART_SIZE_BYTES,
+    Number(env.MULTIPART_PART_SIZE_BYTES || B2_DEFAULT_MULTIPART_PART_SIZE_BYTES)
+  );
 
   // ==========================================================================
   // A. GET /api/health
@@ -274,6 +299,8 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         firebaseConfigured: fbCfg.configured,
         firebaseAuthVerificationReady: true,
         configured: ready,
+        multipartSupported: true,
+        defaultPartSizeBytes: preferredPartSizeBytes,
         maxFileSizeBytes,
         missingConfiguration,
         message: ready
@@ -324,6 +351,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     });
   const signPresignedUrl = deps.generateB2PresignedUrl || generateB2PresignedUrl;
   const checkB2Head = deps.verifyB2ObjectExists || verifyB2ObjectExists;
+  const initB2Multipart = deps.initiateB2MultipartUpload || initiateB2MultipartUpload;
+  const signB2PartUrl = deps.generateB2MultipartPartPresignedUrl || generateB2MultipartPartPresignedUrl;
+  const finishB2Multipart = deps.completeB2MultipartUpload || completeB2MultipartUpload;
+  const cancelB2Multipart = deps.abortB2MultipartUpload || abortB2MultipartUpload;
   const now = deps.now instanceof Date ? deps.now : new Date();
 
   // ==========================================================================
@@ -410,12 +441,25 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
-    if (!Number.isFinite(fileSizeBytes) || fileSizeBytes < MIN_VIDEO_FILE_SIZE_BYTES || fileSizeBytes > maxFileSizeBytes) {
+    if (!Number.isFinite(fileSizeBytes) || fileSizeBytes < MIN_VIDEO_FILE_SIZE_BYTES) {
       return jsonResponse(
         {
           ok: false,
           status: 'INVALID_FILE_SIZE',
-          message: `Video file size must be between ${MIN_VIDEO_FILE_SIZE_BYTES} bytes and ${maxFileSizeBytes} bytes.`,
+          message: 'Video file appears to be empty (0 bytes). Please record again.',
+        },
+        400,
+        request,
+        env
+      );
+    }
+    if (fileSizeBytes > maxFileSizeBytes) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FILE_TOO_LARGE',
+          maxFileSizeBytes,
+          message: `Video file exceeds the maximum supported upload capacity of ${formatCapacityGb(maxFileSizeBytes)}.`,
         },
         400,
         request,
@@ -568,7 +612,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 4B. Server-side configured task duration & minimum plausible byte-floor validation
+    // 4B. Server-side configured task duration validation (no arbitrary minimum bitrate/size check)
     const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, task);
     if (requiredDurationSec > 0) {
       const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
@@ -580,24 +624,6 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
             requiredDurationSec,
             reportedDurationSec: Math.round(durationSec),
             message: `Video duration (${Math.round(durationSec)}s) is shorter than the required task duration (${requiredDurationSec}s).`,
-          },
-          400,
-          request,
-          env
-        );
-      }
-      const minPlausibleBytes = Math.max(
-        MIN_VIDEO_FILE_SIZE_BYTES,
-        Math.floor(requiredDurationSec * MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC)
-      );
-      if (fileSizeBytes < minPlausibleBytes) {
-        return jsonResponse(
-          {
-            ok: false,
-            status: 'B2_SIZE_DURATION_MISMATCH',
-            requiredDurationSec,
-            minPlausibleBytes,
-            message: `Reported file size (${fileSizeBytes} bytes) is implausibly small for a ${requiredDurationSec}s video recording.`,
           },
           400,
           request,
@@ -968,12 +994,18 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
-    if (session.expectedContentType && verifiedContentType !== session.expectedContentType) {
+    const expectedBaseContentTypeSingle = String(session.expectedContentType || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (expectedBaseContentTypeSingle && verifiedContentType !== expectedBaseContentTypeSingle) {
       return jsonResponse(
         {
           ok: false,
           status: 'B2_CONTENT_TYPE_MISMATCH',
-          message: `Uploaded B2 content type "${verifiedContentType}" does not match authorized session type "${session.expectedContentType}".`,
+          expectedContentType: expectedBaseContentTypeSingle,
+          verifiedContentType,
+          message: `Uploaded B2 content type "${verifiedContentType}" does not match authorized session type "${expectedBaseContentTypeSingle}".`,
         },
         400,
         request,
@@ -999,25 +1031,6 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
             requiredDurationSec,
             reportedDurationSec,
             message: `Completed video duration (${reportedDurationSec}s) is shorter than required task duration (${requiredDurationSec}s).`,
-          },
-          400,
-          request,
-          env
-        );
-      }
-      const minPlausibleBytes = Math.max(
-        MIN_VIDEO_FILE_SIZE_BYTES,
-        Math.floor(requiredDurationSec * MIN_PLAUSIBLE_VIDEO_BYTES_PER_SEC)
-      );
-      if (verifiedSize < minPlausibleBytes) {
-        return jsonResponse(
-          {
-            ok: false,
-            status: 'B2_SIZE_DURATION_MISMATCH',
-            requiredDurationSec,
-            verifiedSizeBytes: verifiedSize,
-            minPlausibleBytes,
-            message: `Uploaded B2 object (${verifiedSize} bytes) is implausibly small for a ${requiredDurationSec}s recording.`,
           },
           400,
           request,
@@ -1102,63 +1115,85 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     };
 
     const historyId = generateSafeId('qch');
-    await firestore.commitWrites([
-      {
-        type: 'set',
-        collection: 'dataset_video_submissions',
-        docId: assignmentId,
-        data: submissionDoc,
-      },
-      {
-        type: 'patch',
-        collection: 'dataset_task_assignments',
-        docId: assignmentId,
-        data: {
-          status: 'Submitted',
-          qcStatus: 'PENDING_QC',
-          approvalStatus: 'Pending',
-          candidateNotes: cleanNotes,
-          latestSubmissionId: assignmentId,
-          submittedAt: nowIso,
-          updatedAt: nowIso,
+    try {
+      await firestore.commitWrites([
+        {
+          type: isRevision ? 'set' : 'create',
+          collection: 'dataset_video_submissions',
+          docId: assignmentId,
+          data: submissionDoc,
+          ...(isRevision && existingSubmission?._updateTime
+            ? { updateTime: existingSubmission._updateTime }
+            : {}),
         },
-      },
-      {
-        type: 'patch',
-        collection: 'dataset_upload_sessions',
-        docId: uploadSessionId,
-        data: {
-          status: 'COMPLETED',
-          verifiedSizeBytes: verifiedSize,
-          verifiedContentType,
-          etag: String(headResult.etag || ''),
-          completedAt: nowIso,
-          updatedAt: nowIso,
+        {
+          type: 'patch',
+          collection: 'dataset_task_assignments',
+          docId: assignmentId,
+          data: {
+            status: 'Submitted',
+            qcStatus: 'PENDING_QC',
+            approvalStatus: 'Pending',
+            candidateNotes: cleanNotes,
+            latestSubmissionId: assignmentId,
+            submittedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
         },
-      },
-      {
-        type: 'create',
-        collection: 'dataset_qc_history',
-        docId: historyId,
-        data: {
-          submissionId: assignmentId,
-          assignmentId,
-          projectId: assignment.projectId,
-          taskId: assignment.taskId,
-          candidateUid: caller.uid,
-          action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
-          previousQcStatus: existingSubmission?.qcStatus || 'NOT_SUBMITTED',
-          newQcStatus: 'PENDING_QC',
-          reason: '',
-          qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised recording.' : 'Candidate submitted initial recording.'),
-          actorUid: caller.uid,
-          actorEmail: caller.email,
-          actorRole: 'candidate',
-          revisionNumber: submissionDoc.revisionNumber,
-          createdAt: nowIso,
+        {
+          type: 'patch',
+          collection: 'dataset_upload_sessions',
+          docId: uploadSessionId,
+          data: {
+            status: 'COMPLETED',
+            verifiedSizeBytes: verifiedSize,
+            verifiedContentType,
+            etag: String(headResult.etag || ''),
+            completedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
         },
-      },
-    ]);
+        {
+          type: 'create',
+          collection: 'dataset_qc_history',
+          docId: historyId,
+          data: {
+            submissionId: assignmentId,
+            assignmentId,
+            projectId: assignment.projectId,
+            taskId: assignment.taskId,
+            candidateUid: caller.uid,
+            action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
+            previousQcStatus: existingSubmission?.qcStatus || 'NOT_SUBMITTED',
+            newQcStatus: 'PENDING_QC',
+            reason: '',
+            qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised recording.' : 'Candidate submitted initial recording.'),
+            actorUid: caller.uid,
+            actorEmail: caller.email,
+            actorRole: 'candidate',
+            revisionNumber: submissionDoc.revisionNumber,
+            createdAt: nowIso,
+          },
+        },
+      ]);
+    } catch (err) {
+      if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'CONCURRENT_COMPLETION_CONFLICT',
+            message:
+              'A concurrent submission or upload session update was detected. Refresh to verify your latest submission status.',
+          },
+          409,
+          request,
+          env
+        );
+      }
+      throw err;
+    }
 
     return jsonResponse(
       {
@@ -1170,6 +1205,1119 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         qcStatus: 'PENDING_QC',
         metadata: submissionDoc,
         message: 'Video verified in Backblaze B2 private storage and submitted for QC review.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // C2. POST /api/b2-multipart/init — Initiate Private B2 S3 Multipart Upload (up to 5 GB)
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/b2-multipart/init') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    if (caller.role && caller.role !== 'candidate') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FORBIDDEN_ROLE',
+          message: 'Only authenticated candidates may initiate task video multipart uploads.',
+        },
+        403,
+        request,
+        env
+      );
+    }
+
+    if (!b2Cfg.configured || (!firestore.configured && !deps.firestore)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'STORAGE_NOT_CONFIGURED',
+          provider: 'backblaze_b2',
+          message:
+            'Backblaze B2 or Firebase service account secrets are not configured on Cloudflare Worker yet. No video was uploaded.',
+          missingConfiguration: [...b2Cfg.missing, ...fbCfg.missing],
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    const assignmentId = String(body.assignmentId || '').trim();
+    const projectId = String(body.projectId || '').trim();
+    const taskId = String(body.taskId || '').trim();
+    const requestedOwnershipType = String(body.ownershipType || '').trim();
+    const rawContentType = String(body.contentType || '').trim().toLowerCase();
+    const baseContentType = rawContentType.split(';')[0].trim();
+    const fileSizeBytes = Number(body.fileSizeBytes || 0);
+    const durationSec = Number(body.durationSec || 0);
+    const requestedPartSize = Number(body.preferredPartSizeBytes || 0);
+
+    if (!assignmentId || !projectId || !taskId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_METADATA', message: 'assignmentId, projectId, and taskId are required.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (!VALID_OWNERSHIP_TYPES.includes(requestedOwnershipType)) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_OWNERSHIP_TYPE', message: 'Invalid project ownershipType.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (!ALLOWED_VIDEO_MIME_TYPES.includes(baseContentType)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'UNSUPPORTED_CONTENT_TYPE',
+          message: `Unsupported video MIME type "${rawContentType || 'none'}". Allowed: video/mp4, video/webm, video/quicktime.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+    if (!Number.isFinite(fileSizeBytes) || fileSizeBytes < MIN_VIDEO_FILE_SIZE_BYTES) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_FILE_SIZE', message: 'Video file appears to be empty (0 bytes). Please record again.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (fileSizeBytes > maxFileSizeBytes) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FILE_TOO_LARGE',
+          maxFileSizeBytes,
+          message: `Video file exceeds the maximum supported upload capacity of ${formatCapacityGb(maxFileSizeBytes)}.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+    if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 7200) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_DURATION', message: 'Recording duration must be between 1 and 7200 seconds.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const assignment = await firestore.getDoc('dataset_task_assignments', assignmentId);
+    if (!assignment) {
+      return jsonResponse({ ok: false, status: 'ASSIGNMENT_NOT_FOUND', message: 'Task assignment not found.' }, 404, request, env);
+    }
+    if (assignment.candidateUid !== caller.uid || assignmentId !== `${assignment.taskId}_${caller.uid}`) {
+      return jsonResponse({ ok: false, status: 'FORBIDDEN_ASSIGNMENT', message: 'You do not own this task assignment.' }, 403, request, env);
+    }
+    if (assignment.projectId !== projectId || assignment.taskId !== taskId) {
+      return jsonResponse(
+        { ok: false, status: 'PROJECT_TASK_MISMATCH', message: 'Assignment does not match the specified project/task.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const project = await firestore.getDoc('dataset_projects', projectId);
+    if (!project) {
+      return jsonResponse({ ok: false, status: 'PROJECT_NOT_FOUND', message: 'Associated dataset project not found.' }, 404, request, env);
+    }
+    if (project.status === 'CLOSED' || project.status === 'PAUSED') {
+      return jsonResponse(
+        { ok: false, status: 'PROJECT_NOT_ACTIVE', message: `Parent project is currently "${project.status}" and does not accept new uploads.` },
+        409,
+        request,
+        env
+      );
+    }
+
+    const task = await firestore.getDoc('dataset_tasks', taskId);
+    if (!task || task.projectId !== projectId) {
+      return jsonResponse({ ok: false, status: 'INVALID_TASK', message: 'Associated recording task not found or mismatched.' }, 404, request, env);
+    }
+    if (task.status === 'CLOSED' || task.status === 'PAUSED') {
+      return jsonResponse(
+        { ok: false, status: 'TASK_CLOSED', message: `This recording task is currently "${task.status}" and does not accept uploads.` },
+        409,
+        request,
+        env
+      );
+    }
+
+    const authoritativeOwnership =
+      VALID_OWNERSHIP_TYPES.includes(assignment.ownershipType)
+        ? assignment.ownershipType
+        : VALID_OWNERSHIP_TYPES.includes(task.ownershipType)
+          ? task.ownershipType
+          : 'CLIENT_PROJECT';
+
+    if (requestedOwnershipType !== authoritativeOwnership) {
+      return jsonResponse(
+        { ok: false, status: 'OWNERSHIP_MISMATCH', message: 'Requested ownershipType does not match task ownership.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
+    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'APPROVED_SUBMISSION_IMMUTABLE',
+          message: 'This task already has an approved video submission and is permanently locked.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const isAuthorizedRevision = Boolean(
+      existingSubmission &&
+        assignment.status === 'Revision Requested' &&
+        String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
+    );
+    if (existingSubmission && !isAuthorizedRevision) {
+      return jsonResponse(
+        { ok: false, status: 'DUPLICATE_SUBMISSION', message: 'A recording has already been submitted for this task assignment.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (!PRESIGN_ELIGIBLE_STATUSES.includes(assignment.status)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status:
+            assignment.status === 'Submitted' || assignment.status === 'Completed'
+              ? 'TASK_LOCKED'
+              : 'ASSIGNMENT_NOT_ELIGIBLE',
+          message: `Task assignment status "${assignment.status}" is not eligible for upload.`,
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, task);
+    if (requiredDurationSec > 0) {
+      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
+      if (durationSec + tolerance < requiredDurationSec) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'DURATION_TOO_SHORT',
+            requiredDurationSec,
+            reportedDurationSec: Math.round(durationSec),
+            message: `Video duration (${Math.round(durationSec)}s) is shorter than the required task duration (${requiredDurationSec}s).`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    const revisionNumber = existingSubmission ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
+    const uploadSessionId = generateSafeId('mpu');
+    const sessionNonce = uploadSessionId.slice(-8);
+    const submissionFileId =
+      revisionNumber > 1
+        ? `${assignmentId}_rev${revisionNumber}_${sessionNonce}`
+        : `${assignmentId}_rev1_${sessionNonce}`;
+
+    const objectKey = buildSafeB2ObjectKey({
+      ownershipType: authoritativeOwnership,
+      projectId,
+      taskId,
+      candidateUid: caller.uid,
+      submissionFileId,
+      contentType: baseContentType,
+    });
+
+    const effectivePreferredPartSize =
+      Number.isFinite(requestedPartSize) && requestedPartSize >= B2_MIN_MULTIPART_PART_SIZE_BYTES
+        ? Math.min(requestedPartSize, 100 * 1024 * 1024)
+        : preferredPartSizeBytes;
+    const { partSizeBytes, totalParts } = calculateB2MultipartPlan(fileSizeBytes, {
+      preferredPartSizeBytes: effectivePreferredPartSize,
+    });
+
+    let b2Init;
+    try {
+      b2Init = await initB2Multipart({
+        endpoint: b2Cfg.endpoint,
+        region: b2Cfg.region,
+        bucket: b2Cfg.bucket,
+        keyId: b2Cfg.keyId,
+        applicationKey: b2Cfg.applicationKey,
+        objectKey,
+        contentType: baseContentType,
+        fetchImpl: deps.fetchImpl || fetch,
+        now,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_MULTIPART_INIT_FAILED',
+          message: err?.message || 'Unable to initiate multipart upload with Backblaze B2.',
+        },
+        502,
+        request,
+        env
+      );
+    }
+
+    const sessionExpiresAtIso = new Date(
+      now.getTime() + Math.max(900, multipartSessionTtl) * 1000
+    ).toISOString();
+
+    await firestore.setDoc('dataset_upload_sessions', uploadSessionId, {
+      uploadSessionId,
+      uploadMode: 'MULTIPART',
+      b2UploadId: b2Init.uploadId,
+      assignmentId,
+      submissionId: assignmentId,
+      projectId,
+      taskId,
+      ownershipType: authoritativeOwnership,
+      candidateUid: caller.uid,
+      candidateEmail: caller.email,
+      bucket: b2Cfg.bucket,
+      objectKey,
+      expectedContentType: baseContentType,
+      expectedFileSizeBytes: Math.round(fileSizeBytes),
+      partSizeBytes,
+      totalParts,
+      durationSec: Math.round(durationSec),
+      revisionNumber,
+      status: 'PENDING',
+      expiresAtIso: sessionExpiresAtIso,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        status: 'MULTIPART_READY',
+        uploadMode: 'MULTIPART',
+        provider: 'backblaze_b2',
+        uploadSessionId,
+        submissionId: assignmentId,
+        revisionNumber,
+        bucket: b2Cfg.bucket,
+        objectKey,
+        contentType: baseContentType,
+        partSizeBytes,
+        totalParts,
+        maxFileSizeBytes,
+        expiresAtIso: sessionExpiresAtIso,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // C3. POST /api/b2-multipart/sign-part — Short-Lived Presigned PUT URLs for Parts
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/b2-multipart/sign-part') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    if (caller.role && caller.role !== 'candidate') {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_ROLE', message: 'Only authenticated candidates may sign upload parts.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    if (!b2Cfg.configured || (!firestore.configured && !deps.firestore)) {
+      return jsonResponse(
+        { ok: false, status: 'STORAGE_NOT_CONFIGURED', message: 'Backblaze B2 or Firebase secrets are not configured.' },
+        503,
+        request,
+        env
+      );
+    }
+
+    const uploadSessionId = String(body.uploadSessionId || '').trim();
+    if (!uploadSessionId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_METADATA', message: 'uploadSessionId is required.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const rawPartNumbers = Array.isArray(body.partNumbers)
+      ? body.partNumbers
+      : body.partNumber !== undefined
+        ? [body.partNumber]
+        : [];
+    const uniqueParts = Array.from(new Set(rawPartNumbers.map((n) => Number(n)))).sort((a, b) => a - b);
+    if (uniqueParts.length === 0 || uniqueParts.length > MAX_SIGN_PART_BATCH_SIZE) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'INVALID_PART_NUMBER',
+          message: `Request between 1 and ${MAX_SIGN_PART_BATCH_SIZE} valid part numbers per call.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const session = await firestore.getDoc('dataset_upload_sessions', uploadSessionId);
+    if (!session) {
+      return jsonResponse({ ok: false, status: 'UPLOAD_SESSION_NOT_FOUND', message: 'Upload session not found.' }, 404, request, env);
+    }
+    if (session.candidateUid !== caller.uid) {
+      return jsonResponse({ ok: false, status: 'FORBIDDEN_UPLOAD_SESSION', message: 'Upload session ownership mismatch.' }, 403, request, env);
+    }
+    if (session.uploadMode !== 'MULTIPART' || !session.b2UploadId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_UPLOAD_SESSION_MODE', message: 'Session is not an active multipart upload.' },
+        400,
+        request,
+        env
+      );
+    }
+    if (session.status !== 'PENDING') {
+      return jsonResponse(
+        { ok: false, status: 'UPLOAD_SESSION_ALREADY_USED', message: `Upload session status "${session.status}" cannot sign new parts.` },
+        409,
+        request,
+        env
+      );
+    }
+    const expiresAtMs = Date.parse(String(session.expiresAtIso || ''));
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) {
+      return jsonResponse(
+        { ok: false, status: 'UPLOAD_SESSION_EXPIRED', message: 'Multipart upload session has expired. Start a fresh upload.' },
+        410,
+        request,
+        env
+      );
+    }
+
+    const totalParts = Number(session.totalParts || 0);
+    for (const pNum of uniqueParts) {
+      if (!Number.isInteger(pNum) || pNum < 1 || pNum > totalParts) {
+        return jsonResponse(
+          { ok: false, status: 'INVALID_PART_NUMBER', message: `Part number ${pNum} is outside valid range 1..${totalParts}.` },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    const signedParts = [];
+    for (const pNum of uniqueParts) {
+      const signed = await signB2PartUrl({
+        endpoint: b2Cfg.endpoint,
+        region: b2Cfg.region,
+        bucket: session.bucket || b2Cfg.bucket,
+        keyId: b2Cfg.keyId,
+        applicationKey: b2Cfg.applicationKey,
+        objectKey: session.objectKey,
+        uploadId: session.b2UploadId,
+        partNumber: pNum,
+        expiresInSeconds: putTtl,
+        now,
+      });
+      signedParts.push({
+        partNumber: signed.partNumber,
+        uploadUrl: signed.url,
+        expiresInSeconds: signed.expiresInSeconds,
+        expiresAtIso: signed.expiresAtIso,
+      });
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        status: 'PARTS_SIGNED',
+        uploadSessionId,
+        parts: signedParts,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // C4. POST /api/b2-multipart/complete — Assemble B2 Multipart, HEAD Verify & Commit Firestore
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/b2-multipart/complete') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request, MAX_MULTIPART_COMPLETE_JSON_BYTES);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    if (caller.role && caller.role !== 'candidate') {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_ROLE', message: 'Only authenticated candidates may complete multipart uploads.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    if (!b2Cfg.configured || (!firestore.configured && !deps.firestore)) {
+      return jsonResponse(
+        { ok: false, status: 'STORAGE_NOT_CONFIGURED', message: 'Backblaze B2 or Firebase secrets are not configured.' },
+        503,
+        request,
+        env
+      );
+    }
+
+    const uploadSessionId = String(body.uploadSessionId || '').trim();
+    const assignmentId = String(body.assignmentId || '').trim();
+    const clientObjectKey = String(body.objectKey || '').trim();
+    const rawParts = Array.isArray(body.parts) ? body.parts : [];
+
+    if (!uploadSessionId || !assignmentId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_METADATA', message: 'uploadSessionId and assignmentId are required.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const session = await firestore.getDoc('dataset_upload_sessions', uploadSessionId);
+    if (!session) {
+      return jsonResponse({ ok: false, status: 'UPLOAD_SESSION_NOT_FOUND', message: 'Upload session not found.' }, 404, request, env);
+    }
+    if (session.candidateUid !== caller.uid || session.assignmentId !== assignmentId) {
+      return jsonResponse({ ok: false, status: 'FORBIDDEN_UPLOAD_SESSION', message: 'Upload session ownership mismatch.' }, 403, request, env);
+    }
+    if (session.uploadMode !== 'MULTIPART' || !session.b2UploadId) {
+      return jsonResponse({ ok: false, status: 'INVALID_UPLOAD_SESSION_MODE', message: 'Upload session is not multipart.' }, 400, request, env);
+    }
+    if (session.status === 'COMPLETED') {
+      return jsonResponse({ ok: false, status: 'DUPLICATE_COMPLETION', message: 'This multipart upload session has already been completed.' }, 409, request, env);
+    }
+    if (session.status === 'ABORTED') {
+      return jsonResponse({ ok: false, status: 'UPLOAD_SESSION_ABORTED', message: 'This multipart upload session was aborted. Start a new upload.' }, 409, request, env);
+    }
+    if (session.status !== 'PENDING') {
+      return jsonResponse({ ok: false, status: 'UPLOAD_SESSION_ALREADY_USED', message: `Upload session status "${session.status}" cannot be completed.` }, 409, request, env);
+    }
+    const expiresAtMs = Date.parse(String(session.expiresAtIso || ''));
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) {
+      return jsonResponse(
+        { ok: false, status: 'UPLOAD_SESSION_EXPIRED', message: 'Multipart upload session has expired. Start a fresh upload.' },
+        410,
+        request,
+        env
+      );
+    }
+    if (
+      !String(session.objectKey || '').startsWith('datasets/') ||
+      !String(session.objectKey || '').includes(`/${caller.uid}/`)
+    ) {
+      return jsonResponse({ ok: false, status: 'INVALID_OBJECT_KEY', message: 'Upload session object key failed candidate scope validation.' }, 400, request, env);
+    }
+    if (clientObjectKey && clientObjectKey !== session.objectKey) {
+      return jsonResponse({ ok: false, status: 'INVALID_OBJECT_KEY', message: 'Object key does not match the authorized upload session.' }, 400, request, env);
+    }
+
+    // Validate every part number 1..totalParts and non-empty ETag
+    const totalParts = Number(session.totalParts || 0);
+    if (totalParts < 1 || rawParts.length !== totalParts) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'INCOMPLETE_MULTIPART_PARTS',
+          expectedParts: totalParts,
+          receivedParts: rawParts.length,
+          message: `Expected ${totalParts} uploaded part(s) with ETags, received ${rawParts.length}.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const normalizedParts = rawParts
+      .map((p) => ({
+        partNumber: Number(p?.partNumber),
+        etag: String(p?.etag || '').replace(/^"+|"+$/g, '').trim(),
+      }))
+      .sort((a, b) => a.partNumber - b.partNumber);
+
+    for (let i = 0; i < totalParts; i += 1) {
+      const part = normalizedParts[i];
+      if (!Number.isInteger(part.partNumber) || part.partNumber !== i + 1 || !part.etag) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'INVALID_MULTIPART_PARTS',
+            message: `Missing or invalid part #${i + 1} / ETag in multipart completion payload.`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    // Re-verify assignment, project, task, approved immutability & duplicate status
+    const assignment = await firestore.getDoc('dataset_task_assignments', assignmentId);
+    if (!assignment || assignment.candidateUid !== caller.uid) {
+      return jsonResponse({ ok: false, status: 'FORBIDDEN_ASSIGNMENT', message: 'Task assignment not found or unauthorized.' }, 403, request, env);
+    }
+
+    const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
+    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+      return jsonResponse(
+        { ok: false, status: 'APPROVED_SUBMISSION_IMMUTABLE', message: 'An approved video submission already exists and cannot be overwritten.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (!PRESIGN_ELIGIBLE_STATUSES.includes(assignment.status)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status:
+            assignment.status === 'Submitted' || assignment.status === 'Completed'
+              ? 'TASK_LOCKED'
+              : 'ASSIGNMENT_NOT_ELIGIBLE',
+          message: `Task assignment status "${assignment.status}" is not eligible for completion.`,
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const isRevision = Boolean(
+      existingSubmission &&
+        assignment.status === 'Revision Requested' &&
+        String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
+    );
+    if (existingSubmission && !isRevision) {
+      return jsonResponse({ ok: false, status: 'DUPLICATE_SUBMISSION', message: 'Submission already exists for this task assignment.' }, 409, request, env);
+    }
+
+    const projectDoc = await firestore.getDoc('dataset_projects', assignment.projectId).catch(() => null);
+    if (projectDoc && (projectDoc.status === 'CLOSED' || projectDoc.status === 'PAUSED')) {
+      return jsonResponse(
+        { ok: false, status: 'PROJECT_NOT_ACTIVE', message: `Parent project is currently "${projectDoc.status}" and cannot accept submissions.` },
+        409,
+        request,
+        env
+      );
+    }
+
+    const taskDoc = await firestore.getDoc('dataset_tasks', assignment.taskId).catch(() => null);
+    if (taskDoc && (taskDoc.status === 'CLOSED' || taskDoc.status === 'PAUSED')) {
+      return jsonResponse(
+        { ok: false, status: 'TASK_CLOSED', message: `Recording task is currently "${taskDoc.status}" and cannot accept submissions.` },
+        409,
+        request,
+        env
+      );
+    }
+
+    const reportedDurationSec = Math.max(1, Math.round(Number(body.durationSec || session.durationSec || 1)));
+    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
+    if (requiredDurationSec > 0) {
+      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
+      if (reportedDurationSec + tolerance < requiredDurationSec) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'DURATION_TOO_SHORT',
+            requiredDurationSec,
+            reportedDurationSec,
+            message: `Completed video duration (${reportedDurationSec}s) is shorter than required task duration (${requiredDurationSec}s).`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    // Step 1: Instruct Backblaze B2 S3 to assemble the multipart object
+    let b2CompleteRes;
+    try {
+      b2CompleteRes = await finishB2Multipart({
+        endpoint: b2Cfg.endpoint,
+        region: b2Cfg.region,
+        bucket: session.bucket || b2Cfg.bucket,
+        keyId: b2Cfg.keyId,
+        applicationKey: b2Cfg.applicationKey,
+        objectKey: session.objectKey,
+        uploadId: session.b2UploadId,
+        parts: normalizedParts,
+        fetchImpl: deps.fetchImpl || fetch,
+        now,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_MULTIPART_COMPLETE_FAILED',
+          message: err?.message || 'Backblaze B2 failed to assemble uploaded video parts. You may retry completion.',
+        },
+        502,
+        request,
+        env
+      );
+    }
+
+    // Step 2: Authoritative B2 S3 HEAD verification of the assembled object
+    let headResult;
+    try {
+      headResult = await checkB2Head({
+        endpoint: b2Cfg.endpoint,
+        region: b2Cfg.region,
+        bucket: session.bucket || b2Cfg.bucket,
+        keyId: b2Cfg.keyId,
+        applicationKey: b2Cfg.applicationKey,
+        objectKey: session.objectKey,
+        fetchImpl: deps.fetchImpl || fetch,
+        now,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_VERIFICATION_ERROR',
+          message: err?.message || 'Unable to verify assembled video in Backblaze B2.',
+        },
+        502,
+        request,
+        env
+      );
+    }
+
+    if (!headResult?.exists) {
+      return jsonResponse(
+        { ok: false, status: 'B2_OBJECT_NOT_FOUND', message: 'Assembled video object was not found in Backblaze B2.' },
+        404,
+        request,
+        env
+      );
+    }
+
+    const verifiedSize = Number(headResult.sizeBytes || 0);
+    if (!Number.isFinite(verifiedSize) || verifiedSize < MIN_VIDEO_FILE_SIZE_BYTES || verifiedSize > maxFileSizeBytes) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: verifiedSize > maxFileSizeBytes ? 'FILE_TOO_LARGE' : 'B2_INVALID_FILE_SIZE',
+          maxFileSizeBytes,
+          message: `Assembled B2 object size (${verifiedSize} bytes) exceeds allowed capacity (${formatCapacityGb(maxFileSizeBytes)}).`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const expectedSize = Number(session.expectedFileSizeBytes || 0);
+    if (expectedSize > 0 && verifiedSize !== expectedSize) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_SIZE_MISMATCH',
+          expectedFileSizeBytes: expectedSize,
+          verifiedSizeBytes: verifiedSize,
+          message: `Assembled B2 object size (${verifiedSize} bytes) does not match authorized upload session (${expectedSize} bytes).`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const verifiedContentType = String(headResult.contentType || session.expectedContentType || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (!ALLOWED_VIDEO_MIME_TYPES.includes(verifiedContentType)) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_INVALID_CONTENT_TYPE',
+          message: `Assembled B2 object content type "${verifiedContentType || 'unknown'}" is not an allowed video format.`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+    const expectedBaseContentType = String(session.expectedContentType || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (expectedBaseContentType && verifiedContentType !== expectedBaseContentType) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'B2_CONTENT_TYPE_MISMATCH',
+          expectedContentType: expectedBaseContentType,
+          verifiedContentType,
+          message: `Assembled B2 content type "${verifiedContentType}" does not match authorized session type "${expectedBaseContentType}".`,
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const nowIso = now.toISOString();
+    const cleanNotes = String(body.candidateNotes || '').trim().slice(0, 500);
+    const previousObjectKeys = Array.isArray(existingSubmission?.previousObjectKeys)
+      ? [...existingSubmission.previousObjectKeys]
+      : [];
+    const previousSubmissions = Array.isArray(existingSubmission?.previousSubmissions)
+      ? [...existingSubmission.previousSubmissions]
+      : [];
+
+    if (existingSubmission?.storageObjectKey && existingSubmission.storageObjectKey !== session.objectKey) {
+      previousObjectKeys.push(existingSubmission.storageObjectKey);
+      previousSubmissions.push({
+        revisionNumber: Number(existingSubmission.revisionNumber || 1),
+        storageBucket: String(existingSubmission.storageBucket || ''),
+        storageObjectKey: String(existingSubmission.storageObjectKey || ''),
+        storageEtag: String(existingSubmission.storageEtag || ''),
+        fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
+        durationSec: Number(existingSubmission.durationSec || 0),
+        mimeType: String(existingSubmission.mimeType || ''),
+        submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
+        qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
+        qcReason: String(existingSubmission.qcReason || ''),
+        qcNotes: String(existingSubmission.qcNotes || ''),
+        reviewedBy: String(existingSubmission.reviewedBy || ''),
+        reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
+        reviewedAt: String(existingSubmission.reviewedAt || ''),
+        archivedAt: nowIso,
+      });
+    }
+
+    const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
+    const fileExt = session.objectKey.split('.').pop() || 'mp4';
+    const finalEtag = String(headResult.etag || b2CompleteRes?.etag || '');
+
+    const submissionDoc = {
+      assignmentId,
+      projectId: assignment.projectId,
+      projectName: String(assignment.projectName || ''),
+      taskId: assignment.taskId,
+      taskTitle: String(assignment.taskTitle || ''),
+      ownershipType: session.ownershipType,
+      language: String(assignment.language || 'English'),
+      candidateUid: caller.uid,
+      candidateId: String(assignment.candidateId || ''),
+      candidateName: String(assignment.candidateName || 'Candidate'),
+      candidateEmail: String(assignment.candidateEmail || caller.email || ''),
+      storageProvider: 'backblaze_b2',
+      storageBucket: session.bucket || b2Cfg.bucket,
+      storageObjectKey: session.objectKey,
+      storageEtag: finalEtag,
+      storageStatus: 'UPLOADED',
+      uploadMode: 'MULTIPART',
+      multipartPartsCount: totalParts,
+      previousObjectKeys,
+      previousSubmissions,
+      revisionNumber: Number(session.revisionNumber || 1),
+      mimeType: String(body.mimeType || verifiedContentType),
+      codec: String(body.codec || ''),
+      fileExtension: fileExt,
+      fileSizeBytes: verifiedSize,
+      durationSec: reportedDurationSec,
+      width: Math.max(0, Math.round(Number(body.width || 0))),
+      height: Math.max(0, Math.round(Number(body.height || 0))),
+      hasAudio: Boolean(body.hasAudio ?? true),
+      cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
+      recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
+      candidateNotes: cleanNotes,
+      ...(attemptSummary ? { attemptSummary } : {}),
+      qcStatus: 'PENDING_QC',
+      approvalStatus: 'Pending',
+      qcNotes: existingSubmission?.qcNotes || '',
+      qcReason: '',
+      reviewedBy: '',
+      reviewedByEmail: '',
+      reviewedAt: '',
+      submittedAt: nowIso,
+      createdAt: existingSubmission?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const historyId = generateSafeId('qch');
+    try {
+      await firestore.commitWrites([
+        {
+          type: isRevision ? 'set' : 'create',
+          collection: 'dataset_video_submissions',
+          docId: assignmentId,
+          data: submissionDoc,
+          ...(isRevision && existingSubmission?._updateTime
+            ? { updateTime: existingSubmission._updateTime }
+            : {}),
+        },
+        {
+          type: 'patch',
+          collection: 'dataset_task_assignments',
+          docId: assignmentId,
+          data: {
+            status: 'Submitted',
+            qcStatus: 'PENDING_QC',
+            approvalStatus: 'Pending',
+            candidateNotes: cleanNotes,
+            latestSubmissionId: assignmentId,
+            submittedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
+        },
+        {
+          type: 'patch',
+          collection: 'dataset_upload_sessions',
+          docId: uploadSessionId,
+          data: {
+            status: 'COMPLETED',
+            verifiedSizeBytes: verifiedSize,
+            verifiedContentType,
+            etag: finalEtag,
+            completedPartsCount: totalParts,
+            completedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
+        },
+        {
+          type: 'create',
+          collection: 'dataset_qc_history',
+          docId: historyId,
+          data: {
+            submissionId: assignmentId,
+            assignmentId,
+            projectId: assignment.projectId,
+            taskId: assignment.taskId,
+            candidateUid: caller.uid,
+            action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
+            previousQcStatus: existingSubmission?.qcStatus || 'NOT_SUBMITTED',
+            newQcStatus: 'PENDING_QC',
+            reason: '',
+            qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised multipart recording.' : 'Candidate submitted multipart recording.'),
+            actorUid: caller.uid,
+            actorEmail: caller.email,
+            actorRole: 'candidate',
+            revisionNumber: submissionDoc.revisionNumber,
+            createdAt: nowIso,
+          },
+        },
+      ]);
+    } catch (err) {
+      if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'CONCURRENT_COMPLETION_CONFLICT',
+            message:
+              'A concurrent multipart completion or submission update was detected. Refresh to verify your latest submission status.',
+          },
+          409,
+          request,
+          env
+        );
+      }
+      throw err;
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        submitted: true,
+        verified: true,
+        uploadMode: 'MULTIPART',
+        status: 'SUBMITTED',
+        submissionId: assignmentId,
+        qcStatus: 'PENDING_QC',
+        metadata: submissionDoc,
+        message: 'Multipart video assembled, verified in Backblaze B2 private storage, and submitted for QC review.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // C5. POST /api/b2-multipart/abort — Abort Incomplete B2 Multipart Upload Safely
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/b2-multipart/abort') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    if (!b2Cfg.configured || (!firestore.configured && !deps.firestore)) {
+      return jsonResponse(
+        { ok: false, status: 'STORAGE_NOT_CONFIGURED', message: 'Backblaze B2 or Firebase secrets are not configured.' },
+        503,
+        request,
+        env
+      );
+    }
+
+    const uploadSessionId = String(body.uploadSessionId || '').trim();
+    if (!uploadSessionId) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_METADATA', message: 'uploadSessionId is required.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const session = await firestore.getDoc('dataset_upload_sessions', uploadSessionId);
+    if (!session) {
+      return jsonResponse({ ok: false, status: 'UPLOAD_SESSION_NOT_FOUND', message: 'Upload session not found.' }, 404, request, env);
+    }
+
+    const isSessionOwner = session.candidateUid === caller.uid;
+    const isSuperAdmin = caller.role === 'super_admin';
+    if (!isSessionOwner && !isSuperAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN_UPLOAD_SESSION', message: 'You are not authorized to abort this upload session.' },
+        403,
+        request,
+        env
+      );
+    }
+    if (session.uploadMode !== 'MULTIPART' || !session.b2UploadId) {
+      return jsonResponse({ ok: false, status: 'INVALID_UPLOAD_SESSION_MODE', message: 'Upload session is not a multipart upload.' }, 400, request, env);
+    }
+    if (session.status === 'COMPLETED') {
+      return jsonResponse(
+        { ok: false, status: 'CANNOT_ABORT_COMPLETED_UPLOAD', message: 'Cannot abort a multipart upload that has already completed.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (session.status === 'ABORTED') {
+      return jsonResponse(
+        { ok: true, status: 'ABORTED', alreadyAborted: true, uploadSessionId },
+        200,
+        request,
+        env
+      );
+    }
+
+    try {
+      await cancelB2Multipart({
+        endpoint: b2Cfg.endpoint,
+        region: b2Cfg.region,
+        bucket: session.bucket || b2Cfg.bucket,
+        keyId: b2Cfg.keyId,
+        applicationKey: b2Cfg.applicationKey,
+        objectKey: session.objectKey,
+        uploadId: session.b2UploadId,
+        fetchImpl: deps.fetchImpl || fetch,
+        now,
+      });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: 'B2_MULTIPART_ABORT_FAILED', message: err?.message || 'Unable to abort Backblaze B2 multipart upload.' },
+        502,
+        request,
+        env
+      );
+    }
+
+    const nowIso = now.toISOString();
+    await firestore.commitWrites([
+      {
+        type: 'patch',
+        collection: 'dataset_upload_sessions',
+        docId: uploadSessionId,
+        data: {
+          status: 'ABORTED',
+          abortedByUid: caller.uid,
+          abortedAt: nowIso,
+          updatedAt: nowIso,
+        },
+      },
+    ]);
+
+    return jsonResponse(
+      {
+        ok: true,
+        status: 'ABORTED',
+        uploadSessionId,
+        message: 'Incomplete Backblaze B2 multipart upload aborted cleanly.',
       },
       200,
       request,

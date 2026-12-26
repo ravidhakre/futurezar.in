@@ -16,8 +16,8 @@ import {
   resolveTaskRequiredDuration,
 } from './datasetProjectsService';
 
-export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB safe browser upload ceiling
-export const DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES = 1024; // 1 KB minimum non-empty clip
+export const DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB configurable technical upload capacity
+export const DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES = 1; // Non-empty file guard only — no arbitrary min bitrate/size limit
 export const METADATA_DURATION_TOLERANCE_SEC = 2; // Technical tolerance for container metadata rounding
 export const ALLOWED_VIDEO_MIME_PREFIXES = ['video/webm', 'video/mp4', 'video/quicktime'];
 export const RECORDABLE_ASSIGNMENT_STATUSES = ['Pending', 'Assigned', 'In Progress', 'Revision Requested'];
@@ -1011,7 +1011,7 @@ export function validateRecordedVideo({
     errors.push(`Recorded video format "${rawMime || 'unknown'}" is not supported. Use WebM or MP4 video.`);
   }
 
-  // 5. File size limits
+  // 5. Technical upload capacity limit (5 GB configurable ceiling; zero arbitrary min bitrate/size limits)
   const sizeBytes = Number(recording?.sizeBytes ?? recording?.blob?.size ?? 0);
   const sizeOk =
     Number.isFinite(sizeBytes) &&
@@ -1019,19 +1019,19 @@ export function validateRecordedVideo({
     sizeBytes <= maxFileSizeBytes;
   checks.push({
     id: 'fileSize',
-    label: 'File size limit',
+    label: 'Upload capacity limit',
     passed: sizeOk,
     detail: sizeOk
-      ? `${formatFileSize(sizeBytes)} (max ${formatFileSize(maxFileSizeBytes)})`
+      ? `${formatFileSize(sizeBytes)} (within ${formatFileSize(maxFileSizeBytes)} upload capacity)`
       : sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
-        ? 'Recording file is empty or corrupted.'
-        : `${formatFileSize(sizeBytes)} exceeds ${formatFileSize(maxFileSizeBytes)} limit.`,
+        ? 'Recording file is empty (0 bytes).'
+        : `${formatFileSize(sizeBytes)} exceeds ${formatFileSize(maxFileSizeBytes)} technical upload capacity.`,
   });
   if (!sizeOk) {
     errors.push(
       sizeBytes < DEFAULT_MIN_VIDEO_FILE_SIZE_BYTES
         ? 'Recorded video is empty. Please record again.'
-        : `Recorded file size (${formatFileSize(sizeBytes)}) exceeds maximum allowed size (${formatFileSize(maxFileSizeBytes)}).`
+        : `Recorded file size (${formatFileSize(sizeBytes)}) exceeds maximum allowed size (${formatFileSize(maxFileSizeBytes)}). Please record a smaller clip or lower camera resolution.`
     );
   }
 

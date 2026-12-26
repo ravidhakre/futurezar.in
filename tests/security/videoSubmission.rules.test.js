@@ -431,4 +431,86 @@ describe('FutureZar Phase 3 — Dataset Video Submission Metadata Security Rules
       })
     );
   });
+
+  it('allows valid small clips (no arbitrary min size) and large videos up to 5 GB, while blocking 0-byte and > 5 GB submissions', async () => {
+    const FIVE_GB = 5 * 1024 * 1024 * 1024;
+    const candA = authedDb('cand-a', { role: 'candidate' });
+
+    const smallAssignId = await seedAssignment({
+      projectId: 'proj-sz',
+      taskId: 'task-small',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+
+    // 0-byte empty file blocked
+    await assertFails(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', smallAssignId),
+        {
+          ...buildValidSubmissionMetadata({
+            projectId: 'proj-sz',
+            taskId: 'task-small',
+            candidateUid: 'cand-a',
+            durationSec: 60,
+          }),
+          fileSizeBytes: 0,
+        }
+      )
+    );
+
+    // > 5 GB file blocked
+    await assertFails(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', smallAssignId),
+        {
+          ...buildValidSubmissionMetadata({
+            projectId: 'proj-sz',
+            taskId: 'task-small',
+            candidateUid: 'cand-a',
+            durationSec: 60,
+          }),
+          fileSizeBytes: FIVE_GB + 1,
+        }
+      )
+    );
+
+    // Small valid file (512 bytes) allowed (zero arbitrary 1 KB / 4 KB/s floor)
+    await assertSucceeds(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', smallAssignId),
+        {
+          ...buildValidSubmissionMetadata({
+            projectId: 'proj-sz',
+            taskId: 'task-small',
+            candidateUid: 'cand-a',
+            durationSec: 60,
+          }),
+          fileSizeBytes: 512,
+        }
+      )
+    );
+
+    // Exact 5 GB large video allowed
+    const largeAssignId = await seedAssignment({
+      projectId: 'proj-sz',
+      taskId: 'task-5gb',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+    await assertSucceeds(
+      setDoc(
+        doc(candA, 'dataset_video_submissions', largeAssignId),
+        {
+          ...buildValidSubmissionMetadata({
+            projectId: 'proj-sz',
+            taskId: 'task-5gb',
+            candidateUid: 'cand-a',
+            durationSec: 900,
+          }),
+          fileSizeBytes: FIVE_GB,
+        }
+      )
+    );
+  });
 });

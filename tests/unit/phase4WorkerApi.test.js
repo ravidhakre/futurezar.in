@@ -8,13 +8,21 @@ import {
 } from '../../workers/futurezar-api/src/firebaseAuth.js';
 import {
   buildSafeB2ObjectKey,
+  calculateB2MultipartPlan,
+  generateB2MultipartPartPresignedUrl,
   generateB2PresignedUrl,
 } from '../../workers/futurezar-api/src/b2Signer.js';
 import {
   computeQcSummaryMetrics,
   filterQcSubmissions,
 } from '../../src/services/videoQcService';
-import { createBackblazeB2StorageAdapter } from '../../src/services/videoStorageAdapter';
+import {
+  clearMultipartSessionState,
+  createBackblazeB2StorageAdapter,
+  loadMultipartSessionState,
+  saveMultipartSessionState,
+} from '../../src/services/videoStorageAdapter';
+import { createFirestoreRestClient } from '../../workers/futurezar-api/src/firestoreRest.js';
 
 const TEST_ENV = {
   ENVIRONMENT: 'test',
@@ -22,7 +30,7 @@ const TEST_ENV = {
   ALLOWED_ORIGINS: 'https://futurezar.ai,http://localhost:5173',
   PRESIGN_PUT_TTL_SECONDS: '900',
   PRESIGN_GET_TTL_SECONDS: '300',
-  MAX_VIDEO_FILE_SIZE_BYTES: String(500 * 1024 * 1024),
+  MAX_VIDEO_FILE_SIZE_BYTES: String(5 * 1024 * 1024 * 1024),
   B2_S3_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
   B2_REGION: 'us-west-004',
   B2_BUCKET_NAME: 'futurezar-private-datasets',
@@ -331,20 +339,32 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
       ).status
     ).toBe(400);
 
-    // File size over 500 MB -> 400
+    // File size over 5 GB -> 400 FILE_TOO_LARGE (while 1.5 GB is allowed)
+    const over5GbResp = await handleWorkerRequest(
+      makeReq('/api/b2-presign', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: { ...validBody, fileSizeBytes: 5 * 1024 * 1024 * 1024 + 1 },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(over5GbResp.status).toBe(400);
+    expect((await over5GbResp.json()).status).toBe('FILE_TOO_LARGE');
+
     expect(
       (
         await handleWorkerRequest(
           makeReq('/api/b2-presign', {
             method: 'POST',
             token: 'tok-cand-a',
-            body: { ...validBody, fileSizeBytes: 600 * 1024 * 1024 },
+            body: { ...validBody, fileSizeBytes: 1500 * 1024 * 1024 },
           }),
           TEST_ENV,
           deps
         )
       ).status
-    ).toBe(400);
+    ).toBe(200);
 
     // Invalid ownership type -> 400
     expect(
@@ -890,5 +910,1058 @@ describe('FutureZar Phase 4 — Cloudflare Worker API, Web Crypto Auth/B2 Signer
     const mainMatch = wranglerToml.match(/main\s*=\s*"([^"]+)"/);
     expect(mainMatch).toBeTruthy();
     expect(fs.existsSync(path.resolve(process.cwd(), 'workers/futurezar-api', mainMatch[1]))).toBe(true);
+  });
+
+  it('supports Backblaze B2 S3 Multipart Upload up to 5 GB (init, sign-part, complete, abort, per-part retry, auth isolation, and > 5 GB rejection)', async () => {
+    const FIVE_GB = 5 * 1024 * 1024 * 1024;
+    const plan5Gb = calculateB2MultipartPlan(FIVE_GB);
+    expect(plan5Gb.partSizeBytes).toBe(10 * 1024 * 1024);
+    expect(plan5Gb.totalParts).toBe(512);
+
+    // Real Web Crypto SigV4 part presigned URL sanity check
+    const signedPart = await generateB2MultipartPartPresignedUrl({
+      endpoint: TEST_ENV.B2_S3_ENDPOINT,
+      region: TEST_ENV.B2_REGION,
+      bucket: TEST_ENV.B2_BUCKET_NAME,
+      keyId: TEST_ENV.B2_KEY_ID,
+      applicationKey: TEST_ENV.B2_APPLICATION_KEY,
+      objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/clip.mp4',
+      uploadId: '4_z12345_upload_id',
+      partNumber: 2,
+      expiresInSeconds: 900,
+      now: new Date('2026-12-26T12:00:00.000Z'),
+    });
+    expect(signedPart.partNumber).toBe(2);
+    expect(signedPart.url).toContain('partNumber=2');
+    expect(signedPart.url).toContain('uploadId=4_z12345_upload_id');
+    expect(signedPart.url).toContain('X-Amz-Signature=');
+
+    const firestore = makeSeededStore();
+    await firestore.setDoc('dataset_tasks', 'task-1', {
+      projectId: 'proj-fz-1',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      title: 'Kitchen Prep Clip',
+      status: 'ACTIVE',
+      requiredDurationMinutes: 5,
+      requiredDurationSeconds: 300,
+    });
+
+    const b2InitSpy = vi.fn(async () => ({ uploadId: 'b2-mpu-id-999' }));
+    const b2CompleteSpy = vi.fn(async () => ({ ok: true, etag: 'etag-multipart-final-3' }));
+    const b2AbortSpy = vi.fn(async () => ({ ok: true, aborted: true, status: 204 }));
+    const fileSize25Mb = 25 * 1024 * 1024;
+    const b2HeadSpy = vi.fn(async () => ({
+      exists: true,
+      status: 200,
+      sizeBytes: fileSize25Mb,
+      contentType: 'video/mp4',
+      etag: 'etag-multipart-final-3',
+    }));
+
+    const deps = {
+      firestore,
+      verifyToken: mockVerifier(TOKENS),
+      initiateB2MultipartUpload: b2InitSpy,
+      completeB2MultipartUpload: b2CompleteSpy,
+      abortB2MultipartUpload: b2AbortSpy,
+      verifyB2ObjectExists: b2HeadSpy,
+      now: new Date('2026-12-26T12:00:00.000Z'),
+    };
+
+    // 1. > 5 GB rejected consistently with FILE_TOO_LARGE
+    const overLimit = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/init', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: FIVE_GB + 1,
+          durationSec: 305,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(overLimit.status).toBe(400);
+    expect((await overLimit.json()).status).toBe('FILE_TOO_LARGE');
+
+    // 2. Short duration (< 300s) STILL rejected even on multipart upload
+    const shortDur = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/init', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: fileSize25Mb,
+          durationSec: 120,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(shortDur.status).toBe(400);
+    expect((await shortDur.json()).status).toBe('DURATION_TOO_SHORT');
+
+    // 3. Valid 25 MB multipart init (3 parts of 10 MB)
+    const initResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/init', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          contentType: 'video/mp4',
+          fileSizeBytes: fileSize25Mb,
+          durationSec: 305,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    const initJson = await initResp.json();
+    expect(initResp.status).toBe(200);
+    expect(initJson.uploadMode).toBe('MULTIPART');
+    expect(initJson.totalParts).toBe(3);
+    expect(initJson.partSizeBytes).toBe(10 * 1024 * 1024);
+    expect(b2InitSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Another candidate CANNOT sign parts or abort cand-a's multipart session
+    const hijackSign = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/sign-part', {
+        method: 'POST',
+        token: 'tok-cand-b',
+        body: { uploadSessionId: initJson.uploadSessionId, partNumbers: [1, 2, 3] },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(hijackSign.status).toBe(403);
+
+    const hijackAbort = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/abort', {
+        method: 'POST',
+        token: 'tok-cand-b',
+        body: { uploadSessionId: initJson.uploadSessionId },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(hijackAbort.status).toBe(403);
+
+    // 5. Sign parts 1..3 cleanly; out-of-range part #4 rejected
+    const badPartSign = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/sign-part', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: { uploadSessionId: initJson.uploadSessionId, partNumbers: [4] },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(badPartSign.status).toBe(400);
+
+    const signResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/sign-part', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: { uploadSessionId: initJson.uploadSessionId, partNumbers: [1, 2, 3] },
+      }),
+      TEST_ENV,
+      deps
+    );
+    const signJson = await signResp.json();
+    expect(signResp.status).toBe(200);
+    expect(signJson.parts).toHaveLength(3);
+    expect(signJson.parts[0].uploadUrl).toContain('partNumber=1');
+
+    // 6. Incomplete parts rejected (2 of 3)
+    const incompleteResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          uploadSessionId: initJson.uploadSessionId,
+          assignmentId: 'task-1_cand-a',
+          objectKey: initJson.objectKey,
+          parts: [
+            { partNumber: 1, etag: 'etag-1' },
+            { partNumber: 2, etag: 'etag-2' },
+          ],
+          durationSec: 305,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(incompleteResp.status).toBe(400);
+    expect((await incompleteResp.json()).status).toBe('INCOMPLETE_MULTIPART_PARTS');
+
+    // 7. Complete with all 3 parts -> B2 complete + B2 HEAD + atomic Firestore commit
+    const completeResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          uploadSessionId: initJson.uploadSessionId,
+          assignmentId: 'task-1_cand-a',
+          objectKey: initJson.objectKey,
+          parts: [
+            { partNumber: 3, etag: '"etag-3"' },
+            { partNumber: 1, etag: '"etag-1"' },
+            { partNumber: 2, etag: '"etag-2"' },
+          ],
+          durationSec: 305,
+          candidateNotes: 'Uploaded via multipart.',
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    const completeJson = await completeResp.json();
+    expect(completeResp.status).toBe(200);
+    expect(completeJson.submitted).toBe(true);
+    expect(completeJson.uploadMode).toBe('MULTIPART');
+    expect(b2CompleteSpy).toHaveBeenCalledTimes(1);
+    expect(b2HeadSpy).toHaveBeenCalledTimes(1);
+    expect((await firestore.getDoc('dataset_task_assignments', 'task-1_cand-a')).status).toBe('Submitted');
+    expect((await firestore.getDoc('dataset_video_submissions', 'task-1_cand-a')).uploadMode).toBe('MULTIPART');
+
+    // 8. Duplicate completion blocked (409) & aborting completed upload blocked (409)
+    const dupComplete = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          uploadSessionId: initJson.uploadSessionId,
+          assignmentId: 'task-1_cand-a',
+          objectKey: initJson.objectKey,
+          parts: [
+            { partNumber: 1, etag: 'etag-1' },
+            { partNumber: 2, etag: 'etag-2' },
+            { partNumber: 3, etag: 'etag-3' },
+          ],
+          durationSec: 305,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(dupComplete.status).toBe(409);
+
+    const abortCompleted = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/abort', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: { uploadSessionId: initJson.uploadSessionId },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(abortCompleted.status).toBe(409);
+
+    // 9. Abort flow on a fresh pending multipart session succeeds and prevents subsequent completion
+    await firestore.setDoc('dataset_task_assignments', 'task-abort_cand-a', {
+      projectId: 'proj-fz-1',
+      taskId: 'task-abort',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      candidateUid: 'cand-a',
+      status: 'In Progress',
+    });
+    await firestore.setDoc('dataset_tasks', 'task-abort', {
+      projectId: 'proj-fz-1',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      title: 'Abortable Task',
+      status: 'ACTIVE',
+    });
+    const initAbortJson = await (
+      await handleWorkerRequest(
+        makeReq('/api/b2-multipart/init', {
+          method: 'POST',
+          token: 'tok-cand-a',
+          body: {
+            assignmentId: 'task-abort_cand-a',
+            projectId: 'proj-fz-1',
+            taskId: 'task-abort',
+            ownershipType: 'FUTUREZAR_OWNED_DATASET',
+            contentType: 'video/mp4',
+            fileSizeBytes: fileSize25Mb,
+            durationSec: 60,
+          },
+        }),
+        TEST_ENV,
+        deps
+      )
+    ).json();
+
+    const abortResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/abort', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: { uploadSessionId: initAbortJson.uploadSessionId },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(abortResp.status).toBe(200);
+    expect(b2AbortSpy).toHaveBeenCalledTimes(1);
+
+    const completeAfterAbort = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          uploadSessionId: initAbortJson.uploadSessionId,
+          assignmentId: 'task-abort_cand-a',
+          objectKey: initAbortJson.objectKey,
+          parts: [
+            { partNumber: 1, etag: 'e1' },
+            { partNumber: 2, etag: 'e2' },
+            { partNumber: 3, etag: 'e3' },
+          ],
+          durationSec: 60,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(completeAfterAbort.status).toBe(409);
+    expect((await completeAfterAbort.json()).status).toBe('UPLOAD_SESSION_ABORTED');
+
+    // 10. Frontend storage adapter multipart retry: retries ONLY failed part #2 without re-uploading part #1
+    const partUploadAttempts = { 1: 0, 2: 0, 3: 0 };
+    const fetchMultipartMock = vi.fn(async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/api/b2-multipart/init')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            uploadSessionId: 'mpu_fe_1',
+            submissionId: 'task-1_cand-a',
+            bucket: 'futurezar-private-datasets',
+            objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/fe.mp4',
+            contentType: 'video/mp4',
+            partSizeBytes: 1024,
+            totalParts: 3,
+            expiresAtIso: new Date(Date.now() + 3600_000).toISOString(),
+          }),
+        };
+      }
+      if (u.endsWith('/api/b2-multipart/sign-part')) {
+        const parsed = JSON.parse(init.body);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            uploadSessionId: parsed.uploadSessionId,
+            parts: parsed.partNumbers.map((pn) => ({
+              partNumber: pn,
+              uploadUrl: `https://b2.mock/part?partNumber=${pn}`,
+              expiresInSeconds: 900,
+            })),
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          ok: true,
+          verified: true,
+          submitted: true,
+          uploadMode: 'MULTIPART',
+          submissionId: 'task-1_cand-a',
+          qcStatus: 'PENDING_QC',
+        }),
+      };
+    });
+
+    const adapter = createBackblazeB2StorageAdapter({
+      apiBaseUrl: 'https://api.futurezar.ai',
+      fetchImpl: fetchMultipartMock,
+      multipartThresholdBytes: 500, // Force multipart for tiny 2500-byte test blob
+      multipartConcurrency: 1,
+      partMaxRetries: 2,
+      retryBaseDelayMs: 0,
+      directUploadImpl: async ({ uploadUrl, blob, onProgress }) => {
+        const pn = Number(new URL(uploadUrl).searchParams.get('partNumber'));
+        partUploadAttempts[pn] += 1;
+        if (pn === 2 && partUploadAttempts[pn] === 1) {
+          throw Object.assign(new Error('Transient mobile drop on part 2'), { code: 'NETWORK_ERROR' });
+        }
+        onProgress?.({ loadedBytes: blob.size, totalBytes: blob.size, percent: 100 });
+        return { status: 200, etag: `etag-part-${pn}` };
+      },
+    });
+
+    const progressLog = [];
+    const feRes = await adapter.uploadVideo({
+      blob: new Blob([new Uint8Array(2500)], { type: 'video/mp4' }),
+      metadata: {
+        assignmentId: 'task-1_cand-a',
+        projectId: 'proj-fz-1',
+        taskId: 'task-1',
+        candidateUid: 'cand-a',
+        ownershipType: 'FUTUREZAR_OWNED_DATASET',
+        mimeType: 'video/mp4',
+        durationSec: 305,
+      },
+      idToken: 'tok-cand-a',
+      onProgress: (p) => progressLog.push(p),
+    });
+
+    expect(feRes.ok).toBe(true);
+    expect(feRes.uploadMode).toBe('MULTIPART');
+    // Part 1 uploaded ONCE, Part 2 failed once and retried ONCE (total 2), Part 3 uploaded ONCE!
+    expect(partUploadAttempts).toEqual({ 1: 1, 2: 2, 3: 1 });
+    expect(progressLog.some((p) => p.retryingPartNumber === 2)).toBe(true);
+    expect(progressLog[progressLog.length - 1].percent).toBe(100);
+  });
+
+  it('Audit Fixes 1, 2 & 5: refreshes Firebase ID tokens during long uploads, proactively re-signs expiring cached part URLs, aborts replaced sessions, marks expired/aborted non-recoverable, and preserves single PUT compatibility', async () => {
+    // Provide an in-memory sessionStorage shim for Node Vitest environment
+    const memStorage = new Map();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      ...(prevWindow || {}),
+      sessionStorage: {
+        getItem: (k) => (memStorage.has(k) ? memStorage.get(k) : null),
+        setItem: (k, v) => memStorage.set(k, String(v)),
+        removeItem: (k) => memStorage.delete(k),
+      },
+    };
+
+    try {
+      let virtualNowMs = Date.parse('2026-12-26T12:00:00.000Z');
+      let tokenCounter = 0;
+      const seenAuthHeaders = [];
+      const signedBatchCalls = [];
+      const abortCalls = [];
+      const putUrlsUsed = [];
+      const uploadedPartsCount = { 1: 0, 2: 0 };
+
+      // Pre-populate an older saved incomplete session (different size) to verify Fix 5 best-effort abort!
+      saveMultipartSessionState('task-1_cand-a', {
+        uploadSessionId: 'mpu_old_incomplete',
+        assignmentId: 'task-1_cand-a',
+        objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/old.mp4',
+        bucket: 'futurezar-private-datasets',
+        fileSizeBytes: 9999,
+        contentType: 'video/mp4',
+        partSizeBytes: 1024,
+        totalParts: 10,
+        completedParts: [{ partNumber: 1, etag: 'old-etag-1' }],
+        expiresAtIso: new Date(virtualNowMs + 3600_000).toISOString(),
+      });
+
+      const fetchMock = vi.fn(async (url, init = {}) => {
+        const u = String(url);
+        seenAuthHeaders.push({ url: u, auth: init?.headers?.Authorization || '' });
+
+        if (u.endsWith('/api/b2-multipart/abort')) {
+          const body = JSON.parse(init.body);
+          abortCalls.push(body.uploadSessionId);
+          // Even if abort fails with 500, it MUST NOT block the new upload!
+          return {
+            ok: false,
+            status: 500,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ ok: false, status: 'B2_MULTIPART_ABORT_FAILED' }),
+          };
+        }
+        if (u.endsWith('/api/b2-multipart/init')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              uploadSessionId: 'mpu_new_2',
+              submissionId: 'task-1_cand-a',
+              bucket: 'futurezar-private-datasets',
+              objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/new.mp4',
+              contentType: 'video/mp4',
+              partSizeBytes: 1024,
+              totalParts: 2,
+              expiresAtIso: new Date(virtualNowMs + 4 * 3600_000).toISOString(),
+            }),
+          };
+        }
+        if (u.endsWith('/api/b2-multipart/sign-part')) {
+          const body = JSON.parse(init.body);
+          signedBatchCalls.push([...body.partNumbers]);
+          const gen = signedBatchCalls.length;
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              uploadSessionId: body.uploadSessionId,
+              parts: body.partNumbers.map((pn) => ({
+                partNumber: pn,
+                uploadUrl: `https://b2.mock/part?partNumber=${pn}&gen=${gen}`,
+                expiresInSeconds: 900,
+                expiresAtIso: new Date(virtualNowMs + 900_000).toISOString(),
+              })),
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            verified: true,
+            submitted: true,
+            uploadMode: 'MULTIPART',
+            submissionId: 'task-1_cand-a',
+            qcStatus: 'PENDING_QC',
+          }),
+        };
+      });
+
+      const adapter = createBackblazeB2StorageAdapter({
+        apiBaseUrl: 'https://api.futurezar.ai',
+        fetchImpl: fetchMock,
+        multipartThresholdBytes: 500,
+        multipartConcurrency: 1,
+        partMaxRetries: 1,
+        retryBaseDelayMs: 0,
+        nowMs: () => virtualNowMs,
+        directUploadImpl: async ({ uploadUrl, blob }) => {
+          const parsed = new URL(uploadUrl);
+          const pn = Number(parsed.searchParams.get('partNumber'));
+          putUrlsUsed.push(uploadUrl);
+          uploadedPartsCount[pn] += 1;
+          // Simulate a slow 14m30s upload for Part 1 -> Part 2's pre-fetched URL now has only 30s left (< 60s buffer!)
+          if (pn === 1) {
+            virtualNowMs += 870_000;
+          }
+          return { status: 200, etag: `etag-fresh-${pn}` };
+        },
+      });
+
+      const res = await adapter.uploadVideo({
+        blob: new Blob([new Uint8Array(1800)], { type: 'video/mp4' }),
+        metadata: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          candidateUid: 'cand-a',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          mimeType: 'video/mp4',
+          durationSec: 305,
+        },
+        getIdToken: async () => `fresh-token-${++tokenCounter}`,
+      });
+
+      expect(res.ok).toBe(true);
+      // Fix 5: Old incomplete saved session was aborted best-effort, and abort 500 did NOT block the new upload
+      expect(abortCalls).toEqual(['mpu_old_incomplete']);
+      // Fix 2: Part 2's cached URL (gen=1) was within 60s of expiry -> proactively re-signed BEFORE PUT (gen=2), Part 1 NOT re-uploaded!
+      expect(signedBatchCalls).toEqual([[1, 2], [2]]);
+      expect(putUrlsUsed).toEqual([
+        'https://b2.mock/part?partNumber=1&gen=1',
+        'https://b2.mock/part?partNumber=2&gen=2',
+      ]);
+      expect(uploadedPartsCount).toEqual({ 1: 1, 2: 1 });
+      // Fix 1: Fresh Firebase ID tokens were fetched for init, each sign-part call, and complete (all distinct!)
+      const signAndCompleteAuths = seenAuthHeaders
+        .filter((x) => x.url.includes('/sign-part') || x.url.includes('/complete'))
+        .map((x) => x.auth);
+      expect(new Set(signAndCompleteAuths).size).toBe(signAndCompleteAuths.length);
+      expect(signAndCompleteAuths.length).toBe(3);
+
+      // Fix 1b: Token refresh failure returns clean TOKEN_REFRESH_FAILED without leaking secrets
+      const failTokRes = await adapter.uploadVideo({
+        blob: new Blob([new Uint8Array(1800)], { type: 'video/mp4' }),
+        metadata: {
+          assignmentId: 'task-1_cand-a',
+          projectId: 'proj-fz-1',
+          taskId: 'task-1',
+          candidateUid: 'cand-a',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          mimeType: 'video/mp4',
+          durationSec: 305,
+        },
+        getIdToken: async () => {
+          throw new Error('auth/network-request-failed');
+        },
+      });
+      expect(failTokRes.ok).toBe(false);
+      expect(failTokRes.status).toBe('TOKEN_REFRESH_FAILED');
+
+      // Fix 5b: Expired / aborted session on completion clears sessionStorage & returns recoverable: false
+      const expiredCompleteAdapter = createBackblazeB2StorageAdapter({
+        apiBaseUrl: 'https://api.futurezar.ai',
+        multipartThresholdBytes: 500,
+        retryBaseDelayMs: 0,
+        nowMs: () => virtualNowMs,
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/init')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => ({
+                ok: true,
+                uploadSessionId: 'mpu_exp_1',
+                bucket: 'b',
+                objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/p/t/c/f.mp4',
+                contentType: 'video/mp4',
+                partSizeBytes: 1024,
+                totalParts: 1,
+                expiresAtIso: new Date(virtualNowMs + 3600_000).toISOString(),
+              }),
+            };
+          }
+          if (u.endsWith('/sign-part')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => ({
+                ok: true,
+                uploadSessionId: 'mpu_exp_1',
+                parts: [{ partNumber: 1, uploadUrl: 'https://b2.mock/p1', expiresInSeconds: 900 }],
+              }),
+            };
+          }
+          return {
+            ok: false,
+            status: 410,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ ok: false, status: 'UPLOAD_SESSION_EXPIRED', message: 'Expired' }),
+          };
+        },
+        directUploadImpl: async () => ({ status: 200, etag: 'e1' }),
+      });
+
+      const expCompleteRes = await expiredCompleteAdapter.uploadVideo({
+        blob: new Blob([new Uint8Array(900)], { type: 'video/mp4' }),
+        metadata: {
+          assignmentId: 'task-exp_cand-a',
+          projectId: 'p',
+          taskId: 't',
+          candidateUid: 'cand-a',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          mimeType: 'video/mp4',
+          durationSec: 60,
+        },
+        idToken: 'tok',
+      });
+      expect(expCompleteRes.ok).toBe(false);
+      expect(expCompleteRes.status).toBe('UPLOAD_SESSION_EXPIRED');
+      expect(expCompleteRes.recoverable).toBe(false);
+      expect(loadMultipartSessionState('task-exp_cand-a')).toBeNull();
+
+      // Fix 8: Existing small-file single PUT compatibility (<= 5 MB threshold) with fresh getIdToken
+      const singleEndpointsHit = [];
+      let singleTokCount = 0;
+      const singleAdapter = createBackblazeB2StorageAdapter({
+        apiBaseUrl: 'https://api.futurezar.ai',
+        multipartThresholdBytes: 5 * 1024 * 1024,
+        fetchImpl: async (url) => {
+          const u = String(url);
+          singleEndpointsHit.push(u);
+          if (u.endsWith('/api/b2-presign')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => ({
+                ok: true,
+                uploadSessionId: 'upl_small_1',
+                submissionId: 'task-small_cand-a',
+                bucket: 'b',
+                objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/p/t/c/small.mp4',
+                contentType: 'video/mp4',
+                uploadUrl: 'https://b2.mock/small-put',
+              }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ ok: true, verified: true, submitted: true, submissionId: 'task-small_cand-a' }),
+          };
+        },
+        directUploadImpl: async () => ({ status: 200, etag: 'etag-small' }),
+      });
+      const singleRes = await singleAdapter.uploadVideo({
+        blob: new Blob([new Uint8Array(2048)], { type: 'video/mp4' }),
+        metadata: {
+          assignmentId: 'task-small_cand-a',
+          projectId: 'p',
+          taskId: 't',
+          candidateUid: 'cand-a',
+          ownershipType: 'FUTUREZAR_OWNED_DATASET',
+          mimeType: 'video/mp4',
+          durationSec: 60,
+        },
+        getIdToken: async () => `single-tok-${++singleTokCount}`,
+      });
+      expect(singleRes.ok).toBe(true);
+      expect(singleEndpointsHit).toEqual([
+        'https://api.futurezar.ai/api/b2-presign',
+        'https://api.futurezar.ai/api/b2-complete',
+      ]);
+      expect(singleTokCount).toBe(2);
+      clearMultipartSessionState('task-1_cand-a');
+    } finally {
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it('Audit Fixes 3 & 4: enforces Firestore CAS concurrency (concurrent completion, first-submit create conflict, revision updateTime conflict) and strict multipart MIME equality', async () => {
+    // Build a CAS-enforcing Firestore mock mirroring real Firestore REST `_updateTime`, `exists: false`, and `updateTime` preconditions
+    function createCasFirestore(initialCollections = {}) {
+      let versionSeq = 1;
+      const nextTs = () => `2026-12-26T12:00:${String(versionSeq++).padStart(2, '0')}.000000Z`;
+      const store = new Map();
+      for (const [colName, docs] of Object.entries(initialCollections)) {
+        const colMap = new Map();
+        for (const [docId, data] of Object.entries(docs)) {
+          colMap.set(docId, { ...structuredClone(data), _updateTime: nextTs() });
+        }
+        store.set(colName, colMap);
+      }
+
+      return {
+        configured: true,
+        store,
+        async getDoc(colName, docId) {
+          const col = store.get(colName);
+          if (!col || !col.has(docId)) return null;
+          return { id: docId, ...structuredClone(col.get(docId)) };
+        },
+        async setDoc(colName, docId, data) {
+          if (!store.has(colName)) store.set(colName, new Map());
+          store.get(colName).set(docId, { ...structuredClone(data), _updateTime: nextTs() });
+          return true;
+        },
+        async commitWrites(operations) {
+          // Validate ALL preconditions atomically before mutating any document
+          for (const op of operations) {
+            const col = store.get(op.collection);
+            const current = col?.get(op.docId);
+            if (op.updateTime) {
+              if (!current || current._updateTime !== op.updateTime) {
+                throw Object.assign(new Error('FAILED_PRECONDITION: updateTime mismatch'), {
+                  code: 'FIRESTORE_PRECONDITION_CONFLICT',
+                  httpStatus: 409,
+                });
+              }
+            } else if (op.type === 'create') {
+              if (current) {
+                throw Object.assign(new Error('ALREADY_EXISTS: document already exists'), {
+                  code: 'FIRESTORE_PRECONDITION_CONFLICT',
+                  httpStatus: 409,
+                });
+              }
+            } else if (op.type === 'patch') {
+              if (!current) {
+                throw Object.assign(new Error('NOT_FOUND: patch target missing'), {
+                  code: 'FIRESTORE_PRECONDITION_CONFLICT',
+                  httpStatus: 409,
+                });
+              }
+            }
+          }
+
+          for (const op of operations) {
+            if (!store.has(op.collection)) store.set(op.collection, new Map());
+            const col = store.get(op.collection);
+            const ts = nextTs();
+            if (op.type === 'patch') {
+              col.set(op.docId, { ...(col.get(op.docId) || {}), ...structuredClone(op.data), _updateTime: ts });
+            } else {
+              col.set(op.docId, { ...structuredClone(op.data), _updateTime: ts });
+            }
+          }
+          return true;
+        },
+      };
+    }
+
+    const size20Mb = 20 * 1024 * 1024;
+    const baseStore = () =>
+      createCasFirestore({
+        dataset_projects: {
+          'proj-fz-1': { name: 'Kitchen', ownershipType: 'FUTUREZAR_OWNED_DATASET', status: 'ACTIVE' },
+        },
+        dataset_tasks: {
+          'task-1': {
+            projectId: 'proj-fz-1',
+            ownershipType: 'FUTUREZAR_OWNED_DATASET',
+            title: 'Clip',
+            status: 'ACTIVE',
+            requiredDurationSeconds: 60,
+          },
+        },
+        dataset_task_assignments: {
+          'task-1_cand-a': {
+            projectId: 'proj-fz-1',
+            projectName: 'Kitchen',
+            taskId: 'task-1',
+            taskTitle: 'Clip',
+            ownershipType: 'FUTUREZAR_OWNED_DATASET',
+            candidateUid: 'cand-a',
+            status: 'In Progress',
+          },
+        },
+        dataset_upload_sessions: {
+          'mpu-race-1': {
+            uploadSessionId: 'mpu-race-1',
+            uploadMode: 'MULTIPART',
+            b2UploadId: 'b2-up-1',
+            assignmentId: 'task-1_cand-a',
+            projectId: 'proj-fz-1',
+            taskId: 'task-1',
+            ownershipType: 'FUTUREZAR_OWNED_DATASET',
+            candidateUid: 'cand-a',
+            bucket: 'futurezar-private-datasets',
+            objectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/task-1_cand-a_rev1_a1.mp4',
+            expectedContentType: 'video/mp4',
+            expectedFileSizeBytes: size20Mb,
+            partSizeBytes: 10 * 1024 * 1024,
+            totalParts: 2,
+            durationSec: 65,
+            revisionNumber: 1,
+            status: 'PENDING',
+            expiresAtIso: '2026-12-26T16:00:00.000Z',
+          },
+        },
+      });
+
+    // 1. Fix 4: Multipart MIME mismatch rejected (video/webm when session expected video/mp4)
+    const mimeFs = baseStore();
+    const mimeMismatch = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', {
+        method: 'POST',
+        token: 'tok-cand-a',
+        body: {
+          uploadSessionId: 'mpu-race-1',
+          assignmentId: 'task-1_cand-a',
+          parts: [
+            { partNumber: 1, etag: 'e1' },
+            { partNumber: 2, etag: 'e2' },
+          ],
+          durationSec: 65,
+        },
+      }),
+      TEST_ENV,
+      {
+        firestore: mimeFs,
+        verifyToken: mockVerifier(TOKENS),
+        completeB2MultipartUpload: async () => ({ ok: true, etag: 'final' }),
+        verifyB2ObjectExists: async () => ({
+          exists: true,
+          status: 200,
+          sizeBytes: size20Mb,
+          contentType: 'video/webm; codecs=vp9',
+          etag: 'final',
+        }),
+        now: new Date('2026-12-26T12:30:00.000Z'),
+      }
+    );
+    expect(mimeMismatch.status).toBe(400);
+    expect((await mimeMismatch.json()).status).toBe('B2_CONTENT_TYPE_MISMATCH');
+
+    // 2. Fix 4b: Case & codec parameter normalization on matching MIME (VIDEO/MP4; codecs="avc1") succeeds,
+    //    AND Fix 3a: Concurrent completion race -> EXACTLY ONE 200 and ONE 409, ONLY ONE QC history record!
+    const raceFs = baseStore();
+    const raceDeps = {
+      firestore: raceFs,
+      verifyToken: mockVerifier(TOKENS),
+      completeB2MultipartUpload: async () => {
+        // Yield microtask so both concurrent handlers read PENDING session before either commits!
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true, etag: 'final-etag' };
+      },
+      verifyB2ObjectExists: async () => ({
+        exists: true,
+        status: 200,
+        sizeBytes: size20Mb,
+        contentType: 'VIDEO/MP4; codecs="avc1.42E01E"',
+        etag: 'final-etag',
+      }),
+      now: new Date('2026-12-26T12:30:00.000Z'),
+    };
+
+    const completeBody = {
+      uploadSessionId: 'mpu-race-1',
+      assignmentId: 'task-1_cand-a',
+      parts: [
+        { partNumber: 1, etag: 'e1' },
+        { partNumber: 2, etag: 'e2' },
+      ],
+      durationSec: 65,
+    };
+    const [r1, r2] = await Promise.all([
+      handleWorkerRequest(makeReq('/api/b2-multipart/complete', { method: 'POST', token: 'tok-cand-a', body: completeBody }), TEST_ENV, raceDeps),
+      handleWorkerRequest(makeReq('/api/b2-multipart/complete', { method: 'POST', token: 'tok-cand-a', body: completeBody }), TEST_ENV, raceDeps),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    const conflictJson = r1.status === 409 ? await r1.json() : await r2.json();
+    expect(conflictJson.status).toBe('CONCURRENT_COMPLETION_CONFLICT');
+    expect(raceFs.store.get('dataset_qc_history').size).toBe(1);
+
+    // 3. Fix 3b: First-submission create conflict (`exists: false`) when another submission lands mid-flight
+    const createConflictFs = baseStore();
+    const createConflictResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', { method: 'POST', token: 'tok-cand-a', body: completeBody }),
+      TEST_ENV,
+      {
+        firestore: createConflictFs,
+        verifyToken: mockVerifier(TOKENS),
+        completeB2MultipartUpload: async () => {
+          // Simulate another session inserting dataset_video_submissions/{id} right before commit!
+          await createConflictFs.setDoc('dataset_video_submissions', 'task-1_cand-a', {
+            assignmentId: 'task-1_cand-a',
+            qcStatus: 'PENDING_QC',
+            storageObjectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/other.mp4',
+          });
+          return { ok: true, etag: 'late' };
+        },
+        verifyB2ObjectExists: async () => ({
+          exists: true,
+          status: 200,
+          sizeBytes: size20Mb,
+          contentType: 'video/mp4',
+          etag: 'late',
+        }),
+        now: new Date('2026-12-26T12:30:00.000Z'),
+      }
+    );
+    expect(createConflictResp.status).toBe(409);
+    expect((await createConflictResp.json()).status).toBe('CONCURRENT_COMPLETION_CONFLICT');
+    expect(createConflictFs.store.get('dataset_qc_history')?.size || 0).toBe(0);
+
+    // 4. Fix 3c: Revision updateTime conflict preserves prior revision snapshot cleanly
+    const revFs = baseStore();
+    await revFs.setDoc('dataset_task_assignments', 'task-1_cand-a', {
+      projectId: 'proj-fz-1',
+      projectName: 'Kitchen',
+      taskId: 'task-1',
+      taskTitle: 'Clip',
+      ownershipType: 'FUTUREZAR_OWNED_DATASET',
+      candidateUid: 'cand-a',
+      status: 'Revision Requested',
+    });
+    await revFs.setDoc('dataset_video_submissions', 'task-1_cand-a', {
+      assignmentId: 'task-1_cand-a',
+      qcStatus: 'REVISION_REQUESTED',
+      revisionNumber: 1,
+      storageObjectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/rev1.mp4',
+      previousObjectKeys: [],
+      previousSubmissions: [],
+    });
+    const revConflictResp = await handleWorkerRequest(
+      makeReq('/api/b2-multipart/complete', { method: 'POST', token: 'tok-cand-a', body: completeBody }),
+      TEST_ENV,
+      {
+        firestore: revFs,
+        verifyToken: mockVerifier(TOKENS),
+        completeB2MultipartUpload: async () => {
+          // Mutate existingSubmission concurrently so its _updateTime changes before commit!
+          await revFs.setDoc('dataset_video_submissions', 'task-1_cand-a', {
+            assignmentId: 'task-1_cand-a',
+            qcStatus: 'PENDING_QC',
+            revisionNumber: 2,
+            storageObjectKey: 'datasets/FUTUREZAR_OWNED_DATASET/proj-fz-1/task-1/cand-a/rev2_winner.mp4',
+          });
+          return { ok: true, etag: 'loser' };
+        },
+        verifyB2ObjectExists: async () => ({
+          exists: true,
+          status: 200,
+          sizeBytes: size20Mb,
+          contentType: 'video/mp4',
+          etag: 'loser',
+        }),
+        now: new Date('2026-12-26T12:30:00.000Z'),
+      }
+    );
+    expect(revConflictResp.status).toBe(409);
+    expect((await revConflictResp.json()).status).toBe('CONCURRENT_COMPLETION_CONFLICT');
+    // Winner's revision was NOT overwritten!
+    expect((await revFs.getDoc('dataset_video_submissions', 'task-1_cand-a')).storageObjectKey).toContain('rev2_winner.mp4');
+
+    // 5. Verify real firestoreRest.js preserves `_updateTime` and maps HTTP 400 FAILED_PRECONDITION -> 409 FIRESTORE_PRECONDITION_CONFLICT
+    const restCalls = [];
+    const restKeyPair = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const pkcs8Buf = await crypto.subtle.exportKey('pkcs8', restKeyPair.privateKey);
+    let b64 = '';
+    for (const b of new Uint8Array(pkcs8Buf)) b64 += String.fromCharCode(b);
+    const mockPem = `-----BEGIN PRIVATE KEY-----\n${btoa(b64)}\n-----END PRIVATE KEY-----`;
+    const restClient = createFirestoreRestClient({
+      env: {
+        FIREBASE_PROJECT_ID: 'futurezar-b9ba2',
+        FIREBASE_CLIENT_EMAIL: 'worker@futurezar-b9ba2.iam.gserviceaccount.com',
+        FIREBASE_PRIVATE_KEY: mockPem,
+      },
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        if (u.includes('oauth2.googleapis.com/token')) {
+          return { ok: true, status: 200, json: async () => ({ access_token: 'mock-access', expires_in: 3600 }) };
+        }
+        if (init.method === 'GET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              updateTime: '2026-12-26T12:00:00.123456Z',
+              fields: { status: { stringValue: 'PENDING' } },
+            }),
+          };
+        }
+        restCalls.push(JSON.parse(init.body));
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { code: 400, status: 'FAILED_PRECONDITION', message: 'updateTime mismatch' } }),
+        };
+      },
+    });
+    const fetched = await restClient.getDoc('dataset_upload_sessions', 's1');
+    expect(fetched._updateTime).toBe('2026-12-26T12:00:00.123456Z');
+    await expect(
+      restClient.commitWrites([
+        {
+          type: 'patch',
+          collection: 'dataset_upload_sessions',
+          docId: 's1',
+          data: { status: 'COMPLETED', _updateTime: 'should-be-stripped' },
+          updateTime: fetched._updateTime,
+        },
+      ])
+    ).rejects.toMatchObject({ code: 'FIRESTORE_PRECONDITION_CONFLICT', httpStatus: 409 });
+    expect(restCalls[0].writes[0].currentDocument).toEqual({ updateTime: '2026-12-26T12:00:00.123456Z' });
+    expect(restCalls[0].writes[0].update.fields._updateTime).toBeUndefined();
   });
 });

@@ -36,7 +36,7 @@ import Badge from '../../../components/common/Badge';
 import Button from '../../../components/common/Button';
 import Modal from '../../../components/common/Modal';
 import { FormTextarea } from '../../../components/common/FormControls';
-import { db } from '../../../lib/firebase';
+import { auth, db } from '../../../lib/firebase';
 import { useDemoCandidate } from '../../../context/DemoCandidateContext';
 import {
   OWNERSHIP_TYPE_META,
@@ -65,7 +65,11 @@ import {
   supportsMediaRecorderPauseResume,
   validateRecordedVideo,
 } from '../../../services/videoRecordingEngine';
-import { createBackblazeB2StorageAdapter } from '../../../services/videoStorageAdapter';
+import {
+  clearMultipartSessionState,
+  createBackblazeB2StorageAdapter,
+  loadMultipartSessionState,
+} from '../../../services/videoStorageAdapter';
 import {
   getTaskVideoSubmission,
   submitTaskVideoRecording,
@@ -164,6 +168,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [submitting, setSubmitting] = useState(false);
   const [uploadStage, setUploadStage] = useState('ready'); // ready | preparing | uploading | verifying | failed | completed
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [multipartStatus, setMultipartStatus] = useState(null); // { uploadMode, completedPartsCount, totalParts, loadedBytes, totalBytes, uploadSessionId, retryingPartNumber }
+  const [interruptedMultipart, setInterruptedMultipart] = useState(null); // Session persisted before a browser refresh
+  const [abortingMultipart, setAbortingMultipart] = useState(false);
   const [submitBanner, setSubmitBanner] = useState(null);
   const [confirmDiscardModal, setConfirmDiscardModal] = useState({ open: false, action: null });
   const [submittedPlayback, setSubmittedPlayback] = useState({ loading: false, url: '', expiresAtIso: '', error: '' });
@@ -266,6 +273,12 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         setAssignment(data);
         setCandidateNotes(data.candidateNotes || '');
         setExistingSubmission(sub);
+        const savedSession = loadMultipartSessionState(assignmentId);
+        if (savedSession && !sub) {
+          setInterruptedMultipart(savedSession);
+        } else {
+          setInterruptedMultipart(null);
+        }
       } catch (err) {
         if (!active) return;
         setTaskError(
@@ -681,12 +694,54 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     }
   };
 
+  const handleAbortMultipartSession = useCallback(
+    async (sessionIdToAbort) => {
+      const targetId =
+        sessionIdToAbort ||
+        multipartStatus?.uploadSessionId ||
+        interruptedMultipart?.uploadSessionId ||
+        '';
+      if (!assignment?.id) return;
+      if (!targetId) {
+        clearMultipartSessionState(assignment.id);
+        setInterruptedMultipart(null);
+        setMultipartStatus(null);
+        return;
+      }
+      setAbortingMultipart(true);
+      try {
+        const idToken =
+          typeof auth?.currentUser?.getIdToken === 'function'
+            ? await auth.currentUser.getIdToken()
+            : '';
+        if (idToken) {
+          await storageAdapter.abortMultipartUpload({
+            uploadSessionId: targetId,
+            assignmentId: assignment.id,
+            idToken,
+          });
+        } else {
+          clearMultipartSessionState(assignment.id);
+        }
+      } finally {
+        setAbortingMultipart(false);
+        setInterruptedMultipart(null);
+        setMultipartStatus(null);
+      }
+    },
+    [assignment?.id, interruptedMultipart?.uploadSessionId, multipartStatus?.uploadSessionId, storageAdapter]
+  );
+
   const confirmDiscard = () => {
     const action = confirmDiscardModal.action;
     setConfirmDiscardModal({ open: false, action: null });
     clearTimer();
     attemptTokenRef.current += 1;
     chunksRef.current = [];
+
+    if (multipartStatus?.uploadSessionId) {
+      handleAbortMultipartSession(multipartStatus.uploadSessionId).catch(() => {});
+    }
 
     try {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -718,6 +773,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     setSubmitBanner(null);
     setUploadStage('ready');
     setUploadProgress(0);
+    setMultipartStatus(null);
     setRecordingState('idle');
 
     if (action === 'back') {
@@ -840,13 +896,20 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         recording: { ...recordedClip, attemptSummary: finalAttemptSummary },
         candidateNotes,
         storageAdapter,
-        onUploadProgress: ({ percent }) => setUploadProgress(percent),
+        onUploadProgress: (prog) => {
+          setUploadProgress(prog?.percent ?? 0);
+          if (prog?.uploadMode === 'MULTIPART') {
+            setMultipartStatus(prog);
+          }
+        },
         onStageChange: (stage) => setUploadStage(stage),
         signal: abortControllerRef.current.signal,
       });
 
       if (result.ok && result.submitted) {
         setUploadStage('completed');
+        setMultipartStatus(null);
+        setInterruptedMultipart(null);
         setExistingSubmission({ id: result.submissionId, ...(result.metadata || { qcStatus: 'PENDING_QC' }) });
         setAssignment((prev) => (prev ? { ...prev, status: 'Submitted', qcStatus: 'PENDING_QC' } : prev));
         setSubmitBanner({
@@ -856,14 +919,26 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         });
       } else {
         setUploadStage('failed');
+        const partialUpload = result.uploadResult;
+        if (partialUpload?.uploadMode === 'MULTIPART' && partialUpload?.uploadSessionId) {
+          setMultipartStatus({
+            uploadMode: 'MULTIPART',
+            uploadSessionId: partialUpload.uploadSessionId,
+            completedPartsCount: partialUpload.completedPartsCount || 0,
+            totalParts: partialUpload.totalParts || 0,
+            recoverable: Boolean(partialUpload.recoverable),
+          });
+        }
         setSubmitBanner({
           type: result.status === 'STORAGE_NOT_CONFIGURED' ? 'warning' : 'error',
           title:
             result.status === 'STORAGE_NOT_CONFIGURED'
               ? 'Cloudflare Worker / Backblaze B2 Not Configured Yet'
               : result.status === 'UPLOAD_ABORTED'
-                ? 'Upload Cancelled'
-                : 'Upload Failed',
+                ? 'Upload Paused / Cancelled'
+                : result.status === 'FILE_TOO_LARGE'
+                  ? 'Video Exceeds 5 GB Technical Upload Capacity'
+                  : 'Upload Failed',
           text: result.message,
           missingInfrastructure: result.missingInfrastructure || [],
         });
@@ -1027,6 +1102,29 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               You can test camera permissions, record, pause/resume, preview playback, validate requirements, and download a local backup now. Permanent private upload to Backblaze B2 will activate once <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">workers/futurezar-api</code> is deployed and <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">VITE_VIDEO_API_BASE_URL</code> is configured.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Browser Refresh / Interrupted Multipart Upload Recovery Banner */}
+      {interruptedMultipart && !recordedClip && !alreadySubmitted && (
+        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <div className="font-bold">Previous Multipart Upload Interrupted (Browser Refresh Detected)</div>
+              <p className="mt-0.5 leading-relaxed text-amber-900">
+                An unfinished upload ({interruptedMultipart.completedParts?.length || 0} of {interruptedMultipart.totalParts || 0} parts) was interrupted before completion. Because browser memory clears local video clips on page refresh, clean up the abandoned upload session and record again.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={abortingMultipart}
+            onClick={() => handleAbortMultipartSession(interruptedMultipart.uploadSessionId)}
+          >
+            {abortingMultipart ? 'Cleaning Up...' : 'Abort Abandoned Upload'}
+          </Button>
         </div>
       )}
 
@@ -1509,10 +1607,25 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                       <span className="inline-flex items-center gap-1.5">
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[#159BD7]" />
                         {uploadStage === 'preparing'
-                          ? 'Preparing Upload — requesting short-lived Backblaze B2 presigned URL...'
+                          ? 'Preparing Upload — initiating secure Backblaze B2 upload session...'
                           : uploadStage === 'verifying'
-                            ? 'Verifying Upload — confirming object integrity in Backblaze B2...'
-                            : `Uploading directly to private Backblaze B2 storage (${uploadProgress}%)...`}
+                            ? 'Verifying Upload — assembling & confirming object integrity in Backblaze B2...'
+                            : multipartStatus?.uploadMode === 'MULTIPART'
+                              ? `Uploading part ${Math.min(
+                                  multipartStatus.totalParts || 1,
+                                  (multipartStatus.completedPartsCount || 0) + 1
+                                )} of ${multipartStatus.totalParts || 1} (${uploadProgress}%${
+                                  multipartStatus.totalBytes
+                                    ? ` • ${formatFileSize(multipartStatus.loadedBytes || 0)} / ${formatFileSize(
+                                        multipartStatus.totalBytes
+                                      )}`
+                                    : ''
+                                })${
+                                  multipartStatus.retryingPartNumber
+                                    ? ` — retrying part #${multipartStatus.retryingPartNumber}...`
+                                    : ''
+                                }`
+                              : `Uploading directly to private Backblaze B2 storage (${uploadProgress}%)...`}
                       </span>
                       <Button size="sm" variant="outline" onClick={handleCancelUpload}>
                         Cancel Upload
@@ -1526,7 +1639,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                             uploadStage === 'verifying'
                               ? 100
                               : uploadStage === 'preparing'
-                                ? 12
+                                ? 8
                                 : uploadProgress
                           }%`,
                         }}
@@ -1549,6 +1662,23 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                   >
                     <div className="font-bold">{submitBanner.title}</div>
                     <p className="mt-1 leading-relaxed">{submitBanner.text}</p>
+                    {multipartStatus?.uploadMode === 'MULTIPART' &&
+                      multipartStatus?.uploadSessionId &&
+                      uploadStage === 'failed' && (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200/80 bg-white/80 px-3 py-2 text-[11px] text-[#16324F]">
+                          <span>
+                            <strong>{multipartStatus.completedPartsCount || 0} / {multipartStatus.totalParts || 0}</strong> parts already uploaded — clicking <strong>Resume / Retry Upload</strong> will upload only remaining parts.
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={abortingMultipart || submitting}
+                            onClick={() => handleAbortMultipartSession(multipartStatus.uploadSessionId)}
+                          >
+                            {abortingMultipart ? 'Aborting...' : 'Abort Incomplete Upload'}
+                          </Button>
+                        </div>
+                      )}
                     {submitBanner.missingInfrastructure?.length > 0 && (
                       <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] opacity-90">
                         {submitBanner.missingInfrastructure.map((item, idx) => (
@@ -1583,7 +1713,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                           ? 'Verifying Upload...'
                           : `Uploading ${uploadProgress}%...`
                       : uploadStage === 'failed'
-                        ? 'Retry Upload & Submit'
+                        ? multipartStatus?.completedPartsCount > 0
+                          ? 'Resume / Retry Upload'
+                          : 'Retry Upload & Submit'
                         : 'Confirm & Submit Video'}
                   </Button>
                 </div>
@@ -1625,10 +1757,13 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                 </div>
                 <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3">
                   <dt className="flex items-center gap-1 text-[11px] text-[#64748B]">
-                    <Clock className="h-3 w-3 text-[#159BD7]" /> Clip Duration
+                    <Clock className="h-3 w-3 text-[#159BD7]" /> Required Duration
                   </dt>
                   <dd className="mt-1 font-bold text-[#16324F]">
-                    {formatRecordingDuration(minDurationSec)} – {formatRecordingDuration(maxDurationSec)}
+                    {durationMeta.isConfigured
+                      ? formatConfiguredDurationLabel(minDurationSec)
+                      : 'Not Configured'}
+                    {maxDurationSec > 0 ? ` (max ${formatRecordingDuration(maxDurationSec)})` : ''}
                   </dd>
                 </div>
                 <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3">
@@ -1666,7 +1801,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                       • <strong>Preferred Format / FPS:</strong> {req.videoFormat || 'MP4 (H.264)'} • {req.fps || '30 fps'}
                     </li>
                     <li>
-                      • <strong>Max File Size:</strong> {formatFileSize(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES)}
+                      • <strong>Technical Upload Capacity:</strong> {formatFileSize(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES)} (Multipart Upload)
                     </li>
                     {assignment.deadline && (
                       <li>

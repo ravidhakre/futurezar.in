@@ -20,6 +20,29 @@ export const MIME_TO_EXTENSION = {
   'video/quicktime': 'mov',
 };
 
+export const B2_MIN_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024; // 5 MiB Backblaze B2 S3 minimum part size
+export const B2_DEFAULT_MULTIPART_PART_SIZE_BYTES = 10 * 1024 * 1024; // 10 MiB default (~512 parts for 5 GB)
+export const B2_MAX_MULTIPART_PARTS = 10000;
+
+/**
+ * Computes a Backblaze B2 S3-compliant part size & part count for any file size > 0.
+ * Never imposes device-specific or bitrate-derived limits.
+ */
+export function calculateB2MultipartPlan(
+  fileSizeBytes,
+  { preferredPartSizeBytes = B2_DEFAULT_MULTIPART_PART_SIZE_BYTES } = {}
+) {
+  const size = Math.max(1, Math.round(Number(fileSizeBytes) || 0));
+  const minPreferred = Math.max(
+    B2_MIN_MULTIPART_PART_SIZE_BYTES,
+    Math.round(Number(preferredPartSizeBytes) || B2_DEFAULT_MULTIPART_PART_SIZE_BYTES)
+  );
+  const minForMaxParts = Math.ceil(size / B2_MAX_MULTIPART_PARTS);
+  const partSizeBytes = Math.max(minPreferred, minForMaxParts);
+  const totalParts = Math.max(1, Math.ceil(size / partSizeBytes));
+  return { partSizeBytes, totalParts };
+}
+
 function toHex(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   let hex = '';
@@ -313,4 +336,305 @@ export async function verifyB2ObjectExists({
     contentType,
     etag,
   };
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+async function signB2ServerRequest({
+  method,
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  queryParams = {},
+  extraHeaders = {},
+  body = '',
+  now = new Date(),
+}) {
+  const upperMethod = method.toUpperCase();
+  const endpointUrl = new URL(endpoint);
+  const host = endpointUrl.host;
+  const canonicalUri = encodeCanonicalPath(`/${bucket}/${objectKey.replace(/^\/+/, '')}`);
+  const { amzDate, dateStamp } = formatAmzTimestamps(now);
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+  const payloadHash = await sha256Hex(body || '');
+
+  const canonicalQueryString = Object.keys(queryParams)
+    .sort()
+    .map((k) => `${encodeRfc3986(k)}=${encodeRfc3986(queryParams[k])}`)
+    .join('&');
+
+  const headersToSign = {
+    host,
+    'x-amz-content-sha256': payloadHash,
+    'x-amz-date': amzDate,
+  };
+  for (const [hk, hv] of Object.entries(extraHeaders || {})) {
+    if (hv !== undefined && hv !== null && String(hv).trim() !== '') {
+      headersToSign[hk.toLowerCase()] = String(hv).trim();
+    }
+  }
+
+  const sortedHeaderKeys = Object.keys(headersToSign).sort();
+  const signedHeaders = sortedHeaderKeys.join(';');
+  const canonicalHeaders = `${sortedHeaderKeys.map((k) => `${k}:${headersToSign[k]}`).join('\n')}\n`;
+
+  const canonicalRequest = [
+    upperMethod,
+    canonicalUri,
+    canonicalQueryString,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const signingKey = await deriveSigningKey(applicationKey, dateStamp, region, 's3');
+  const signature = toHex(await hmacSha256(signingKey, stringToSign));
+  const authorization = `AWS4-HMAC-SHA256 Credential=${keyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const requestHeaders = {
+    Authorization: authorization,
+    'x-amz-content-sha256': payloadHash,
+    'x-amz-date': amzDate,
+  };
+  for (const [hk, hv] of Object.entries(extraHeaders || {})) {
+    if (hv !== undefined && hv !== null && String(hv).trim() !== '') {
+      requestHeaders[hk] = String(hv).trim();
+    }
+  }
+
+  const url = canonicalQueryString
+    ? `${endpointUrl.origin}${canonicalUri}?${canonicalQueryString}`
+    : `${endpointUrl.origin}${canonicalUri}`;
+
+  return { url, headers: requestHeaders };
+}
+
+/**
+ * Initiates a Backblaze B2 S3-compatible multipart upload (`POST /{bucket}/{key}?uploads`).
+ * Returns the authoritative B2 `uploadId` (stored server-side in Firestore upload session).
+ */
+export async function initiateB2MultipartUpload({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  contentType = 'video/mp4',
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const { url, headers } = await signB2ServerRequest({
+    method: 'POST',
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    queryParams: { uploads: '' },
+    extraHeaders: { 'Content-Type': contentType },
+    body: '',
+    now,
+  });
+
+  const resp = await fetchImpl(url, { method: 'POST', headers });
+  const xml = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Backblaze B2 multipart initiation failed with HTTP ${resp.status}.`);
+  }
+
+  const match = xml.match(/<UploadId>([^<]+)<\/UploadId>/i);
+  const uploadId = match ? match[1].trim() : '';
+  if (!uploadId) {
+    throw new Error('Backblaze B2 multipart initiation response did not include an UploadId.');
+  }
+  return { uploadId };
+}
+
+/**
+ * Generates a short-lived S3 SigV4 presigned PUT URL for a single multipart upload part.
+ * Browser streams each slice directly to private Backblaze B2 without passing video bytes through Worker.
+ */
+export async function generateB2MultipartPartPresignedUrl({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  uploadId,
+  partNumber,
+  expiresInSeconds = 900,
+  now = new Date(),
+}) {
+  const partNum = Math.round(Number(partNumber));
+  if (!Number.isInteger(partNum) || partNum < 1 || partNum > B2_MAX_MULTIPART_PARTS) {
+    throw new Error(`Invalid multipart partNumber "${partNumber}".`);
+  }
+  if (!uploadId) {
+    throw new Error('uploadId is required to sign a multipart part URL.');
+  }
+
+  const endpointUrl = new URL(endpoint);
+  const host = endpointUrl.host;
+  const canonicalUri = encodeCanonicalPath(`/${bucket}/${objectKey.replace(/^\/+/, '')}`);
+  const { amzDate, dateStamp } = formatAmzTimestamps(now);
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+  const ttl = Math.max(60, Math.min(3600, Math.round(Number(expiresInSeconds) || 900)));
+
+  const signedHeaders = 'host';
+  const canonicalHeaders = `host:${host}\n`;
+
+  const queryParams = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${keyId}/${credentialScope}`,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(ttl),
+    'X-Amz-SignedHeaders': signedHeaders,
+    partNumber: String(partNum),
+    uploadId: String(uploadId),
+  };
+
+  const canonicalQueryString = Object.keys(queryParams)
+    .sort()
+    .map((k) => `${encodeRfc3986(k)}=${encodeRfc3986(queryParams[k])}`)
+    .join('&');
+
+  const canonicalRequest = [
+    'PUT',
+    canonicalUri,
+    canonicalQueryString,
+    canonicalHeaders,
+    signedHeaders,
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const signingKey = await deriveSigningKey(applicationKey, dateStamp, region, 's3');
+  const signature = toHex(await hmacSha256(signingKey, stringToSign));
+
+  return {
+    partNumber: partNum,
+    url: `${endpointUrl.origin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`,
+    expiresInSeconds: ttl,
+    expiresAtIso: new Date(now.getTime() + ttl * 1000).toISOString(),
+  };
+}
+
+/**
+ * Completes a Backblaze B2 S3-compatible multipart upload (`POST /{bucket}/{key}?uploadId=...`).
+ */
+export async function completeB2MultipartUpload({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  uploadId,
+  parts = [],
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const sorted = [...parts]
+    .map((p) => ({
+      partNumber: Math.round(Number(p.partNumber)),
+      etag: String(p.etag || '').replace(/^"+|"+$/g, '').trim(),
+    }))
+    .sort((a, b) => a.partNumber - b.partNumber);
+
+  if (sorted.length === 0) {
+    throw new Error('At least one uploaded part is required to complete multipart upload.');
+  }
+
+  const partsXml = sorted
+    .map(
+      (p) =>
+        `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>"${escapeXml(p.etag)}"</ETag></Part>`
+    )
+    .join('');
+  const xmlBody = `<CompleteMultipartUpload>${partsXml}</CompleteMultipartUpload>`;
+
+  const { url, headers } = await signB2ServerRequest({
+    method: 'POST',
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    queryParams: { uploadId: String(uploadId) },
+    extraHeaders: { 'Content-Type': 'application/xml' },
+    body: xmlBody,
+    now,
+  });
+
+  const resp = await fetchImpl(url, { method: 'POST', headers, body: xmlBody });
+  const xml = await resp.text();
+  if (!resp.ok || /<Error>/i.test(xml)) {
+    throw new Error(`Backblaze B2 multipart completion failed with HTTP ${resp.status}.`);
+  }
+
+  const etagMatch = xml.match(/<ETag>([^<]+)<\/ETag>/i);
+  const etag = etagMatch ? etagMatch[1].replace(/&quot;|"/g, '').trim() : '';
+  return { ok: true, etag };
+}
+
+/**
+ * Aborts an incomplete Backblaze B2 S3-compatible multipart upload (`DELETE /{bucket}/{key}?uploadId=...`).
+ */
+export async function abortB2MultipartUpload({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  uploadId,
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const { url, headers } = await signB2ServerRequest({
+    method: 'DELETE',
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    queryParams: { uploadId: String(uploadId) },
+    body: '',
+    now,
+  });
+
+  const resp = await fetchImpl(url, { method: 'DELETE', headers });
+  // 204 / 200 = cleanly aborted; 404 = already completed or expired/aborted on B2
+  if (resp.status === 404 || resp.ok) {
+    return { ok: true, aborted: true, status: resp.status };
+  }
+  throw new Error(`Backblaze B2 multipart abort failed with HTTP ${resp.status}.`);
 }

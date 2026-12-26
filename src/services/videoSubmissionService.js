@@ -201,7 +201,9 @@ export async function submitTaskVideoRecording({
   }
 
   // 3. Upload video via Cloudflare Worker + Backblaze B2 private storage adapter
-  const idToken = typeof actor.getIdToken === 'function' ? await actor.getIdToken() : '';
+  //    Pass a live `getIdToken` callback so long multipart uploads (> 60 min) always refresh Firebase ID tokens cleanly.
+  const getIdToken = typeof actor.getIdToken === 'function' ? () => actor.getIdToken() : undefined;
+  const idToken = getIdToken ? await getIdToken() : '';
   const uploadResult = await storageAdapter.uploadVideo({
     blob: recording.blob,
     recording,
@@ -216,6 +218,7 @@ export async function submitTaskVideoRecording({
       durationSec: recording.metadataDurationSec || recording.durationSec,
     },
     idToken,
+    getIdToken,
     onProgress: onUploadProgress,
     onStageChange,
     signal,

@@ -38,19 +38,19 @@ This guide configures Backblaze B2 as a **private, S3-compatible object store** 
 
 ---
 
-## 3. Configure S3-Compatible CORS for `https://futurezar.ai`
+## 3. Configure S3-Compatible CORS for Production & Staging Origins
 
-Browser direct uploads (`PUT`) and video playback/download (`GET`, `HEAD`) require an explicit S3 CORS rule on the private bucket.
+Browser direct uploads (single `PUT` and multipart part `PUT`) and video playback/download (`GET`, `HEAD`) require an explicit S3-compatible CORS rule on the private bucket.
 
-### Exact CORS Policy JSON (Production Only)
+### Exact CORS Policy JSON
 
 ```json
 [
   {
-    "corsRuleName": "futurezar-prod-video-s3-cors",
+    "corsRuleName": "futurezar-video-s3-cors",
     "allowedOrigins": [
       "https://futurezar.ai",
-      "https://www.futurezar.ai"
+      "https://futurezarin.vercel.app"
     ],
     "allowedOperations": [
       "s3_put",
@@ -58,13 +58,7 @@ Browser direct uploads (`PUT`) and video playback/download (`GET`, `HEAD`) requi
       "s3_head"
     ],
     "allowedHeaders": [
-      "content-type",
-      "range",
-      "if-modified-since",
-      "if-none-match",
-      "x-amz-date",
-      "x-amz-content-sha256",
-      "x-amz-security-token"
+      "*"
     ],
     "exposeHeaders": [
       "ETag",
@@ -78,10 +72,11 @@ Browser direct uploads (`PUT`) and video playback/download (`GET`, `HEAD`) requi
 ]
 ```
 
-> **Notes on Required Headers:**
-> - `content-type` is signed in `X-Amz-SignedHeaders=content-type;host` during presigned `PUT` uploads (`workers/futurezar-api/src/b2Signer.js`) and validated against `video/mp4`, `video/webm`, or `video/quicktime`.
-> - `range` + `Content-Range` + `Accept-Ranges` allow HTML5 `<video>` scrubbing/seeking during Super Admin QC and Dataset Library preview playback.
-> - `ETag` is exposed so browser `XMLHttpRequest` can read upload integrity metadata cleanly.
+> **Critical Multipart & Browser CORS Requirements:**
+> - **Allowed Origins:** Include `https://futurezar.ai` (canonical production origin) and `https://futurezarin.vercel.app` (staging/testing origin). Remove `https://futurezarin.vercel.app` once testing is complete and traffic runs solely on `https://futurezar.ai`. *(Also add `https://www.futurezar.ai` only if not 301-redirecting `www` to apex.)*
+> - **Multipart `s3_put` & Request Headers:** Direct browser part `PUT` uploads require `s3_put` and appropriate `allowedHeaders` (`["*"]` or an explicit allowlist covering `content-type`, `range`, `if-modified-since`, `if-none-match`, `x-amz-date`, `x-amz-content-sha256`).
+> - **`ETag` Header Exposure (Mandatory for Multipart Completion):** Browser JavaScript (`xhr.getResponseHeader('ETag')`, matched case-insensitively per the HTTP/Fetch spec as `ETag` / `etag`) **must** be permitted to read the response `ETag` header on every uploaded part. Without `ETag` in `exposeHeaders`, browser multipart uploads will fail with `MISSING_PART_ETAG`.
+> - **`Range` / `Content-Range` / `Accept-Ranges`:** Enables HTML5 `<video>` seeking/scrubbing during Super Admin QC and Dataset Library preview playback.
 > - Do **NOT** use `"*"` in `allowedOrigins` for `s3_put`.
 
 ### Applying CORS via Backblaze B2 CLI `[MANUAL APPROVAL REQUIRED]`
@@ -110,15 +105,53 @@ datasets/CLIENT_PROJECT/{projectId}/{taskId}/{candidateUid}/{taskId}_{candidateU
 
 | Operation | Signing Method (`b2Signer.js`) | Default TTL | Server Enforcement |
 |---|---|---|---|
-| **Candidate Upload** | SigV4 Presigned `PUT` (`content-type;host`) | `900s` (15 min) | Verified candidate, verified email, owns assignment, active project & task, valid MIME & `<= 500 MB`, no duplicate unless `Revision Requested` |
-| **Completion Check** | SigV4 Signed `HEAD` (Worker -> B2) | Immediate | Session `PENDING` & non-expired (`410` if expired), candidate owns session, object exists (`200`), size `1 KB..500 MB`, valid video `Content-Type` |
+| **Candidate Upload (Single PUT <= 5 MB)** | SigV4 Presigned `PUT` (`content-type;host`) | `900s` (15 min) | Verified candidate, verified email, owns assignment, active project & task, valid MIME & `1 B .. 5 GB`, no duplicate unless `Revision Requested` |
+| **Candidate Upload (Multipart > 5 MB up to 5 GB)** | Worker `POST /api/b2-multipart/init` (`?uploads`) + Presigned `PUT` parts (`?partNumber=N&uploadId=...`, 10 MiB default parts) + Worker `POST /api/b2-multipart/complete` + `POST /api/b2-multipart/abort` | `900s` per part URL / `14400s` (4 hr) session | Same strict auth, ownership, task duration & `<= 5 GB` capacity checks; zero arbitrary minimum bitrate/size floor; per-part retry & resumable ETag tracking; Worker assembles B2 object then runs `HEAD` before atomic Firestore commit |
+| **Completion Check** | SigV4 Signed `HEAD` (Worker -> B2) | Immediate | Session `PENDING` & non-expired (`410` if expired), candidate owns session, object exists (`200`), size matches session (`1 B .. 5 GB`), valid video `Content-Type` |
 | **Video Playback** | SigV4 Presigned `GET` | `300s` (5 min) | Owner candidate OR Super Admin OR active `qc.review` staff; logs non-secret `DATASET_VIDEO_PREVIEW` audit entry |
 | **Approved Download** | SigV4 Presigned `GET` + `response-content-disposition: attachment` | `180s` (3 min) | Super Admin ONLY, `qcStatus === 'APPROVED'`, ownership verified, valid `datasets/...` key; logs non-secret `DATASET_VIDEO_DOWNLOAD` |
 | **Bulk Export Links** | SigV4 Presigned `GET` + `response-content-disposition: attachment` (per item, max 50) | `180s` (3 min) | Super Admin ONLY, explicit single `ownershipType`, `qcStatus === 'APPROVED'` per item; logs `DATASET_BULK_VIDEO_EXPORT` |
 
 ---
 
-## 5. Verify Bucket Privacy Before Go-Live
+## 5. Abandoned Multipart Upload Lifecycle Cleanup Strategy (Native Backblaze B2 Rule)
+
+In addition to the Worker's explicit `POST /api/b2-multipart/abort` endpoint (called when candidates cancel/discard an unfinished upload, replace an older saved session, or clean up after a browser refresh), configure a **native Backblaze B2 Bucket Lifecycle Rule** so orphaned multipart parts left behind by sudden tab closure or device power-off are automatically canceled after 7 days without incurring indefinite storage costs.
+
+### Verified Object-Key Prefix Scope
+- Confirmed in `workers/futurezar-api/src/b2Signer.js` (`buildSafeB2ObjectKey`): **100% of single PUT and multipart upload object keys** are server-generated under the prefix `datasets/` (`datasets/{ownershipType}/{projectId}/{taskId}/{candidateUid}/{assignmentId}_rev{N}_{nonce}.{ext}`).
+- Therefore, `"fileNamePrefix": "datasets/"` accurately matches every FutureZar multipart upload without touching unrelated objects.
+
+### Exact Native Backblaze B2 Lifecycle JSON (Cancels Unfinished Multipart Uploads ONLY)
+
+```json
+[
+  {
+    "fileNamePrefix": "datasets/",
+    "daysFromHidingToDeleting": null,
+    "daysFromUploadingToHiding": null,
+    "daysFromStartingToCancelingUnfinishedLargeFiles": 7
+  }
+]
+```
+
+> **Safety Guarantee:** Both `daysFromUploadingToHiding` and `daysFromHidingToDeleting` are explicitly `null`. This rule **ONLY** cancels unfinished multipart uploads older than 7 days (`daysFromStartingToCancelingUnfinishedLargeFiles: 7`); it **never** hides or deletes completed dataset videos.
+
+### Manual Command to Apply via Backblaze B2 CLI `[MANUAL APPROVAL REQUIRED — DO NOT AUTO-RUN]`
+
+```powershell
+# Authenticate B2 CLI with an account key that has writeBucketRevisions permission
+b2 account authorize
+
+# Apply native lifecycle rule (zero AWS CLI tools required)
+b2 bucket update --lifecycle-rules '[{"fileNamePrefix":"datasets/","daysFromHidingToDeleting":null,"daysFromUploadingToHiding":null,"daysFromStartingToCancelingUnfinishedLargeFiles":7}]' <B2_BUCKET_NAME> allPrivate
+```
+
+> **Note:** `exposeHeaders: ["ETag"]` in the B2 CORS rule (Section 3) is **mandatory** for multipart uploads because browser JavaScript reads each part's `ETag` response header (case-insensitively) and sends it to `POST /api/b2-multipart/complete`.
+
+---
+
+## 6. Verify Bucket Privacy Before Go-Live
 
 After uploading a single test video in Phase 6 Step 6:
 1. Copy the unsigned S3 URL (`https://<B2_S3_ENDPOINT>/<B2_BUCKET_NAME>/<storageObjectKey>`) and open it in an incognito browser tab.

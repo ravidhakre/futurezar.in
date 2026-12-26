@@ -165,6 +165,7 @@ export function toFirestoreValue(val) {
 export function toFirestoreFields(obj = {}) {
   const fields = {};
   for (const [k, v] of Object.entries(obj)) {
+    if (k === '_updateTime') continue;
     if (v !== undefined) fields[k] = toFirestoreValue(v);
   }
   return fields;
@@ -240,6 +241,7 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
       return {
         id: docId,
         ...fromFirestoreFields(raw.fields || {}),
+        ...(raw.updateTime ? { _updateTime: raw.updateTime } : {}),
       };
     },
 
@@ -260,8 +262,9 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
     },
 
     /**
-     * Executes an atomic multi-document Firestore commit (set / patch / create).
-     * Each op: { type: 'set' | 'patch' | 'create', collection, docId, data }
+     * Executes an atomic multi-document Firestore commit (set / patch / create)
+     * with optional optimistic-concurrency `updateTime` preconditions.
+     * Each op: { type: 'set' | 'patch' | 'create', collection, docId, data, updateTime? }
      */
     async commitWrites(operations = []) {
       const headers = await authHeaders();
@@ -274,10 +277,16 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
           },
         };
         if (op.type === 'patch') {
-          write.updateMask = { fieldPaths: Object.keys(op.data) };
-          write.currentDocument = { exists: true };
+          write.updateMask = {
+            fieldPaths: Object.keys(op.data || {}).filter((k) => k !== '_updateTime'),
+          };
+        }
+        if (op.updateTime) {
+          write.currentDocument = { updateTime: String(op.updateTime) };
         } else if (op.type === 'create') {
           write.currentDocument = { exists: false };
+        } else if (op.type === 'patch') {
+          write.currentDocument = { exists: true };
         }
         return write;
       });
@@ -289,6 +298,20 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
       });
 
       if (!resp.ok) {
+        const errPayload = await resp.json().catch(() => ({}));
+        const grpcStatus = String(errPayload?.error?.status || '').toUpperCase();
+        if (
+          resp.status === 409 ||
+          resp.status === 412 ||
+          grpcStatus === 'FAILED_PRECONDITION' ||
+          grpcStatus === 'ALREADY_EXISTS' ||
+          grpcStatus === 'ABORTED'
+        ) {
+          throw Object.assign(
+            new Error('Firestore optimistic concurrency precondition failed (concurrent modification or duplicate create).'),
+            { code: 'FIRESTORE_PRECONDITION_CONFLICT', httpStatus: 409, grpcStatus }
+          );
+        }
         throw new Error(`Firestore atomic commit failed (HTTP ${resp.status}).`);
       }
       return true;
