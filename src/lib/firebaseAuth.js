@@ -256,12 +256,18 @@ export async function registerCandidateAccount({ email, password, fullName, prof
         const res = await createFn({
           fullName: profilePayload.fullName,
           mobile: profilePayload.mobile,
+          country: profilePayload.country || 'India',
+          countryCode: profilePayload.countryCode || 'IN',
+          dialCode: profilePayload.dialCode || '+91',
+          nationalMobile: profilePayload.nationalMobile || '',
+          mobileE164: profilePayload.mobileE164 || profilePayload.mobile || '',
           state: profilePayload.state,
           city: profilePayload.city,
           pinCode: profilePayload.pinCode,
           education: profilePayload.education,
           workPreference: profilePayload.workPreference,
           preferredIndustry: profilePayload.preferredIndustry,
+          customIndustry: profilePayload.customIndustry || '',
           preferredLanguage: String(profilePayload.preferredLanguage || 'en').trim().toLowerCase(),
           recordingDevice: profilePayload.recordingDevice,
           termsAccepted: Boolean(profilePayload.termsAccepted),
@@ -348,23 +354,36 @@ export async function persistCandidateProfileDocuments(user, profilePayload = {}
     workPreference: String(profilePayload.workPreference || '').trim(),
     preferredIndustry: String(profilePayload.preferredIndustry || '').trim(),
     recordingDevice: profilePayload.recordingDevice || {
+      deviceCategory: '',
       deviceType: '',
       brand: '',
       model: '',
       customModel: '',
+      otherEquipment: [],
+      customDeviceName: '',
     },
     termsAccepted: Boolean(profilePayload.termsAccepted ?? true),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
+  const extendedFields = {
+    preferredLanguage,
+    country: String(profilePayload.country || 'India').trim(),
+    countryCode: String(profilePayload.countryCode || 'IN').trim().toUpperCase(),
+    dialCode: String(profilePayload.dialCode || '+91').trim(),
+    nationalMobile: String(profilePayload.nationalMobile || '').trim(),
+    mobileE164: String(profilePayload.mobileE164 || mobile).trim(),
+    customIndustry: String(profilePayload.customIndustry || '').trim(),
+  };
+
   const candRef = doc(firestoreDb, 'candidates', user.uid);
 
-  // Step B: Try creating with `preferredLanguage` directly
+  // Step B: Try creating with full extended schema directly (international phone + language + customIndustry)
   try {
     await setDoc(candRef, {
       ...baseCandidateDoc,
-      preferredLanguage,
+      ...extendedFields,
     });
     return {
       persisted: true,
@@ -373,7 +392,7 @@ export async function persistCandidateProfileDocuments(user, profilePayload = {}
         : 'Candidate profile saved securely to Cloud Firestore under deny-by-default security rules.',
     };
   } catch (primaryErr) {
-    // Step C: Fallback for older deployed rules where `preferredLanguage` is allowed on update but not create
+    // Step C: Fallback for older deployed rules where newer additive keys are not yet in `allow create`
     if (String(primaryErr?.code || '').includes('permission-denied')) {
       try {
         await setDoc(candRef, baseCandidateDoc);

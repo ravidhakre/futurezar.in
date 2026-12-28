@@ -24,44 +24,84 @@ const CandidateLanguageContext = createContext({
   savingLanguage: false,
   t: (key, vars) => translateKey(getEnglishMessages(), key, vars),
   setLanguage: async () => ({ ok: true }),
+  syncCandidateProfileLanguage: () => {},
   skipFirstLoginSelection: () => {},
 });
 
+/**
+ * App-wide Candidate & Auth Language Provider.
+ * - Persists language preference in localStorage immediately (survives logout/revisit).
+ * - Syncs bidirectionally with `candidates/{uid}.preferredLanguage` when a candidate is signed in.
+ * - Lazy-loads ONLY the active language pack (never blocks initial render or bloats admin bundles).
+ */
 export function CandidateLanguageProvider({
-  authUid = null,
-  profilePreferredLanguage = '',
-  profileLoaded = false,
+  authUid: propAuthUid = null,
+  profilePreferredLanguage: propProfileLang = '',
+  profileLoaded: propProfileLoaded = false,
   children,
 }) {
-  const initialLang = useMemo(() => {
-    if (profilePreferredLanguage && isPortalLanguageSupported(profilePreferredLanguage)) {
-      return normalizePortalLanguageCode(profilePreferredLanguage);
-    }
-    const local = getSavedLocalLanguagePreference();
-    return normalizePortalLanguageCode(local);
-  }, [profilePreferredLanguage]);
+  const [syncedProfile, setSyncedProfile] = useState({
+    authUid: propAuthUid,
+    preferredLanguage: propProfileLang,
+    profileLoaded: propProfileLoaded,
+  });
 
-  const [language, setLanguageState] = useState(initialLang);
+  useEffect(() => {
+    if (propAuthUid || propProfileLang || propProfileLoaded) {
+      setSyncedProfile({
+        authUid: propAuthUid,
+        preferredLanguage: propProfileLang,
+        profileLoaded: propProfileLoaded,
+      });
+    }
+  }, [propAuthUid, propProfileLang, propProfileLoaded]);
+
+  const effectiveAuthUid = syncedProfile.authUid || propAuthUid || null;
+  const effectiveProfileLang = syncedProfile.preferredLanguage || propProfileLang || '';
+  const effectiveProfileLoaded = Boolean(syncedProfile.profileLoaded || propProfileLoaded);
+
+  const [language, setLanguageState] = useState(() => {
+    if (effectiveProfileLang && isPortalLanguageSupported(effectiveProfileLang)) {
+      return normalizePortalLanguageCode(effectiveProfileLang);
+    }
+    return normalizePortalLanguageCode(getSavedLocalLanguagePreference());
+  });
   const [messages, setMessages] = useState(() => getEnglishMessages());
   const [isLoadingPack, setIsLoadingPack] = useState(false);
   const [savingLanguage, setSavingLanguage] = useState(false);
-  const [skippedPrompt, setSkippedPrompt] = useState(() => {
-    try {
-      if (typeof window === 'undefined' || !authUid) return false;
-      return window.sessionStorage.getItem(`${FIRST_LOGIN_SKIP_PREFIX}${authUid}`) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [skippedPrompt, setSkippedPrompt] = useState(false);
 
-  // Sync from live Firestore candidate profile whenever profilePreferredLanguage updates
   useEffect(() => {
-    if (profilePreferredLanguage && isPortalLanguageSupported(profilePreferredLanguage)) {
-      setLanguageState(normalizePortalLanguageCode(profilePreferredLanguage));
+    if (!effectiveAuthUid) {
+      setSkippedPrompt(false);
+      return;
     }
-  }, [profilePreferredLanguage]);
+    try {
+      setSkippedPrompt(
+        typeof window !== 'undefined' &&
+          window.sessionStorage.getItem(`${FIRST_LOGIN_SKIP_PREFIX}${effectiveAuthUid}`) === '1'
+      );
+    } catch {
+      setSkippedPrompt(false);
+    }
+  }, [effectiveAuthUid]);
 
-  // Lazy-load ONLY the currently selected language pack (never blocks rendering)
+  // Sync from live Firestore candidate profile whenever profile preferredLanguage arrives
+  useEffect(() => {
+    if (effectiveProfileLang && isPortalLanguageSupported(effectiveProfileLang)) {
+      const normalized = normalizePortalLanguageCode(effectiveProfileLang);
+      setLanguageState(normalized);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('futurezar_preferred_language', normalized);
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }, [effectiveProfileLang]);
+
+  // Lazy-load ONLY the selected language pack without blocking UI
   useEffect(() => {
     let active = true;
     const code = normalizePortalLanguageCode(language);
@@ -87,12 +127,21 @@ export function CandidateLanguageProvider({
   }, [language]);
 
   const setLanguage = useCallback(
-    async (nextCode) => {
+    async (nextCode, overrideUid = undefined) => {
       const normalized = normalizePortalLanguageCode(nextCode);
       setLanguageState(normalized);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('futurezar_preferred_language', normalized);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      const uidToSave = overrideUid !== undefined ? overrideUid : effectiveAuthUid;
       setSavingLanguage(true);
       try {
-        const res = await saveCandidateLanguagePreference(authUid, normalized);
+        const res = await saveCandidateLanguagePreference(uidToSave, normalized);
         return { ok: true, language: normalized, persistedToProfile: Boolean(res?.persistedToProfile) };
       } catch (err) {
         return { ok: false, language: normalized, message: err?.message || 'Unable to persist language preference.' };
@@ -100,31 +149,41 @@ export function CandidateLanguageProvider({
         setSavingLanguage(false);
       }
     },
-    [authUid]
+    [effectiveAuthUid]
   );
+
+  const syncCandidateProfileLanguage = useCallback(({ authUid, preferredLanguage, profileLoaded }) => {
+    setSyncedProfile((prev) => {
+      if (
+        prev.authUid === authUid &&
+        prev.preferredLanguage === preferredLanguage &&
+        prev.profileLoaded === profileLoaded
+      ) {
+        return prev;
+      }
+      return { authUid, preferredLanguage, profileLoaded };
+    });
+  }, []);
 
   const skipFirstLoginSelection = useCallback(() => {
     setSkippedPrompt(true);
     try {
-      if (typeof window !== 'undefined' && authUid) {
-        window.sessionStorage.setItem(`${FIRST_LOGIN_SKIP_PREFIX}${authUid}`, '1');
+      if (typeof window !== 'undefined' && effectiveAuthUid) {
+        window.sessionStorage.setItem(`${FIRST_LOGIN_SKIP_PREFIX}${effectiveAuthUid}`, '1');
       }
     } catch {
       // Ignore storage restrictions
     }
-  }, [authUid]);
+  }, [effectiveAuthUid]);
 
-  // Show first-login language selection modal ONLY for signed-in existing candidates
-  // whose Firestore profile does not yet have a valid preferredLanguage
   const needsFirstLoginSelection = Boolean(
-    authUid &&
-      profileLoaded &&
+    effectiveAuthUid &&
+      effectiveProfileLoaded &&
       !skippedPrompt &&
-      (!profilePreferredLanguage || !isPortalLanguageSupported(profilePreferredLanguage))
+      (!effectiveProfileLang || !isPortalLanguageSupported(effectiveProfileLang))
   );
 
   const languageMeta = useMemo(() => getPortalLanguageMeta(language), [language]);
-
   const t = useCallback((key, vars) => translateKey(messages, key, vars), [messages]);
 
   const value = useMemo(
@@ -137,6 +196,7 @@ export function CandidateLanguageProvider({
       savingLanguage,
       t,
       setLanguage,
+      syncCandidateProfileLanguage,
       skipFirstLoginSelection,
     }),
     [
@@ -147,6 +207,7 @@ export function CandidateLanguageProvider({
       savingLanguage,
       t,
       setLanguage,
+      syncCandidateProfileLanguage,
       skipFirstLoginSelection,
     ]
   );

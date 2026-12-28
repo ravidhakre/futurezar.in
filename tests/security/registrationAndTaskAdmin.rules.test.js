@@ -97,6 +97,69 @@ describe('FutureZar — Candidate Registration Visibility & Root Super Admin Tas
     }
   });
 
+  it('persists enhanced Contributor registration payload (international phone, Other multi-equipment, Other customIndustry) while blocking privilege escalation', async () => {
+    const intlCand = authedDb('cand-intl-1', {
+      email: 'global.contributor@example.com',
+      emailVerified: false,
+    });
+
+    await assertSucceeds(
+      setDoc(doc(intlCand, 'candidates', 'cand-intl-1'), {
+        uid: 'cand-intl-1',
+        fullName: 'Maya Patel',
+        email: 'global.contributor@example.com',
+        mobile: '+14155552671',
+        country: 'United States',
+        countryCode: 'US',
+        dialCode: '+1',
+        nationalMobile: '4155552671',
+        mobileE164: '+14155552671',
+        state: 'California',
+        city: 'San Francisco',
+        pinCode: '94107',
+        education: 'Graduate (B.A / B.Sc / B.Com / B.Tech)',
+        workPreference: 'Work From Home / Remote',
+        preferredIndustry: 'Other',
+        customIndustry: 'Drone Aerial Mapping',
+        preferredLanguage: 'es',
+        recordingDevice: {
+          deviceCategory: 'Other',
+          deviceType: 'Other',
+          brand: '',
+          model: '',
+          customModel: '',
+          otherEquipment: ['gopro', 'dslr_mirrorless', 'other_device'],
+          customDeviceName: 'Insta360 X4',
+        },
+        termsAccepted: true,
+        createdAt: '2026-12-28',
+        updatedAt: '2026-12-28',
+      })
+    );
+
+    // Candidate can update their own customIndustry & international phone
+    await assertSucceeds(
+      updateDoc(doc(intlCand, 'candidates', 'cand-intl-1'), {
+        country: 'United Kingdom',
+        countryCode: 'GB',
+        dialCode: '+44',
+        nationalMobile: '7911123456',
+        mobileE164: '+447911123456',
+        mobile: '+447911123456',
+        customIndustry: 'Robotics Teleoperation',
+        updatedAt: '2026-12-28T13:00:00Z',
+      })
+    );
+
+    // Candidate is STILL blocked from injecting protected role or approval fields
+    await assertFails(
+      updateDoc(doc(intlCand, 'candidates', 'cand-intl-1'), {
+        role: 'super_admin',
+        walletBalance: 99999,
+      })
+    );
+  });
+
   it('allows Root Super Admin to create, view, edit, activate/deactivate dataset tasks while blocking normal staff and candidates', async () => {
     const superAdmin = authedDb('root-super-1', { role: 'super_admin' });
     const hrStaff = authedDb('hr-staff-1', { role: 'employee' });

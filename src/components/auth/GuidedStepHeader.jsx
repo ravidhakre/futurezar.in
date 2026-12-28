@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, Eye, EyeOff } from 'lucide-react';
+import { Check, CheckCircle2, Eye, EyeOff, XCircle } from 'lucide-react';
 import { evaluatePasswordStrength } from '../../lib/firebaseAuth';
+import { evaluatePasswordRules } from '../../utils/validation';
 
 /**
  * Clean, minimal guided onboarding stepper inspired by modern SaaS flows,
@@ -98,22 +99,29 @@ export function GuidedStepHeader({
 }
 
 /**
- * Reusable accessible Password Input with toggleable visibility and optional live strength bar.
+ * Reusable accessible Password Input with toggleable visibility, optional live strength bar,
+ * and dynamic 5-rule strong password requirements checklist.
  */
 export function PasswordField({
   id,
   label,
   value,
   onChange,
+  onBlur,
   error,
   required = true,
   placeholder = 'Minimum 8 characters',
   autoComplete = 'new-password',
   showStrength = false,
+  showChecklist = false,
+  t = null,
   className = '',
 }) {
   const [visible, setVisible] = useState(false);
+  const [touched, setTouched] = useState(false);
   const strength = showStrength ? evaluatePasswordStrength(value) : null;
+  const rulesCheck = showChecklist ? evaluatePasswordRules(value) : null;
+  const hasTyped = Boolean(value && String(value).length > 0);
 
   return (
     <div className={className}>
@@ -129,6 +137,10 @@ export function PasswordField({
           autoComplete={autoComplete}
           value={value}
           onChange={onChange}
+          onBlur={(e) => {
+            setTouched(true);
+            onBlur?.(e);
+          }}
           placeholder={placeholder}
           className={`w-full rounded-xl border bg-white px-3.5 py-2.5 pr-11 text-sm text-[#16324F] placeholder-[#64748B]/70 transition-colors focus:outline-none focus:ring-2 ${
             error
@@ -146,7 +158,7 @@ export function PasswordField({
         </button>
       </div>
 
-      {showStrength && value && strength && (
+      {showStrength && value && strength && !showChecklist && (
         <div className="mt-2">
           <div className="grid grid-cols-4 gap-1">
             {[1, 2, 3, 4].map((bar) => (
@@ -165,7 +177,7 @@ export function PasswordField({
             ))}
           </div>
           <div className="mt-1 flex items-center justify-between text-[11px] text-[#64748B]">
-            <span>Use 8+ chars with letters &amp; numbers</span>
+            <span>Use 8+ chars with uppercase, lowercase, number &amp; symbol</span>
             <span
               className={`font-semibold ${
                 strength.score >= 4
@@ -179,6 +191,41 @@ export function PasswordField({
             </span>
           </div>
         </div>
+      )}
+
+      {showChecklist && rulesCheck && (
+        <ul
+          aria-label="Password requirements"
+          className="mt-2.5 space-y-1 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5 text-[11px]"
+        >
+          {rulesCheck.rules.map((rule) => {
+            const showErrState = !rule.met && (hasTyped || touched || Boolean(error));
+            const labelText = typeof t === 'function' ? t(rule.key) : rule.defaultLabel;
+            return (
+              <li
+                key={rule.id}
+                className={`flex items-center gap-1.5 font-medium transition-colors ${
+                  rule.met
+                    ? 'text-emerald-700'
+                    : showErrState
+                      ? 'text-rose-600'
+                      : 'text-[#64748B]'
+                }`}
+              >
+                {rule.met ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                ) : (
+                  <XCircle
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      showErrState ? 'text-rose-500' : 'text-slate-400'
+                    }`}
+                  />
+                )}
+                <span>{labelText}</span>
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       {error && <p className="mt-1 text-xs font-medium text-rose-600">{error}</p>}

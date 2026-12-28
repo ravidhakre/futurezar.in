@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Globe, Languages, Loader2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Globe, Languages, Loader2, Search } from 'lucide-react';
 import Modal from '../common/Modal';
 import Button from '../common/Button';
 import {
@@ -25,6 +25,18 @@ export default function CandidateLanguageOnboardingModal() {
   } = useCandidateLanguage();
 
   const [pickedCode, setPickedCode] = useState(language || 'en');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const filteredLanguages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return CANDIDATE_PORTAL_LANGUAGES;
+    return CANDIDATE_PORTAL_LANGUAGES.filter(
+      (lang) =>
+        lang.name.toLowerCase().includes(q) ||
+        lang.nativeName.toLowerCase().includes(q) ||
+        lang.code.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
 
   if (!needsFirstLoginSelection) return null;
 
@@ -46,8 +58,19 @@ export default function CandidateLanguageOnboardingModal() {
           <span>{t('langModalBadge')}</span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-          {CANDIDATE_PORTAL_LANGUAGES.map((lang) => {
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search language (Hindi, Tamil, Spanish, Arabic...)"
+            className="w-full rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] py-2 pl-9 pr-3 text-xs text-[#16324F] placeholder-[#94A3B8] focus:border-[#159BD7] focus:bg-white focus:outline-none"
+          />
+        </div>
+
+        <div className="grid max-h-72 grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
+          {filteredLanguages.map((lang) => {
             const selected = pickedCode === lang.code;
             return (
               <button

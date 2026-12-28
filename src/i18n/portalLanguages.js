@@ -1,40 +1,72 @@
 /**
- * FutureZar — Centralized Candidate Portal Language Registry & Lazy Pack Loader
+ * FutureZar — Centralized Multilingual Language Registry & Lazy Pack Loader
  *
- * Scalable configuration supporting English + 12 Indian languages initially (13 total).
- * Add future Indian languages by registering an entry here and adding a lazy loader.
- *
- * Performance & Architecture Invariants:
- * - Lazy-loads ONLY the active candidate's selected language pack via dynamic import().
- * - Caches loaded locale packs in memory so language switches are instant after first load.
- * - Never loaded on Super Admin, QC, Staff, Vendor, or Corporate portals.
- * - Never translates internal IDs, Firestore field keys, permissions, or system enums.
+ * Open, scalable registry supporting:
+ * - English + 22 Scheduled Indian Languages (23 Indian/English languages)
+ * - 16 Major International Languages (39 total languages initially; easily extensible)
+ * - Country-aware language suggestions (`getLanguageGroupsForCountry`)
+ * - RTL support for Urdu (`ur`), Arabic (`ar`), Kashmiri (`ks`), and Sindhi (`sd`)
+ * - Lazy-loaded locale packs via dynamic `import()` with in-memory caching & honest English fallback.
  */
 
 import enMessages from './locales/en';
+import { getCountryByIso2 } from '../data/countries';
 
 export const DEFAULT_PORTAL_LANGUAGE = 'en';
 
 export const CANDIDATE_PORTAL_LANGUAGES = [
-  { code: 'en', name: 'English', nativeName: 'English', dir: 'ltr' },
-  { code: 'hi', name: 'Hindi', nativeName: 'हिन्दी', dir: 'ltr' },
-  { code: 'bn', name: 'Bengali', nativeName: 'বাংলা', dir: 'ltr' },
-  { code: 'te', name: 'Telugu', nativeName: 'తెలుగు', dir: 'ltr' },
-  { code: 'mr', name: 'Marathi', nativeName: 'मराठी', dir: 'ltr' },
-  { code: 'ta', name: 'Tamil', nativeName: 'தமிழ்', dir: 'ltr' },
-  { code: 'gu', name: 'Gujarati', nativeName: 'ગુજરાતી', dir: 'ltr' },
-  { code: 'kn', name: 'Kannada', nativeName: 'ಕನ್ನಡ', dir: 'ltr' },
-  { code: 'ml', name: 'Malayalam', nativeName: 'മലയാളം', dir: 'ltr' },
-  { code: 'pa', name: 'Punjabi', nativeName: 'ਪੰਜਾਬੀ', dir: 'ltr' },
-  { code: 'or', name: 'Odia', nativeName: 'ଓଡ଼ିଆ', dir: 'ltr' },
-  { code: 'as', name: 'Assamese', nativeName: 'অসমীয়া', dir: 'ltr' },
-  { code: 'ur', name: 'Urdu', nativeName: 'اُردُو', dir: 'rtl' },
+  // Primary & Scheduled Indian Languages (23)
+  { code: 'en', name: 'English', nativeName: 'English', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'hi', name: 'Hindi', nativeName: 'हिन्दी', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'bn', name: 'Bengali', nativeName: 'বাংলা', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'te', name: 'Telugu', nativeName: 'తెలుగు', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'mr', name: 'Marathi', nativeName: 'मराठी', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'ta', name: 'Tamil', nativeName: 'தமிழ்', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'gu', name: 'Gujarati', nativeName: 'ગુજરાતી', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'kn', name: 'Kannada', nativeName: 'ಕನ್ನಡ', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'ml', name: 'Malayalam', nativeName: 'മലയാളം', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'pa', name: 'Punjabi', nativeName: 'ਪੰਜਾਬੀ', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'or', name: 'Odia', nativeName: 'ଓଡ଼ିଆ', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'as', name: 'Assamese', nativeName: 'অসমীয়া', dir: 'ltr', region: 'indian', hasUiPack: true },
+  { code: 'ur', name: 'Urdu', nativeName: 'اُردُو', dir: 'rtl', region: 'indian', hasUiPack: true },
+  { code: 'sa', name: 'Sanskrit', nativeName: 'संस्कृतम्', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'ks', name: 'Kashmiri', nativeName: 'کٲشُر / कॉशुर', dir: 'rtl', region: 'indian', hasUiPack: false },
+  { code: 'kok', name: 'Konkani', nativeName: 'कोंकणी', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'mni', name: 'Manipuri', nativeName: 'মৈতৈলোন্', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'ne', name: 'Nepali', nativeName: 'नेपाली', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'sd', name: 'Sindhi', nativeName: 'سنڌي / सिन्धी', dir: 'rtl', region: 'indian', hasUiPack: false },
+  { code: 'doi', name: 'Dogri', nativeName: 'डोगरी', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'brx', name: 'Bodo', nativeName: 'बरʼ', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'sat', name: 'Santali', nativeName: 'ᱥᱟᱱᱛᱟᱲᱤ', dir: 'ltr', region: 'indian', hasUiPack: false },
+  { code: 'mai', name: 'Maithili', nativeName: 'मैथिली', dir: 'ltr', region: 'indian', hasUiPack: false },
+
+  // Major International Languages (16)
+  { code: 'es', name: 'Spanish', nativeName: 'Español', dir: 'ltr', region: 'international', hasUiPack: true },
+  { code: 'fr', name: 'French', nativeName: 'Français', dir: 'ltr', region: 'international', hasUiPack: true },
+  { code: 'de', name: 'German', nativeName: 'Deutsch', dir: 'ltr', region: 'international', hasUiPack: true },
+  { code: 'ar', name: 'Arabic', nativeName: 'العربية', dir: 'rtl', region: 'international', hasUiPack: true },
+  { code: 'pt', name: 'Portuguese', nativeName: 'Português', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'ru', name: 'Russian', nativeName: 'Русский', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'zh-CN', name: 'Chinese (Simplified)', nativeName: '简体中文', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'zh-TW', name: 'Chinese (Traditional)', nativeName: '繁體中文', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'ja', name: 'Japanese', nativeName: '日本語', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'ko', name: 'Korean', nativeName: '한국어', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'it', name: 'Italian', nativeName: 'Italiano', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'nl', name: 'Dutch', nativeName: 'Nederlands', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'tr', name: 'Turkish', nativeName: 'Türkçe', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'id', name: 'Indonesian', nativeName: 'Bahasa Indonesia', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'th', name: 'Thai', nativeName: 'ไทย', dir: 'ltr', region: 'international', hasUiPack: false },
+  { code: 'vi', name: 'Vietnamese', nativeName: 'Tiếng Việt', dir: 'ltr', region: 'international', hasUiPack: false },
+];
+
+export const CORE_INDIAN_PORTAL_CODES = [
+  'en', 'hi', 'bn', 'te', 'mr', 'ta', 'gu', 'kn', 'ml', 'pa', 'or', 'as', 'ur',
 ];
 
 export const PORTAL_LANGUAGE_CODES = CANDIDATE_PORTAL_LANGUAGES.map((l) => l.code);
 
 export const PORTAL_LANGUAGE_BY_CODE = Object.fromEntries(
-  CANDIDATE_PORTAL_LANGUAGES.map((lang) => [lang.code, lang])
+  CANDIDATE_PORTAL_LANGUAGES.map((lang) => [lang.code.toLowerCase(), lang])
 );
 
 const LOCALE_LOADERS = {
@@ -51,6 +83,10 @@ const LOCALE_LOADERS = {
   or: () => import('./locales/or').then((m) => m.default),
   as: () => import('./locales/as').then((m) => m.default),
   ur: () => import('./locales/ur').then((m) => m.default),
+  es: () => import('./locales/es').then((m) => m.default),
+  fr: () => import('./locales/fr').then((m) => m.default),
+  de: () => import('./locales/de').then((m) => m.default),
+  ar: () => import('./locales/ar').then((m) => m.default),
 };
 
 const localeCache = new Map([['en', enMessages]]);
@@ -63,11 +99,12 @@ export function isPortalLanguageSupported(code) {
 
 export function normalizePortalLanguageCode(code) {
   const clean = String(code || '').trim().toLowerCase();
-  return PORTAL_LANGUAGE_BY_CODE[clean] ? clean : DEFAULT_PORTAL_LANGUAGE;
+  return PORTAL_LANGUAGE_BY_CODE[clean]?.code || DEFAULT_PORTAL_LANGUAGE;
 }
 
 export function getPortalLanguageMeta(code = DEFAULT_PORTAL_LANGUAGE) {
-  return PORTAL_LANGUAGE_BY_CODE[normalizePortalLanguageCode(code)] || PORTAL_LANGUAGE_BY_CODE.en;
+  const clean = String(code || DEFAULT_PORTAL_LANGUAGE).trim().toLowerCase();
+  return PORTAL_LANGUAGE_BY_CODE[clean] || PORTAL_LANGUAGE_BY_CODE.en;
 }
 
 export function isPortalRtlLanguage(code = DEFAULT_PORTAL_LANGUAGE) {
@@ -79,34 +116,63 @@ export function formatLanguageOptionLabel(lang) {
   return lang.code === 'en' ? 'English' : `${lang.nativeName} (${lang.name})`;
 }
 
+/**
+ * Returns language groups ordered for the selected country (ISO2).
+ * Suggested languages for that country appear at the top; all other languages remain selectable.
+ */
+export function getLanguageGroupsForCountry(countryIso2 = 'IN') {
+  const country = getCountryByIso2(countryIso2);
+  const suggestedCodes = Array.isArray(country?.languages) ? country.languages : ['en', 'hi'];
+  const suggestedSet = new Set(suggestedCodes.map((c) => c.toLowerCase()));
+
+  const suggested = suggestedCodes
+    .map((c) => PORTAL_LANGUAGE_BY_CODE[c.toLowerCase()])
+    .filter(Boolean);
+
+  const others = CANDIDATE_PORTAL_LANGUAGES.filter(
+    (l) => !suggestedSet.has(l.code.toLowerCase())
+  );
+
+  return {
+    country,
+    suggested,
+    others,
+    orderedAll: [...suggested, ...others],
+  };
+}
+
 export function getEnglishMessages() {
   return enMessages;
 }
 
 export async function loadPortalLocale(code = DEFAULT_PORTAL_LANGUAGE) {
   const langCode = normalizePortalLanguageCode(code);
-  if (localeCache.has(langCode)) {
-    return localeCache.get(langCode);
+  const loaderKey = langCode.toLowerCase();
+  if (localeCache.has(loaderKey)) {
+    return localeCache.get(loaderKey);
   }
-  if (inFlightLoads.has(langCode)) {
-    return inFlightLoads.get(langCode);
+  if (inFlightLoads.has(loaderKey)) {
+    return inFlightLoads.get(loaderKey);
   }
 
-  const loader = LOCALE_LOADERS[langCode];
-  if (!loader) return enMessages;
+  const loader = LOCALE_LOADERS[loaderKey];
+  if (!loader) {
+    // Graceful English fallback for registered languages without a full UI pack yet
+    return enMessages;
+  }
 
   const promise = loader()
     .then((messages) => {
       const merged = { ...enMessages, ...(messages || {}) };
-      localeCache.set(langCode, merged);
+      localeCache.set(loaderKey, merged);
       return merged;
     })
     .catch(() => enMessages)
     .finally(() => {
-      inFlightLoads.delete(langCode);
+      inFlightLoads.delete(loaderKey);
     });
 
-  inFlightLoads.set(langCode, promise);
+  inFlightLoads.set(loaderKey, promise);
   return promise;
 }
 

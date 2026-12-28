@@ -22,8 +22,10 @@ import {
   Video,
 } from 'lucide-react';
 import Button from '../../components/common/Button';
-import { FormCheckbox, FormInput } from '../../components/common/FormControls';
+import { FormCheckbox } from '../../components/common/FormControls';
+import SearchableLanguageSelect from '../../components/common/SearchableLanguageSelect';
 import { useAuth } from '../../context/AuthContext';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { useDemoCandidate } from '../../context/DemoCandidateContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import {
@@ -31,7 +33,7 @@ import {
   isRedirectAllowedForRole,
   resolveDefaultPortalForRole,
 } from '../../lib/roleRouting';
-import { runValidators, validateEmail, validatePassword } from '../../utils/validation';
+import { runValidators, validateEmail, validateLoginPassword } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const DEMO_ROLES = [
@@ -92,6 +94,7 @@ export default function LoginPage() {
     refreshSession,
   } = useAuth();
   const { isDevDemoAllowed, activateDemoMode } = useDemoCandidate();
+  const { language, dir, t, setLanguage } = useCandidateLanguage();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -110,8 +113,8 @@ export default function LoginPage() {
     setVerificationFeedback(null);
 
     const errs = runValidators({
-      email: validateEmail(email),
-      password: validatePassword(password),
+      email: validateEmail(email, t),
+      password: validateLoginPassword(password, t),
     });
     setErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -202,7 +205,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div dir={dir} className="mx-auto max-w-5xl space-y-6">
       <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
         {/* Left AI Platform Showcase Glass Panel */}
         <div className="fz-auth-ai-panel relative hidden flex-col justify-between overflow-hidden rounded-3xl p-7 text-white lg:col-span-5 lg:flex">
@@ -289,18 +292,23 @@ export default function LoginPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-[#EAF7FF]/90 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#0E76A8]">
                   <Lock className="h-3 w-3 text-[#159BD7]" />
-                  {isUsingEmulators ? 'Local Dev Sign In' : 'FutureZar Portal'}
+                  {isUsingEmulators ? 'Local Dev Sign In' : t('loginBadge')}
                 </span>
-                <span className="text-[11px] font-medium text-[#64748B]">
-                  Single Sign-In • All Roles
-                </span>
+                <div className="w-44 sm:w-48">
+                  <SearchableLanguageSelect
+                    id="login-portal-language"
+                    value={language}
+                    onChange={(code) => setLanguage(code, null)}
+                    compact
+                  />
+                </div>
               </div>
 
               <h1 className="mt-4 font-display text-xl font-bold tracking-tight text-[#16324F] sm:text-2xl">
-                Sign in to FutureZar
+                {t('loginHeading')}
               </h1>
               <p className="mt-1 text-xs leading-relaxed text-[#64748B] sm:text-[13px]">
-                Enter your registered email and password to continue to your workspace.
+                {t('loginSubtitle')}
               </p>
 
               {loading ? (
@@ -403,7 +411,7 @@ export default function LoginPage() {
 
                   <div>
                     <label htmlFor="login-email" className="mb-1.5 block text-xs font-semibold text-[#16324F]">
-                      Email Address <span className="text-[#FF8A35]">*</span>
+                      {t('loginEmailLabel')} <span className="text-[#FF8A35]">*</span>
                     </label>
                     <div className="relative">
                       <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
@@ -433,13 +441,13 @@ export default function LoginPage() {
                   <div>
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <label htmlFor="login-password" className="block text-xs font-semibold text-[#16324F]">
-                        Password <span className="text-[#FF8A35]">*</span>
+                        {t('loginPasswordLabel')} <span className="text-[#FF8A35]">*</span>
                       </label>
                       <Link
                         to="/forgot-password"
                         className="text-xs font-semibold text-[#159BD7] hover:text-[#0F82B8] hover:underline"
                       >
-                        Forgot password?
+                        {t('loginForgotPassword')}
                       </Link>
                     </div>
                     <div className="relative">
@@ -479,7 +487,7 @@ export default function LoginPage() {
                       id="remember-me"
                       checked={remember}
                       onChange={(e) => setRemember(e.target.checked)}
-                      label="Keep me signed in on this device"
+                      label={t('loginRememberMe')}
                     />
                   </div>
 
@@ -492,11 +500,11 @@ export default function LoginPage() {
                   >
                     {submitting ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin" /> Signing in...
+                        <Loader2 className="h-4 w-4 animate-spin" /> {t('loginSigningIn')}
                       </>
                     ) : (
                       <>
-                        Sign In <ArrowRight className="h-4 w-4" />
+                        {t('loginSubmitCta')} <ArrowRight className="h-4 w-4" />
                       </>
                     )}
                   </Button>
@@ -506,13 +514,13 @@ export default function LoginPage() {
 
             <div className="mt-6 space-y-2.5 border-t border-slate-200/70 pt-5 text-center">
               <p className="text-xs text-[#64748B] sm:text-[13px]">
-                New to FutureZar?{' '}
+                {t('loginNewToFutureZar')}{' '}
                 <Link to="/register" className="whitespace-nowrap font-bold text-[#159BD7] hover:underline">
-                  Create an account
+                  {t('loginCreateAccount')}
                 </Link>
               </p>
               <p className="text-[11px] text-[#64748B]">
-                Contributors, Vendors, Clients, Staff &amp; Administrators sign in here with role-based routing.
+                {t('loginRoleNotice')}
               </p>
             </div>
           </div>

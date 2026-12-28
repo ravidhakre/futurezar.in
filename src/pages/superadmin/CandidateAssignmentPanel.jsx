@@ -31,6 +31,12 @@ import {
   computeCandidateDirectoryCounts,
   filterCandidatesByDirectoryView,
 } from '../../services/candidateDirectoryHelper';
+import { formatCandidatePhoneDisplay } from '../../utils/phoneValidation';
+import {
+  formatCandidateDeviceSummary,
+  formatCandidateIndustryDisplay,
+} from '../../data/deviceModels';
+import { formatLanguageOptionLabel, getPortalLanguageMeta } from '../../i18n/portalLanguages';
 
 function getPrimaryStaffUid(c) {
   return c.assignedStaffUid || c.assignedHrUid || null;
@@ -371,7 +377,7 @@ export default function CandidateAssignmentPanel({
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]">
                         <Phone className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
-                        <span>{c.mobile || '—'}</span>
+                        <span>{formatCandidatePhoneDisplay(c)}</span>
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-[#64748B]">
@@ -450,7 +456,7 @@ export default function CandidateAssignmentPanel({
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[#64748B]">
                         <Phone className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
-                        <span>{c.mobile || '—'}</span>
+                        <span>{formatCandidatePhoneDisplay(c)}</span>
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
@@ -553,12 +559,22 @@ export default function CandidateAssignmentPanel({
               </div>
               <div>
                 <span className="text-[#64748B]">Mobile Number</span>
-                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.mobile || '—'}</strong>
+                <strong className="mt-0.5 block text-[#16324F]">{formatCandidatePhoneDisplay(detailCandidate)}</strong>
               </div>
               <div>
                 <span className="text-[#64748B]">Location (City / State / PIN)</span>
                 <strong className="mt-0.5 block text-[#16324F]">
-                  {[detailCandidate.city, detailCandidate.state, detailCandidate.pinCode].filter(Boolean).join(', ') || '—'}
+                  {[detailCandidate.city, detailCandidate.state, detailCandidate.country, detailCandidate.pinCode]
+                    .filter(Boolean)
+                    .join(', ') || '—'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Preferred Portal Language</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {detailCandidate.preferredLanguage
+                    ? formatLanguageOptionLabel(getPortalLanguageMeta(detailCandidate.preferredLanguage))
+                    : 'English'}
                 </strong>
               </div>
               <div>
@@ -571,14 +587,14 @@ export default function CandidateAssignmentPanel({
               </div>
               <div>
                 <span className="text-[#64748B]">Preferred Industry</span>
-                <strong className="mt-0.5 block text-[#16324F]">{detailCandidate.preferredIndustry || '—'}</strong>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {formatCandidateIndustryDisplay(detailCandidate)}
+                </strong>
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <span className="text-[#64748B]">Registered Recording Device</span>
                 <strong className="mt-0.5 block text-[#16324F]">
-                  {detailCandidate.recordingDevice?.deviceType
-                    ? `${detailCandidate.recordingDevice.deviceType} — ${detailCandidate.recordingDevice.brand || ''} ${detailCandidate.recordingDevice.customModel || detailCandidate.recordingDevice.model || ''}`.trim()
-                    : '—'}
+                  {formatCandidateDeviceSummary(detailCandidate.recordingDevice) || '—'}
                 </strong>
               </div>
               <div>
@@ -676,7 +692,7 @@ export default function CandidateAssignmentPanel({
         }
         subtitle={
           selectedCandidate
-            ? `${selectedCandidate.mobile || ''} • ${[selectedCandidate.city, selectedCandidate.state].filter(Boolean).join(', ')}`
+            ? `${formatCandidatePhoneDisplay(selectedCandidate)} • ${[selectedCandidate.city, selectedCandidate.state].filter(Boolean).join(', ')}`
             : ''
         }
       >

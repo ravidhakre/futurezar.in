@@ -13,14 +13,8 @@ import {
 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import CandidateLanguageOnboardingModal from '../../components/candidate/CandidateLanguageOnboardingModal';
-import {
-  CandidateLanguageProvider,
-  useCandidateLanguage,
-} from '../../context/CandidateLanguageContext';
-import {
-  CANDIDATE_PORTAL_LANGUAGES,
-  formatLanguageOptionLabel,
-} from '../../i18n/portalLanguages';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
+import SearchableLanguageSelect from '../../components/common/SearchableLanguageSelect';
 import { getCandidatePermissions } from '../../data/candidateLifecycle';
 import { db } from '../../lib/firebase';
 import { ensureCandidateProfileDocument } from '../../lib/firebaseAuth';
@@ -316,31 +310,35 @@ export default function CandidatePortal() {
 
   const noopRefresh = () => {};
 
+  const { syncCandidateProfileLanguage } = useCandidateLanguage();
+
+  useEffect(() => {
+    syncCandidateProfileLanguage({
+      authUid: user?.uid || null,
+      preferredLanguage: activeProfile.preferredLanguage || '',
+      profileLoaded: !loading && Boolean(raw.profile),
+    });
+  }, [syncCandidateProfileLanguage, user?.uid, activeProfile.preferredLanguage, loading, raw.profile]);
+
   return (
-    <CandidateLanguageProvider
-      authUid={user?.uid || null}
-      profilePreferredLanguage={activeProfile.preferredLanguage}
-      profileLoaded={!loading && Boolean(raw.profile)}
-    >
-      <CandidatePortalShell
-        activeTab={activeTab}
-        activeProfile={activeProfile}
-        metrics={metrics}
-        raw={raw}
-        payoutProfile={payoutProfile}
-        walletTransactions={walletTransactions}
-        withdrawalRequests={withdrawalRequests}
-        permissions={permissions}
-        loading={loading}
-        syncStatus={syncStatus}
-        user={user}
-        isTaskRecorderRoute={isTaskRecorderRoute}
-        isTaskInstructionsRoute={isTaskInstructionsRoute}
-        navigate={navigate}
-        handleSelectTab={handleSelectTab}
-        noopRefresh={noopRefresh}
-      />
-    </CandidateLanguageProvider>
+    <CandidatePortalShell
+      activeTab={activeTab}
+      activeProfile={activeProfile}
+      metrics={metrics}
+      raw={raw}
+      payoutProfile={payoutProfile}
+      walletTransactions={walletTransactions}
+      withdrawalRequests={withdrawalRequests}
+      permissions={permissions}
+      loading={loading}
+      syncStatus={syncStatus}
+      user={user}
+      isTaskRecorderRoute={isTaskRecorderRoute}
+      isTaskInstructionsRoute={isTaskInstructionsRoute}
+      navigate={navigate}
+      handleSelectTab={handleSelectTab}
+      noopRefresh={noopRefresh}
+    />
   );
 }
 
@@ -426,18 +424,15 @@ function CandidatePortalShell({
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#159BD7]" />
               )}
             </div>
-            <select
-              aria-label={t('portalLanguage')}
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="rounded-xl border border-[#DCE5EE] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#16324F] focus:border-[#159BD7] focus:outline-none"
-            >
-              {CANDIDATE_PORTAL_LANGUAGES.map((lang) => (
-                <option key={lang.code} value={lang.code}>
-                  {formatLanguageOptionLabel(lang)}
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-64">
+              <SearchableLanguageSelect
+                id="candidate-topbar-language"
+                label=""
+                value={language}
+                countryIso2={activeProfile.countryCode || 'IN'}
+                onChange={(code) => setLanguage(code)}
+              />
+            </div>
           </div>
         )}
 

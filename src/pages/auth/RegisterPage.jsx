@@ -13,6 +13,8 @@ import {
 import CandidateRegistrationForm from '../../components/forms/CandidateRegistrationForm';
 import VendorRegistrationForm from '../../components/forms/VendorRegistrationForm';
 import CorporateRegistrationForm from '../../components/forms/CorporateRegistrationForm';
+import SearchableLanguageSelect from '../../components/common/SearchableLanguageSelect';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const ROLE_ALIAS_MAP = {
@@ -106,6 +108,7 @@ export default function RegisterPage() {
   useDocumentTitle('Create Account — FutureZar');
   const [searchParams, setSearchParams] = useSearchParams();
   const [role, setRole] = useState(() => resolveInitialRole(searchParams.get('role')));
+  const { language, dir, t, setLanguage } = useCandidateLanguage();
 
   useEffect(() => {
     setRole(resolveInitialRole(searchParams.get('role')));
@@ -125,16 +128,26 @@ export default function RegisterPage() {
 
   if (!role) {
     return (
-      <div className="mx-auto max-w-5xl">
+      <div dir={dir} className="mx-auto max-w-5xl">
+        <div className="mb-4 flex justify-end">
+          <div className="w-full sm:w-64">
+            <SearchableLanguageSelect
+              id="register-role-language"
+              label=""
+              value={language}
+              onChange={(code) => setLanguage(code, null)}
+            />
+          </div>
+        </div>
         <div className="mx-auto max-w-2xl text-center">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#159BD7]/25 bg-white/80 px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#0E76A8] shadow-xs backdrop-blur-md">
-            <Sparkles className="h-3.5 w-3.5 text-[#159BD7]" /> FutureZar AI Workforce Platform
+            <Sparkles className="h-3.5 w-3.5 text-[#159BD7]" /> {t('regHeroBadge')}
           </span>
           <h1 className="mt-3.5 font-display text-2xl font-bold tracking-tight text-[#16324F] sm:text-3xl">
-            How would you like to join?
+            {t('regHeroTitle')}
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-[#64748B] sm:text-sm">
-            Choose your workspace role to start a guided, secure onboarding flow tailored to your workflow.
+            {t('regHeroSubtitle')}
           </p>
         </div>
 
@@ -221,19 +234,19 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <div dir={dir} className="mx-auto max-w-3xl">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-1">
         <button
           type="button"
           onClick={handleResetRole}
           className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/75 px-3 py-1.5 text-xs font-semibold text-[#475569] shadow-xs backdrop-blur-md transition-colors hover:border-[#159BD7]/40 hover:bg-white hover:text-[#159BD7]"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Change Account Type
+          <ArrowLeft className="h-3.5 w-3.5" /> {t('regChangeRole')}
         </button>
         <span className="text-xs text-[#64748B]">
-          Already registered?{' '}
+          {t('regAlreadyRegistered')}{' '}
           <Link to="/login" className="font-bold text-[#159BD7] hover:underline">
-            Sign In
+            {t('loginSubmitCta')}
           </Link>
         </span>
       </div>

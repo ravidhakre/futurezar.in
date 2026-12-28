@@ -531,3 +531,119 @@ export function getModelsForBrand(brand) {
 export function isOtherModelOption(model = '') {
   return typeof model === 'string' && model.toLowerCase().startsWith('other ');
 }
+
+export const OTHER_DEVICE_OPTION_ID = 'other_device';
+export const INDUSTRY_OTHER_VALUE = 'Other';
+
+/**
+ * Multi-select recording equipment options when candidate selects primary category "Other".
+ * Preserves full backward compatibility with legacy Smartphone (Android/iPhone) records.
+ */
+export const OTHER_RECORDING_EQUIPMENT_OPTIONS = [
+  {
+    id: 'gopro_action_camera',
+    label: 'GoPro Action Camera',
+    description: 'Portable action camera for dynamic video capture.',
+    iconKey: 'video',
+  },
+  {
+    id: 'smart_glasses',
+    label: 'Smart Glasses',
+    description: 'Ray-Ban Meta, Apple Vision Pro or similar AR glasses.',
+    iconKey: 'glasses',
+  },
+  {
+    id: 'smartphone_other',
+    label: 'Smartphone (2021 or later model with high-quality camera)',
+    description: 'High-resolution mobile phone camera from 2021 or newer.',
+    iconKey: 'smartphone',
+  },
+  {
+    id: 'high_quality_microphone',
+    label: 'High-Quality Microphone',
+    description: 'Blue Yeti, Shure, Rode or similar professional microphone.',
+    iconKey: 'mic',
+  },
+  {
+    id: 'dslr_mirrorless_camera',
+    label: 'DSLR or Mirrorless Camera',
+    description: 'Professional camera for high-resolution video.',
+    iconKey: 'camera',
+  },
+  {
+    id: 'high_quality_webcam',
+    label: 'High-Quality Webcam',
+    description: '1080p or better resolution webcam.',
+    iconKey: 'webcam',
+  },
+  {
+    id: 'tablet',
+    label: 'Tablet',
+    description: 'iPad, Android tablet or similar device.',
+    iconKey: 'tablet',
+  },
+  {
+    id: 'laptop_builtin_camera',
+    label: 'Laptop with Built-in Camera',
+    description: 'Laptop with integrated camera and microphone.',
+    iconKey: 'laptop',
+  },
+  {
+    id: OTHER_DEVICE_OPTION_ID,
+    label: 'Other Device',
+    description: 'Specify any other recording hardware you own.',
+    iconKey: 'plus',
+  },
+];
+
+export const OTHER_EQUIPMENT_BY_ID = Object.fromEntries(
+  OTHER_RECORDING_EQUIPMENT_OPTIONS.map((item) => [item.id, item])
+);
+
+/**
+ * Backward-compatible formatter for Candidate Profile, Step 4 Review, and Admin Panel.
+ * Handles both legacy `{ deviceType: 'Android', brand, model }` and new `{ deviceCategory: 'Smartphone' | 'Other', ... }` schemas.
+ */
+export function formatCandidateDeviceSummary(recordingDevice) {
+  if (!recordingDevice || typeof recordingDevice !== 'object') return 'Not specified';
+
+  const category =
+    recordingDevice.deviceCategory ||
+    (recordingDevice.deviceType === 'Other' ? 'Other' : recordingDevice.deviceType ? 'Smartphone' : '');
+
+  if (category === 'Other') {
+    const selectedIds = Array.isArray(recordingDevice.otherEquipment)
+      ? recordingDevice.otherEquipment
+      : [];
+    const customName = String(
+      recordingDevice.customDeviceName || recordingDevice.customModel || ''
+    ).trim();
+    const labels = selectedIds
+      .map((id) => {
+        if (id === OTHER_DEVICE_OPTION_ID && customName) {
+          return `Other Device (${customName})`;
+        }
+        return OTHER_EQUIPMENT_BY_ID[id]?.label || id;
+      })
+      .filter(Boolean);
+    if (labels.length > 0) return `Other Equipment: ${labels.join(', ')}`;
+    if (customName) return `Other Equipment: ${customName}`;
+    return 'Other Equipment';
+  }
+
+  const os = recordingDevice.deviceType || '';
+  const brand = recordingDevice.brand || (os === 'iPhone' ? 'Apple' : '');
+  const model = recordingDevice.customModel || recordingDevice.model || '';
+  const parts = [os, brand && brand !== os ? brand : '', model].filter(Boolean);
+  return parts.length > 0 ? parts.join(' — ') : 'Not specified';
+}
+
+export function formatCandidateIndustryDisplay(record = {}) {
+  const industry = String(record?.preferredIndustry || '').trim();
+  const custom = String(record?.customIndustry || '').trim();
+  if (!industry) return '—';
+  if (industry === INDUSTRY_OTHER_VALUE && custom) {
+    return `Other — ${custom}`;
+  }
+  return industry;
+}

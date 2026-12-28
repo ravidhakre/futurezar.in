@@ -19,10 +19,11 @@ describe('FutureZar Phase 1 — Auth & Registration Redesign Unit Tests', () => 
 
   it('validates password and confirmPassword accurately', () => {
     expect(validatePassword('1234567')).toContain('at least 8');
-    expect(validatePassword('StrongPass1')).toBe('');
-    expect(validateConfirmPassword('StrongPass1', '')).toBe('Please confirm your password.');
-    expect(validateConfirmPassword('StrongPass1', 'Different1')).toBe('Passwords do not match.');
-    expect(validateConfirmPassword('StrongPass1', 'StrongPass1')).toBe('');
+    expect(validatePassword('StrongPass1')).toContain('special character');
+    expect(validatePassword('StrongPass1!')).toBe('');
+    expect(validateConfirmPassword('StrongPass1!', '')).toBe('Please confirm your password.');
+    expect(validateConfirmPassword('StrongPass1!', 'Different1!')).toBe('Passwords do not match.');
+    expect(validateConfirmPassword('StrongPass1!', 'StrongPass1!')).toBe('');
   });
 
   it('routes pending corporate_applicant strictly to /corporate/status and blocks /corporate/dashboard & /candidate/*', () => {
@@ -66,7 +67,7 @@ describe('FutureZar Phase 1 — Auth & Registration Redesign Unit Tests', () => 
 
     expect(cand).toContain('GuidedStepHeader');
     expect(cand).toContain('validateConfirmPassword');
-    expect(cand).toContain('Review &amp; Submit');
+    expect(cand).toContain('regStep4Title');
     expect(cand).toContain('registerCandidate');
 
     expect(vend).toContain('GuidedStepHeader');

@@ -279,17 +279,47 @@ service cloud.firestore {
           !('preferredLanguage' in request.resource.data)
           || (request.resource.data.preferredLanguage is string && request.resource.data.preferredLanguage.size() <= 16)
         )
+        && (
+          !('country' in request.resource.data)
+          || (request.resource.data.country is string && request.resource.data.country.size() <= 80)
+        )
+        && (
+          !('countryCode' in request.resource.data)
+          || (request.resource.data.countryCode is string && request.resource.data.countryCode.size() <= 8)
+        )
+        && (
+          !('dialCode' in request.resource.data)
+          || (request.resource.data.dialCode is string && request.resource.data.dialCode.size() <= 10)
+        )
+        && (
+          !('nationalMobile' in request.resource.data)
+          || (request.resource.data.nationalMobile is string && request.resource.data.nationalMobile.size() <= 24)
+        )
+        && (
+          !('mobileE164' in request.resource.data)
+          || (request.resource.data.mobileE164 is string && request.resource.data.mobileE164.size() <= 24)
+        )
+        && (
+          !('customIndustry' in request.resource.data)
+          || (request.resource.data.customIndustry is string && request.resource.data.customIndustry.size() <= 120)
+        )
         && hasOnlyKeys([
           'uid',
           'fullName',
           'email',
           'mobile',
+          'country',
+          'countryCode',
+          'dialCode',
+          'nationalMobile',
+          'mobileE164',
           'state',
           'city',
           'pinCode',
           'education',
           'workPreference',
           'preferredIndustry',
+          'customIndustry',
           'preferredLanguage',
           'recordingDevice',
           'termsAccepted',
@@ -307,12 +337,18 @@ service cloud.firestore {
           && changedKeysOnly([
             'fullName',
             'mobile',
+            'country',
+            'countryCode',
+            'dialCode',
+            'nationalMobile',
+            'mobileE164',
             'state',
             'city',
             'pinCode',
             'education',
             'workPreference',
             'preferredIndustry',
+            'customIndustry',
             'preferredLanguage',
             'recordingDevice',
             'updatedAt'

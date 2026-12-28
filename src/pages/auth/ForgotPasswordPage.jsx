@@ -7,10 +7,12 @@ import { useAuth } from '../../context/AuthContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { validateEmail } from '../../utils/validation';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 
 export default function ForgotPasswordPage() {
   useDocumentTitle('Forgot Password — FutureZar');
   const { isFirebaseConfigured, sendPasswordReset } = useAuth();
+  const { dir, t } = useCandidateLanguage();
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [authError, setAuthError] = useState('');
@@ -20,7 +22,7 @@ export default function ForgotPasswordPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
-    const err = validateEmail(email);
+    const err = validateEmail(email, t);
     setError(err);
     if (err) return;
 
@@ -41,7 +43,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="mx-auto max-w-md">
+    <div dir={dir} className="mx-auto max-w-md">
       <div className="fz-auth-glass-card rounded-3xl p-6 sm:p-8">
         {sentMode ? (
           <div className="py-4 text-center">
@@ -59,7 +61,7 @@ export default function ForgotPasswordPage() {
               )}
             </div>
             <h1 className="mt-5 font-display text-2xl font-extrabold text-[#16324F]">
-              {sentMode === 'firebase' ? 'Password Reset Email Sent' : 'Service Temporarily Unavailable'}
+              {sentMode === 'firebase' ? t('forgotSentHeading') : 'Service Temporarily Unavailable'}
             </h1>
             <p className="mt-2.5 text-sm leading-relaxed text-[#64748B]">
               {sentMode === 'firebase' ? (
@@ -71,7 +73,7 @@ export default function ForgotPasswordPage() {
               )}
             </p>
             <Button to="/login" variant="primary" size="lg" className="mt-7 w-full">
-              Return to Sign In
+              {t('forgotReturnToLogin')}
             </Button>
           </div>
         ) : (
@@ -80,10 +82,10 @@ export default function ForgotPasswordPage() {
               <KeyRound className="h-5 w-5" />
             </div>
             <h1 className="mt-4 font-display text-2xl font-extrabold tracking-tight text-[#16324F]">
-              Reset your password
+              {t('forgotHeading')}
             </h1>
             <p className="mt-1.5 text-sm leading-relaxed text-[#64748B]">
-              Enter your registered email address and we&apos;ll send you a secure password reset link.
+              {t('forgotSubtitle')}
             </p>
 
             {authError && (
@@ -99,7 +101,7 @@ export default function ForgotPasswordPage() {
             <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
               <FormInput
                 id="forgot-email"
-                label="Email Address"
+                label={t('loginEmailLabel')}
                 type="email"
                 required
                 autoComplete="email"
@@ -114,10 +116,10 @@ export default function ForgotPasswordPage() {
               <Button type="submit" variant="cta" size="lg" className="w-full" disabled={submitting}>
                 {submitting ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" /> Sending Reset Link...
+                    <Loader2 className="h-4 w-4 animate-spin" /> {t('forgotSending')}
                   </>
                 ) : (
-                  'Send Password Reset Link'
+                  t('forgotSubmitCta')
                 )}
               </Button>
             </form>
@@ -127,7 +129,7 @@ export default function ForgotPasswordPage() {
                 to="/login"
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#159BD7] hover:underline"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> Back to Sign In
+                <ArrowLeft className="h-3.5 w-3.5" /> {t('forgotBackToLogin')}
               </Link>
             </div>
           </>

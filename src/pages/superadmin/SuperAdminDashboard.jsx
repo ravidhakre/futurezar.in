@@ -49,6 +49,7 @@ import {
   computeSuperAdminOverviewMetrics,
   sortCandidatesNewestFirst,
 } from '../../services/candidateDirectoryHelper';
+import { formatCandidatePhoneDisplay } from '../../utils/phoneValidation';
 // Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
 const StaffManagementPanel = lazy(() =>
   import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
@@ -737,7 +738,7 @@ export default function SuperAdminDashboard() {
                     >
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-[#16324F]">{c.fullName || c.email}</div>
-                        <div className="truncate text-[11px] text-[#64748B]">{c.email || '—'} • {c.mobile || '—'}</div>
+                        <div className="truncate text-[11px] text-[#64748B]">{c.email || '—'} • {formatCandidatePhoneDisplay(c)}</div>
                         <div className="truncate text-[11px] text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • Staff: {c.assignedStaffName || c.assignedHrName || 'Unassigned'}</div>
                       </div>
                       <Badge autoStatus>{c.lifecycleState || 'Registration Pending'}</Badge>

@@ -21,7 +21,19 @@ import { Card } from '../../../components/common/Card';
 import Badge from '../../../components/common/Badge';
 import Button from '../../../components/common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../../../components/common/FormControls';
+import SearchableLanguageSelect from '../../../components/common/SearchableLanguageSelect';
+import InternationalPhoneInput from '../../../components/common/InternationalPhoneInput';
 import { INDIAN_STATES, INDUSTRIES } from '../../../data/mock/websiteData';
+import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../../data/countries';
+import {
+  INDUSTRY_OTHER_VALUE,
+  formatCandidateDeviceSummary,
+  formatCandidateIndustryDisplay,
+} from '../../../data/deviceModels';
+import {
+  formatCandidatePhoneDisplay,
+  validateInternationalMobile,
+} from '../../../utils/phoneValidation';
 import { updateOwnCandidateProfile } from '../../../services/candidateService';
 import {
   ACCOUNT_TYPES,
@@ -39,7 +51,6 @@ import {
 import { useAuth } from '../../../context/AuthContext';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 import {
-  CANDIDATE_PORTAL_LANGUAGES,
   formatLanguageOptionLabel,
   getPortalLanguageMeta,
 } from '../../../i18n/portalLanguages';
@@ -85,13 +96,17 @@ export default function CandidateSimplifiedProfile({
   // 1. Personal Information Form State
   const initialPersonal = {
     fullName: profile.fullName || '',
-    mobile: profile.mobile || '',
+    countryCode: profile.countryCode || DEFAULT_COUNTRY_ISO2,
+    nationalMobile:
+      profile.nationalMobile ||
+      String(profile.mobile || '').replace(/^\+\d{1,3}/, '').replace(/\D/g, ''),
     state: profile.state || '',
     city: profile.city || '',
     pinCode: profile.pinCode || '',
     education: profile.education || '',
     workPreference: profile.workPreference || '',
     preferredIndustry: profile.preferredIndustry || '',
+    customIndustry: profile.customIndustry || '',
   };
   const [editingPersonal, setEditingPersonal] = useState(false);
   const [personalForm, setPersonalForm] = useState(initialPersonal);
@@ -101,23 +116,30 @@ export default function CandidateSimplifiedProfile({
   useEffect(() => {
     setPersonalForm({
       fullName: profile.fullName || '',
-      mobile: profile.mobile || '',
+      countryCode: profile.countryCode || DEFAULT_COUNTRY_ISO2,
+      nationalMobile:
+        profile.nationalMobile ||
+        String(profile.mobile || '').replace(/^\+\d{1,3}/, '').replace(/\D/g, ''),
       state: profile.state || '',
       city: profile.city || '',
       pinCode: profile.pinCode || '',
       education: profile.education || '',
       workPreference: profile.workPreference || '',
       preferredIndustry: profile.preferredIndustry || '',
+      customIndustry: profile.customIndustry || '',
     });
   }, [
     profile.fullName,
     profile.mobile,
+    profile.countryCode,
+    profile.nationalMobile,
     profile.state,
     profile.city,
     profile.pinCode,
     profile.education,
     profile.workPreference,
     profile.preferredIndustry,
+    profile.customIndustry,
   ]);
 
   // 2. PAN Details (TDS Purpose Only — NO Verification)
@@ -179,10 +201,48 @@ export default function CandidateSimplifiedProfile({
       });
       return;
     }
+    const phoneCheck = validateInternationalMobile({
+      countryCode: personalForm.countryCode,
+      nationalNumber: personalForm.nationalMobile,
+      t,
+    });
+    if (!phoneCheck.valid) {
+      setPersonalFeedback({ type: 'error', text: phoneCheck.error });
+      return;
+    }
+    if (
+      personalForm.preferredIndustry === INDUSTRY_OTHER_VALUE &&
+      !String(personalForm.customIndustry || '').trim()
+    ) {
+      setPersonalFeedback({ type: 'error', text: t('valCustomIndustryRequired') });
+      return;
+    }
+
+    const countryMeta = getCountryByIso2(personalForm.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2);
+    const updatePayload = {
+      fullName: personalForm.fullName.trim(),
+      country: countryMeta?.name || 'India',
+      countryCode: countryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
+      dialCode: phoneCheck.dialCode,
+      nationalMobile: phoneCheck.nationalNumber,
+      mobileE164: phoneCheck.e164,
+      mobile: phoneCheck.e164,
+      state: personalForm.state,
+      city: personalForm.city,
+      pinCode: personalForm.pinCode,
+      education: personalForm.education,
+      workPreference: personalForm.workPreference,
+      preferredIndustry: personalForm.preferredIndustry,
+      customIndustry:
+        personalForm.preferredIndustry === INDUSTRY_OTHER_VALUE
+          ? personalForm.customIndustry.trim()
+          : '',
+    };
+
     setSavingPersonal(true);
     setPersonalFeedback(null);
     try {
-      const res = await updateOwnCandidateProfile(authUid, personalForm, { isDemoMode: false });
+      const res = await updateOwnCandidateProfile(authUid, updatePayload, { isDemoMode: false });
       if (res.ok) {
         onProfileSaved({ ...profile, ...res.data });
         setEditingPersonal(false);
@@ -323,12 +383,8 @@ export default function CandidateSimplifiedProfile({
     navigate('/login');
   };
 
-  const device = profile.recordingDevice;
-  const deviceLabel = device
-    ? device.customModel
-      ? `${device.brand} (${device.customModel})`
-      : `${device.brand} ${device.model}`
-    : 'Not specified';
+  const deviceLabel = formatCandidateDeviceSummary(profile.recordingDevice) || 'Not specified';
+  const industryOptions = [...INDUSTRIES.map((i) => i.fullTitle), INDUSTRY_OTHER_VALUE];
 
   return (
     <div className="space-y-6">
@@ -370,15 +426,12 @@ export default function CandidateSimplifiedProfile({
 
         <form onSubmit={handleSavePortalLanguage} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
           <div className="flex-1 max-w-md">
-            <FormSelect
+            <SearchableLanguageSelect
               id="profile-preferred-language"
               label={t('portalLanguage')}
-              options={CANDIDATE_PORTAL_LANGUAGES.map((lang) => ({
-                value: lang.code,
-                label: formatLanguageOptionLabel(lang),
-              }))}
+              countryIso2={profile.countryCode || DEFAULT_COUNTRY_ISO2}
               value={selectedLangDraft}
-              onChange={(e) => setSelectedLangDraft(e.target.value)}
+              onChange={(code) => setSelectedLangDraft(code)}
             />
           </div>
           <Button type="submit" size="md" variant="primary" disabled={savingLanguage}>
@@ -449,12 +502,29 @@ export default function CandidateSimplifiedProfile({
                 disabled={!editingPersonal}
                 onChange={(e) => setPersonalForm({ ...personalForm, fullName: e.target.value })}
               />
-              <FormInput
-                label="Mobile Number"
-                value={personalForm.mobile}
-                disabled={!editingPersonal}
-                onChange={(e) => setPersonalForm({ ...personalForm, mobile: e.target.value })}
-              />
+              {editingPersonal ? (
+                <div className="md:col-span-2 lg:col-span-1">
+                  <InternationalPhoneInput
+                    id="profile-mobile"
+                    label={t('regMobileLabel')}
+                    required
+                    countryCode={personalForm.countryCode}
+                    nationalNumber={personalForm.nationalMobile}
+                    onCountryChange={(iso2) =>
+                      setPersonalForm((prev) => ({ ...prev, countryCode: iso2 }))
+                    }
+                    onNumberChange={(val) =>
+                      setPersonalForm((prev) => ({ ...prev, nationalMobile: val }))
+                    }
+                  />
+                </div>
+              ) : (
+                <FormInput
+                  label={t('regMobileLabel')}
+                  value={formatCandidatePhoneDisplay(profile)}
+                  disabled
+                />
+              )}
               <FormSelect
                 label="State"
                 options={INDIAN_STATES}
@@ -500,13 +570,40 @@ export default function CandidateSimplifiedProfile({
                 disabled={!editingPersonal}
                 onChange={(e) => setPersonalForm({ ...personalForm, workPreference: e.target.value })}
               />
-              <FormSelect
-                label="Preferred Industry"
-                options={INDUSTRIES.map((i) => i.fullTitle)}
-                value={personalForm.preferredIndustry}
-                disabled={!editingPersonal}
-                onChange={(e) => setPersonalForm({ ...personalForm, preferredIndustry: e.target.value })}
-              />
+              {editingPersonal ? (
+                <>
+                  <FormSelect
+                    label={t('regIndustryLabel')}
+                    options={industryOptions}
+                    value={personalForm.preferredIndustry}
+                    onChange={(e) =>
+                      setPersonalForm({
+                        ...personalForm,
+                        preferredIndustry: e.target.value,
+                        customIndustry:
+                          e.target.value === INDUSTRY_OTHER_VALUE ? personalForm.customIndustry : '',
+                      })
+                    }
+                  />
+                  {personalForm.preferredIndustry === INDUSTRY_OTHER_VALUE && (
+                    <FormInput
+                      label={t('regCustomIndustryLabel')}
+                      required
+                      value={personalForm.customIndustry}
+                      onChange={(e) =>
+                        setPersonalForm({ ...personalForm, customIndustry: e.target.value })
+                      }
+                      placeholder={t('regCustomIndustryPlaceholder')}
+                    />
+                  )}
+                </>
+              ) : (
+                <FormInput
+                  label={t('regIndustryLabel')}
+                  value={formatCandidateIndustryDisplay(profile)}
+                  disabled
+                />
+              )}
             </div>
 
             {/* Registered Device (Read-Only) */}

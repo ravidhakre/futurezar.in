@@ -17,12 +17,18 @@ import { db, functions, isUsingEmulators } from '../lib/firebase';
 export const ALLOWED_PROFILE_UPDATE_KEYS = [
   'fullName',
   'mobile',
+  'country',
+  'countryCode',
+  'dialCode',
+  'nationalMobile',
+  'mobileE164',
   'state',
   'city',
   'pinCode',
   'education',
   'workPreference',
   'preferredIndustry',
+  'customIndustry',
   'preferredLanguage',
   'recordingDevice',
 ];

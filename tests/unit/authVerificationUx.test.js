@@ -10,16 +10,25 @@ describe('Part A & Part B — Registration UX, Email Verification & Super Admin 
       path.join(root, 'src/components/forms/CandidateRegistrationForm.jsx'),
       'utf8'
     );
-    expect(content).toContain('Verify Your Email Address');
-    expect(content).toContain('Email Verification Pending');
-    expect(content).toContain(
-      "Your FutureZar account has been created successfully. We&apos;ve sent a verification link to your registered email address. Please verify your email to activate your account and continue."
+    const enLocale = fs.readFileSync(
+      path.join(root, 'src/i18n/locales/en.js'),
+      'utf8'
     );
+    expect(content).toContain("t('regVerifyTitle')");
+    expect(content).toContain("t('regVerifyPendingBadge')");
+    expect(content).toContain("t('regVerifyDesc')");
+    expect(content).toContain("t('regResendLink')");
     expect(content).toContain(
       'Please check your inbox and spam folder. Once you verify your email address, you can sign in to your FutureZar account.'
     );
-    expect(content).toContain('Resend Verification Email');
     expect(content).toContain('Back to Website');
+
+    expect(enLocale).toContain('Verify Your Email Address');
+    expect(enLocale).toContain('Email Verification Pending');
+    expect(enLocale).toContain(
+      "Your FutureZar account has been created successfully. We've sent a verification link to your registered email address. Please verify your email to activate your account and continue."
+    );
+    expect(enLocale).toContain('Resend Verification Email');
 
     expect(content).not.toContain('API-Ready Recording Device Payload');
     expect(content).not.toContain('Persistence Status');

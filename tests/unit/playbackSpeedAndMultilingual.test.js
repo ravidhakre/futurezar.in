@@ -12,6 +12,7 @@ import {
 } from '../../src/components/video/QcVideoPlayer';
 import {
   CANDIDATE_PORTAL_LANGUAGES,
+  CORE_INDIAN_PORTAL_CODES,
   DEFAULT_PORTAL_LANGUAGE,
   PORTAL_LANGUAGE_CODES,
   getPortalLanguageMeta,
@@ -200,26 +201,28 @@ describe('Module A — QC Video Playback Speed Controls', () => {
 // MODULE B — 13-Language Localization Registry & Lazy Locale Packs
 // ============================================================================
 describe('Module B — Multilingual Candidate Portal Localization (13 Indian Languages)', () => {
-  it('registers all 13 required languages with native script names and RTL support for Urdu', () => {
-    const expectedCodes = ['en', 'hi', 'bn', 'te', 'mr', 'ta', 'gu', 'kn', 'ml', 'pa', 'or', 'as', 'ur'];
-    expect(PORTAL_LANGUAGE_CODES).toEqual(expectedCodes);
-    expect(SUPPORTED_TRANSLATION_LANGUAGES).toEqual(expectedCodes);
-    expect(CANDIDATE_PORTAL_LANGUAGES.length).toBe(13);
+  it('registers all 13 core Indian languages plus expanded Indian & international languages with RTL support', () => {
+    const expectedCoreCodes = ['en', 'hi', 'bn', 'te', 'mr', 'ta', 'gu', 'kn', 'ml', 'pa', 'or', 'as', 'ur'];
+    expect(CORE_INDIAN_PORTAL_CODES).toEqual(expectedCoreCodes);
+    expect(SUPPORTED_TRANSLATION_LANGUAGES).toEqual(expectedCoreCodes);
+    expect(CANDIDATE_PORTAL_LANGUAGES.length).toBeGreaterThanOrEqual(39);
     expect(DEFAULT_PORTAL_LANGUAGE).toBe('en');
 
-    for (const code of expectedCodes) {
+    for (const code of expectedCoreCodes) {
+      expect(PORTAL_LANGUAGE_CODES).toContain(code);
       expect(isPortalLanguageSupported(code)).toBe(true);
       const meta = getPortalLanguageMeta(code);
       expect(meta.nativeName.length).toBeGreaterThan(0);
     }
 
     expect(isPortalRtlLanguage('ur')).toBe(true);
+    expect(isPortalRtlLanguage('ar')).toBe(true);
     expect(isPortalRtlLanguage('hi')).toBe(false);
     expect(normalizePortalLanguageCode('unknown')).toBe('en');
   });
 
-  it('lazy-loads every supported Indian language pack and interpolates variables cleanly with English fallback', async () => {
-    for (const code of PORTAL_LANGUAGE_CODES) {
+  it('lazy-loads every core Indian language pack and interpolates variables cleanly with English fallback', async () => {
+    for (const code of CORE_INDIAN_PORTAL_CODES) {
       const pack = await loadPortalLocale(code);
       expect(pack).toBeTruthy();
       expect(typeof pack.navDashboard).toBe('string');

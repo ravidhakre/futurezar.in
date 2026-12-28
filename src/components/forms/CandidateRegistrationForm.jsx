@@ -1,28 +1,39 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
+  Glasses,
+  Laptop,
   Loader2,
   MailCheck,
+  Mic,
+  PlusCircle,
   ShieldCheck,
   Smartphone,
+  Tablet,
+  Video,
+  Webcam,
 } from 'lucide-react';
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
 import SearchableSelect from '../common/SearchableSelect';
+import InternationalPhoneInput from '../common/InternationalPhoneInput';
+import SearchableLanguageSelect from '../common/SearchableLanguageSelect';
 import {
   GuidedStepHeader,
   PasswordField,
   ReviewSectionCard,
 } from '../auth/GuidedStepHeader';
 import { useAuth } from '../../context/AuthContext';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
+import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
 import {
-  CANDIDATE_PORTAL_LANGUAGES,
   DEFAULT_PORTAL_LANGUAGE,
   formatLanguageOptionLabel,
   getPortalLanguageMeta,
@@ -30,19 +41,27 @@ import {
 } from '../../i18n/portalLanguages';
 import {
   ANDROID_BRANDS,
+  INDUSTRY_OTHER_VALUE,
   IPHONE_MODELS,
   OTHER_ANDROID_BRAND,
+  OTHER_DEVICE_OPTION_ID,
+  OTHER_RECORDING_EQUIPMENT_OPTIONS,
+  formatCandidateDeviceSummary,
+  formatCandidateIndustryDisplay,
   getModelsForBrand,
   isOtherModelOption,
 } from '../../data/deviceModels';
 import {
+  formatCandidatePhoneDisplay,
+  validateInternationalMobile,
+} from '../../utils/phoneValidation';
+import {
   runValidators,
   validateConfirmPassword,
   validateEmail,
-  validateMobile,
-  validatePassword,
   validatePin,
   validateRequired,
+  validateStrongPassword,
 } from '../../utils/validation';
 
 const EDUCATION_OPTIONS = [
@@ -58,12 +77,19 @@ const WORK_PREFERENCE_OPTIONS = [
   'Hybrid (Both Home & Field)',
 ];
 
-const WIZARD_STEPS = [
-  { id: 'basic', title: 'Basic Info', shortTitle: 'Basic Info' },
-  { id: 'location', title: 'Location', shortTitle: 'Location' },
-  { id: 'profile', title: 'Device & Work', shortTitle: 'Device & Work' },
-  { id: 'review', title: 'Review', shortTitle: 'Review' },
-];
+const INDUSTRY_OPTIONS = [...INDUSTRIES.map((i) => i.fullTitle), INDUSTRY_OTHER_VALUE];
+
+const EQUIPMENT_ICON_MAP = {
+  video: Video,
+  glasses: Glasses,
+  smartphone: Smartphone,
+  mic: Mic,
+  camera: Camera,
+  webcam: Webcam,
+  tablet: Tablet,
+  laptop: Laptop,
+  plus: PlusCircle,
+};
 
 function AndroidMark({ className = 'h-5 w-5' }) {
   return (
@@ -84,7 +110,8 @@ function AppleMark({ className = 'h-5 w-5' }) {
 const INITIAL_CANDIDATE = {
   fullName: '',
   email: '',
-  mobile: '',
+  countryCode: DEFAULT_COUNTRY_ISO2,
+  nationalMobile: '',
   password: '',
   confirmPassword: '',
   state: '',
@@ -93,20 +120,30 @@ const INITIAL_CANDIDATE = {
   education: '',
   workPreference: '',
   preferredIndustry: '',
+  customIndustry: '',
   preferredLanguage: DEFAULT_PORTAL_LANGUAGE,
   terms: false,
   recordingDevice: {
+    deviceCategory: '',
     deviceType: '',
     brand: '',
     model: '',
     customModel: '',
+    otherEquipment: [],
+    customDeviceName: '',
   },
 };
 
 export default function CandidateRegistrationForm() {
   const { isFirebaseConfigured, registerCandidate, resendVerification } = useAuth();
+  const { language, dir, t, setLanguage } = useCandidateLanguage();
+
   const [step, setStep] = useState(1);
-  const [form, setForm] = useState(INITIAL_CANDIDATE);
+  const [form, setForm] = useState(() => ({
+    ...INITIAL_CANDIDATE,
+    preferredLanguage: normalizePortalLanguageCode(language || DEFAULT_PORTAL_LANGUAGE),
+  }));
+  const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
   const [authError, setAuthError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -115,12 +152,43 @@ export default function CandidateRegistrationForm() {
   const [submittedPayload, setSubmittedPayload] = useState(null);
   const [authOutcome, setAuthOutcome] = useState(null);
 
+  // Sync preferred language if user changes global language switcher on RegisterPage
+  useEffect(() => {
+    const normalized = normalizePortalLanguageCode(language);
+    setForm((prev) =>
+      prev.preferredLanguage === normalized ? prev : { ...prev, preferredLanguage: normalized }
+    );
+  }, [language]);
+
+  const wizardSteps = useMemo(
+    () => [
+      { id: 'basic', title: t('regStepBasic'), shortTitle: t('regStepBasic') },
+      { id: 'location', title: t('regStepLocation'), shortTitle: t('regStepLocation') },
+      { id: 'profile', title: t('regStepDeviceWork'), shortTitle: t('regStepDeviceWork') },
+      { id: 'review', title: t('regStepReview'), shortTitle: t('regStepReview') },
+    ],
+    [t]
+  );
+
+  const selectedCountry = useMemo(
+    () => getCountryByIso2(form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
+    [form.countryCode]
+  );
+  const isIndiaCountry = form.countryCode === 'IN';
+
   const { recordingDevice } = form;
-  const isAndroid = recordingDevice.deviceType === 'Android';
-  const isIphone = recordingDevice.deviceType === 'iPhone';
+  const isSmartphoneCategory = recordingDevice.deviceCategory === 'Smartphone';
+  const isOtherCategory = recordingDevice.deviceCategory === 'Other';
+  const isAndroid = isSmartphoneCategory && recordingDevice.deviceType === 'Android';
+  const isIphone = isSmartphoneCategory && recordingDevice.deviceType === 'iPhone';
   const isOtherAndroidBrand = isAndroid && recordingDevice.brand === OTHER_ANDROID_BRAND;
   const isOtherModel = isOtherModelOption(recordingDevice.model);
-  const needsCustomModel = isOtherAndroidBrand || isOtherModel;
+  const needsCustomModel = isSmartphoneCategory && (isOtherAndroidBrand || isOtherModel);
+  const hasOtherCustomDeviceSelected =
+    isOtherCategory &&
+    Array.isArray(recordingDevice.otherEquipment) &&
+    recordingDevice.otherEquipment.includes(OTHER_DEVICE_OPTION_ID);
+  const isCustomIndustrySelected = form.preferredIndustry === INDUSTRY_OTHER_VALUE;
 
   const availableModels = useMemo(() => {
     if (isIphone) return IPHONE_MODELS;
@@ -130,18 +198,26 @@ export default function CandidateRegistrationForm() {
     return [];
   }, [isAndroid, isIphone, isOtherAndroidBrand, recordingDevice.brand]);
 
-  const selectedDeviceSummary = useMemo(() => {
-    if (!recordingDevice.deviceType) return '';
-    if (needsCustomModel && recordingDevice.customModel.trim()) {
-      return `${recordingDevice.brand} — ${recordingDevice.customModel.trim()}`;
+  const selectedDeviceSummary = useMemo(
+    () => formatCandidateDeviceSummary(recordingDevice),
+    [recordingDevice]
+  );
+
+  const formattedReviewPhone = useMemo(() => {
+    const check = validateInternationalMobile({
+      countryCode: form.countryCode,
+      nationalNumber: form.nationalMobile,
+      t,
+    });
+    if (check.valid) {
+      return formatCandidatePhoneDisplay({
+        dialCode: check.dialCode,
+        nationalMobile: check.nationalNumber,
+        mobileE164: check.e164,
+      });
     }
-    if (recordingDevice.model && !isOtherModel && !isOtherAndroidBrand) {
-      return isIphone
-        ? `Apple — ${recordingDevice.model}`
-        : `${recordingDevice.brand} — ${recordingDevice.model}`;
-    }
-    return '';
-  }, [recordingDevice, needsCustomModel, isOtherModel, isOtherAndroidBrand, isIphone]);
+    return `${selectedCountry?.dialCode || '+91'} ${form.nationalMobile}`.trim();
+  }, [form.countryCode, form.nationalMobile, selectedCountry, t]);
 
   const clearError = (key) => {
     if (errors[key]) {
@@ -154,22 +230,191 @@ export default function CandidateRegistrationForm() {
   };
 
   const handleFieldChange = (field, value) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === 'preferredIndustry' && value !== INDUSTRY_OTHER_VALUE) {
+        next.customIndustry = '';
+      }
+      return next;
+    });
     clearError(field);
+    if (field === 'preferredIndustry' && value !== INDUSTRY_OTHER_VALUE) {
+      clearError('customIndustry');
+    }
+
+    // Live validation for password & confirmPassword
+    if (field === 'password') {
+      const pwErr = validateStrongPassword(value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.password || value.length > 0) {
+          if (pwErr) next.password = pwErr;
+          else delete next.password;
+        }
+        if (form.confirmPassword) {
+          const confirmErr = validateConfirmPassword(value, form.confirmPassword, t);
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    } else if (field === 'confirmPassword') {
+      const confirmErr = validateConfirmPassword(form.password, value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.confirmPassword || value.length > 0) {
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleCountryChange = (iso2) => {
+    setForm((prev) => ({
+      ...prev,
+      countryCode: iso2,
+      state: prev.countryCode !== iso2 ? '' : prev.state,
+    }));
+    if (form.nationalMobile.trim()) {
+      const check = validateInternationalMobile({
+        countryCode: iso2,
+        nationalNumber: form.nationalMobile,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    } else {
+      clearError('mobile');
+    }
+  };
+
+  const handleNationalMobileChange = (val) => {
+    setForm((prev) => ({ ...prev, nationalMobile: val }));
+    if (touched.mobile || errors.mobile) {
+      const check = validateInternationalMobile({
+        countryCode: form.countryCode,
+        nationalNumber: val,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    }
+  };
+
+  const handleMobileBlur = () => {
+    setTouched((prev) => ({ ...prev, mobile: true }));
+    const check = validateInternationalMobile({
+      countryCode: form.countryCode,
+      nationalNumber: form.nationalMobile,
+      t,
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (check.valid) delete next.mobile;
+      else next.mobile = check.error;
+      return next;
+    });
+  };
+
+  const handlePasswordBlur = () => {
+    setTouched((prev) => ({ ...prev, password: true }));
+    const pwErr = validateStrongPassword(form.password, t);
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (pwErr) next.password = pwErr;
+      else delete next.password;
+      return next;
+    });
+  };
+
+  const handleConfirmPasswordBlur = () => {
+    setTouched((prev) => ({ ...prev, confirmPassword: true }));
+    const confirmErr = validateConfirmPassword(form.password, form.confirmPassword, t);
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (confirmErr) next.confirmPassword = confirmErr;
+      else delete next.confirmPassword;
+      return next;
+    });
+  };
+
+  const handlePreferredLanguageChange = (code) => {
+    const normalized = normalizePortalLanguageCode(code);
+    handleFieldChange('preferredLanguage', normalized);
+    // Immediately switch entire registration portal UI and persist to localStorage
+    setLanguage(normalized, null);
+  };
+
+  // Primary Device Category: mutually exclusive 'Smartphone' vs 'Other'
+  const handleDeviceCategorySelect = (category) => {
+    setForm((prev) => ({
+      ...prev,
+      recordingDevice:
+        category === 'Smartphone'
+          ? {
+              deviceCategory: 'Smartphone',
+              deviceType: prev.recordingDevice.deviceCategory === 'Smartphone' ? prev.recordingDevice.deviceType : '',
+              brand: prev.recordingDevice.deviceCategory === 'Smartphone' ? prev.recordingDevice.brand : '',
+              model: prev.recordingDevice.deviceCategory === 'Smartphone' ? prev.recordingDevice.model : '',
+              customModel: prev.recordingDevice.deviceCategory === 'Smartphone' ? prev.recordingDevice.customModel : '',
+              otherEquipment: [],
+              customDeviceName: '',
+            }
+          : {
+              deviceCategory: 'Other',
+              deviceType: 'Other',
+              brand: '',
+              model: '',
+              customModel: '',
+              otherEquipment:
+                prev.recordingDevice.deviceCategory === 'Other'
+                  ? prev.recordingDevice.otherEquipment || []
+                  : [],
+              customDeviceName:
+                prev.recordingDevice.deviceCategory === 'Other'
+                  ? prev.recordingDevice.customDeviceName || ''
+                  : '',
+            },
+    }));
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next.deviceCategory;
+      delete next.deviceType;
+      delete next.brand;
+      delete next.model;
+      delete next.customModel;
+      delete next.otherEquipment;
+      delete next.customDeviceName;
+      return next;
+    });
   };
 
   const handleDeviceTypeSelect = (deviceType) => {
     setForm((prev) => ({
       ...prev,
       recordingDevice: {
+        deviceCategory: 'Smartphone',
         deviceType,
         brand: deviceType === 'iPhone' ? 'Apple' : '',
         model: '',
         customModel: '',
+        otherEquipment: [],
+        customDeviceName: '',
       },
     }));
     setErrors((prev) => {
       const next = { ...prev };
+      delete next.deviceCategory;
       delete next.deviceType;
       delete next.brand;
       delete next.model;
@@ -222,47 +467,132 @@ export default function CandidateRegistrationForm() {
     clearError('customModel');
   };
 
+  const handleToggleOtherEquipment = (optionId) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.recordingDevice.otherEquipment)
+        ? prev.recordingDevice.otherEquipment
+        : [];
+      const exists = current.includes(optionId);
+      const nextEquipment = exists
+        ? current.filter((id) => id !== optionId)
+        : [...current, optionId];
+      const stillHasOther = nextEquipment.includes(OTHER_DEVICE_OPTION_ID);
+      return {
+        ...prev,
+        recordingDevice: {
+          ...prev.recordingDevice,
+          deviceCategory: 'Other',
+          deviceType: 'Other',
+          otherEquipment: nextEquipment,
+          customDeviceName: stillHasOther ? prev.recordingDevice.customDeviceName : '',
+        },
+      };
+    });
+    clearError('otherEquipment');
+    if (optionId === OTHER_DEVICE_OPTION_ID) {
+      clearError('customDeviceName');
+    }
+  };
+
+  const handleCustomDeviceNameChange = (customDeviceName) => {
+    setForm((prev) => ({
+      ...prev,
+      recordingDevice: {
+        ...prev.recordingDevice,
+        customDeviceName,
+      },
+    }));
+    clearError('customDeviceName');
+  };
+
   const validateStep = (targetStep) => {
     if (targetStep === 1) {
+      const phoneCheck = validateInternationalMobile({
+        countryCode: form.countryCode,
+        nationalNumber: form.nationalMobile,
+        t,
+      });
       return runValidators({
-        fullName: validateRequired(form.fullName, 'Full Name'),
-        mobile: validateMobile(form.mobile),
-        email: validateEmail(form.email),
-        password: validatePassword(form.password),
-        confirmPassword: validateConfirmPassword(form.password, form.confirmPassword),
+        fullName: validateRequired(form.fullName, t('regFullNameLabel'), t),
+        mobile: phoneCheck.valid ? '' : phoneCheck.error,
+        email: validateEmail(form.email, t),
+        password: validateStrongPassword(form.password, t),
+        confirmPassword: validateConfirmPassword(form.password, form.confirmPassword, t),
       });
     }
     if (targetStep === 2) {
+      const postalValidation = isIndiaCountry
+        ? validatePin(form.pinCode, t)
+        : !form.pinCode.trim()
+          ? t('valPinRequired')
+          : /^[A-Za-z0-9\s-]{3,12}$/.test(form.pinCode.trim())
+            ? ''
+            : 'Enter a valid postal code.';
       return runValidators({
-        state: validateRequired(form.state, 'State'),
-        city: validateRequired(form.city, 'City'),
-        pinCode: validatePin(form.pinCode),
+        state: validateRequired(form.state, t('regStateLabel'), t),
+        city: validateRequired(form.city, t('regCityLabel'), t),
+        pinCode: postalValidation,
       });
     }
     if (targetStep === 3) {
+      const deviceErrors = {};
+      if (!recordingDevice.deviceCategory) {
+        deviceErrors.deviceCategory = t('valDeviceCategoryRequired');
+      } else if (recordingDevice.deviceCategory === 'Smartphone') {
+        deviceErrors.deviceType = validateRequired(
+          recordingDevice.deviceType,
+          t('regSmartphoneOsLabel'),
+          t
+        );
+        if (isAndroid) {
+          deviceErrors.brand = validateRequired(recordingDevice.brand, 'Android Brand', t);
+        }
+        if (recordingDevice.deviceType && !isOtherAndroidBrand) {
+          deviceErrors.model = validateRequired(
+            recordingDevice.model,
+            isIphone ? 'iPhone Model' : 'Device Model',
+            t
+          );
+        }
+        if (needsCustomModel) {
+          deviceErrors.customModel = validateRequired(
+            recordingDevice.customModel,
+            'Your Device Model',
+            t
+          );
+        }
+      } else if (recordingDevice.deviceCategory === 'Other') {
+        if (!Array.isArray(recordingDevice.otherEquipment) || recordingDevice.otherEquipment.length === 0) {
+          deviceErrors.otherEquipment = t('valOtherEquipmentRequired');
+        }
+        if (hasOtherCustomDeviceSelected && !recordingDevice.customDeviceName.trim()) {
+          deviceErrors.customDeviceName = t('valOtherCustomDeviceRequired');
+        }
+      }
+
       return runValidators({
-        deviceType: validateRequired(recordingDevice.deviceType, 'Recording Device Type'),
-        brand: isAndroid ? validateRequired(recordingDevice.brand, 'Android Brand') : '',
-        model:
-          recordingDevice.deviceType && !isOtherAndroidBrand
-            ? validateRequired(recordingDevice.model, isIphone ? 'iPhone Model' : 'Device Model')
-            : '',
-        customModel: needsCustomModel
-          ? validateRequired(recordingDevice.customModel, 'Your Device Model')
+        ...deviceErrors,
+        education: validateRequired(form.education, t('regEducationLabel'), t),
+        workPreference: validateRequired(form.workPreference, t('regWorkPrefLabel'), t),
+        preferredIndustry: validateRequired(form.preferredIndustry, t('regIndustryLabel'), t),
+        customIndustry: isCustomIndustrySelected
+          ? form.customIndustry.trim()
+            ? ''
+            : t('valCustomIndustryRequired')
           : '',
-        education: validateRequired(form.education, 'Education'),
-        workPreference: validateRequired(form.workPreference, 'Work Preference'),
-        preferredIndustry: validateRequired(form.preferredIndustry, 'Preferred Industry'),
       });
     }
     return runValidators({
-      terms: form.terms ? '' : 'Please accept the Terms & Conditions and Privacy Policy to continue.',
+      terms: form.terms ? '' : t('valTermsRequired'),
     });
   };
 
   const handleNext = (e) => {
     e?.preventDefault();
     setAuthError('');
+    if (step === 1) {
+      setTouched((prev) => ({ ...prev, mobile: true, password: true, confirmPassword: true }));
+    }
     const stepErrs = validateStep(step);
     setErrors(stepErrs);
     if (Object.keys(stepErrs).length > 0) return;
@@ -301,37 +631,76 @@ export default function CandidateRegistrationForm() {
       } else if (allErrors.state || allErrors.city || allErrors.pinCode) {
         setStep(2);
       } else if (
+        allErrors.deviceCategory ||
         allErrors.deviceType ||
         allErrors.brand ||
         allErrors.model ||
         allErrors.customModel ||
+        allErrors.otherEquipment ||
+        allErrors.customDeviceName ||
         allErrors.education ||
         allErrors.workPreference ||
-        allErrors.preferredIndustry
+        allErrors.preferredIndustry ||
+        allErrors.customIndustry
       ) {
         setStep(3);
       }
       return;
     }
 
+    const phoneCheck = validateInternationalMobile({
+      countryCode: form.countryCode,
+      nationalNumber: form.nationalMobile,
+      t,
+    });
+    const countryMeta = getCountryByIso2(form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2);
+
+    const normalizedDevice =
+      recordingDevice.deviceCategory === 'Smartphone'
+        ? {
+            deviceCategory: 'Smartphone',
+            deviceType: recordingDevice.deviceType,
+            brand: isIphone ? 'Apple' : recordingDevice.brand,
+            model: isOtherAndroidBrand ? 'Other' : recordingDevice.model,
+            customModel: needsCustomModel ? recordingDevice.customModel.trim() : '',
+            otherEquipment: [],
+            customDeviceName: '',
+          }
+        : {
+            deviceCategory: 'Other',
+            deviceType: 'Other',
+            brand: '',
+            model: '',
+            customModel: '',
+            otherEquipment: Array.isArray(recordingDevice.otherEquipment)
+              ? [...recordingDevice.otherEquipment]
+              : [],
+            customDeviceName: hasOtherCustomDeviceSelected
+              ? recordingDevice.customDeviceName.trim()
+              : '',
+          };
+
     const payload = {
       fullName: form.fullName.trim(),
       email: form.email.trim(),
-      mobile: form.mobile.trim(),
-      state: form.state,
+      // Store country, dialCode, nationalMobile & normalized E.164 separately,
+      // plus mobile set to E.164 for full international display & backward compatibility.
+      country: countryMeta?.name || 'India',
+      countryCode: countryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
+      dialCode: phoneCheck.dialCode || countryMeta?.dialCode || '+91',
+      nationalMobile: phoneCheck.nationalNumber || form.nationalMobile.trim(),
+      mobileE164: phoneCheck.e164 || `${countryMeta?.dialCode || '+91'}${form.nationalMobile.replace(/\D/g, '')}`,
+      mobile: phoneCheck.e164 || form.nationalMobile.trim(),
+      state: form.state.trim(),
       city: form.city.trim(),
       pinCode: form.pinCode.trim(),
       education: form.education,
       workPreference: form.workPreference,
       preferredIndustry: form.preferredIndustry,
+      customIndustry: isCustomIndustrySelected ? form.customIndustry.trim() : '',
       preferredLanguage: normalizePortalLanguageCode(form.preferredLanguage),
       termsAccepted: form.terms,
-      recordingDevice: {
-        deviceType: recordingDevice.deviceType,
-        brand: isIphone ? 'Apple' : recordingDevice.brand,
-        model: isOtherAndroidBrand ? 'Other' : recordingDevice.model,
-        customModel: needsCustomModel ? recordingDevice.customModel.trim() : '',
-      },
+      recordingDevice: normalizedDevice,
     };
 
     if (!isFirebaseConfigured) {
@@ -364,22 +733,22 @@ export default function CandidateRegistrationForm() {
 
   if (submittedPayload && authOutcome?.authCreated) {
     return (
-      <div className="mx-auto max-w-xl rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-10">
+      <div dir={dir} className="mx-auto max-w-xl rounded-3xl border border-[#E5EAF0] bg-white p-6 shadow-card sm:p-10">
         <div className="text-center">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#EAF7FF] text-[#159BD7] ring-8 ring-[#EAF7FF]/60">
             <MailCheck className="h-8 w-8" />
           </div>
 
           <span className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-[#FF8A35]/30 bg-orange-50 px-3.5 py-1 text-xs font-semibold text-[#E67420]">
-            Email Verification Pending
+            {t('regVerifyPendingBadge')}
           </span>
 
           <h2 className="mt-3 font-display text-2xl font-extrabold text-[#16324F] sm:text-3xl">
-            Verify Your Email Address
+            {t('regVerifyTitle')}
           </h2>
 
           <p className="mt-3 text-sm leading-relaxed text-[#64748B]">
-            Your FutureZar account has been created successfully. We&apos;ve sent a verification link to your registered email address. Please verify your email to activate your account and continue.
+            {t('regVerifyDesc')}
           </p>
 
           <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] px-5 py-4 text-xs leading-relaxed text-[#64748B]">
@@ -441,11 +810,11 @@ export default function CandidateRegistrationForm() {
                 }
               }}
             >
-              {resendingEmail ? 'Sending Verification Email...' : 'Resend Verification Email'}
+              {resendingEmail ? 'Sending Verification Email...' : t('regResendLink')}
             </Button>
 
             <Button to="/login" variant="primary" size="lg" className="w-full sm:w-auto">
-              Go to Sign In <ArrowRight className="h-4 w-4" />
+              {t('regGoToLogin')} <ArrowRight className="h-4 w-4" />
             </Button>
           </div>
 
@@ -460,12 +829,12 @@ export default function CandidateRegistrationForm() {
   }
 
   return (
-    <div className="fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl">
+    <div dir={dir} className="fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl">
       <GuidedStepHeader
-        badge="Contributor Onboarding"
-        title="Create Your Contributor Account"
-        subtitle="Complete four quick steps to join FutureZar AI training opportunities."
-        steps={WIZARD_STEPS}
+        badge={t('regWizardBadge')}
+        title={t('regWizardTitle')}
+        subtitle={t('regWizardSubtitle')}
+        steps={wizardSteps}
         currentStep={step}
         onStepClick={jumpToStep}
       />
@@ -482,38 +851,38 @@ export default function CandidateRegistrationForm() {
         {step === 1 && (
           <div className="space-y-5">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">Basic Information</h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Enter your contact details and set a strong password for your FutureZar account.
-              </p>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">{t('regStep1Title')}</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">{t('regStep1Subtitle')}</p>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormInput
                 id="cand-fullName"
-                label="Full Name"
+                label={t('regFullNameLabel')}
                 required
                 autoComplete="name"
                 value={form.fullName}
                 onChange={(e) => handleFieldChange('fullName', e.target.value)}
                 error={errors.fullName}
-                placeholder="e.g., Aarav Kulkarni"
+                placeholder={t('regFullNamePlaceholder')}
               />
-              <FormInput
+
+              <InternationalPhoneInput
                 id="cand-mobile"
-                label="Mobile Number"
-                type="tel"
-                inputMode="numeric"
+                label={t('regMobileLabel')}
                 required
-                autoComplete="tel"
-                value={form.mobile}
-                onChange={(e) => handleFieldChange('mobile', e.target.value)}
+                countryCode={form.countryCode}
+                nationalNumber={form.nationalMobile}
+                onCountryChange={handleCountryChange}
+                onNumberChange={handleNationalMobileChange}
+                onBlur={handleMobileBlur}
+                placeholder={t('regMobilePlaceholder')}
                 error={errors.mobile}
-                placeholder="10-digit Indian mobile"
               />
+
               <FormInput
                 id="cand-email"
-                label="Email Address"
+                label={t('regEmailLabel')}
                 type="email"
                 required
                 autoComplete="email"
@@ -521,35 +890,40 @@ export default function CandidateRegistrationForm() {
                 value={form.email}
                 onChange={(e) => handleFieldChange('email', e.target.value)}
                 error={errors.email}
-                placeholder="name@example.in"
+                placeholder={t('regEmailPlaceholder')}
               />
+
               <PasswordField
                 id="cand-password"
-                label="Password"
+                label={t('regPasswordLabel')}
                 value={form.password}
                 onChange={(e) => handleFieldChange('password', e.target.value)}
+                onBlur={handlePasswordBlur}
                 error={errors.password}
-                showStrength
+                placeholder={t('regPasswordPlaceholder')}
+                showChecklist
+                t={t}
               />
+
               <PasswordField
                 id="cand-confirm-password"
-                label="Confirm Password"
+                label={t('regConfirmPasswordLabel')}
                 value={form.confirmPassword}
                 onChange={(e) => handleFieldChange('confirmPassword', e.target.value)}
+                onBlur={handleConfirmPasswordBlur}
                 error={errors.confirmPassword}
-                placeholder="Re-enter password"
+                placeholder={t('regConfirmPasswordPlaceholder')}
+                t={t}
               />
-              <FormSelect
+
+              <SearchableLanguageSelect
                 id="cand-preferred-language"
-                label="Preferred Portal Language"
-                helper="Portal menus and English task instructions will appear in your selected language."
+                label={t('regPreferredLanguageLabel')}
+                helper={t('regPreferredLanguageHelper')}
                 className="sm:col-span-2"
-                options={CANDIDATE_PORTAL_LANGUAGES.map((lang) => ({
-                  value: lang.code,
-                  label: formatLanguageOptionLabel(lang),
-                }))}
+                countryIso2={form.countryCode}
                 value={form.preferredLanguage}
-                onChange={(e) => handleFieldChange('preferredLanguage', e.target.value)}
+                onChange={handlePreferredLanguageChange}
               />
             </div>
           </div>
@@ -559,47 +933,65 @@ export default function CandidateRegistrationForm() {
         {step === 2 && (
           <div className="space-y-5">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">Your Location</h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Used to match you with regional, remote, and field AI training programs.
-              </p>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">{t('regStep2Title')}</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">{t('regStep2Subtitle')}</p>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <FormSelect
-                id="cand-state"
-                label="State"
-                required
-                placeholder="Select state"
-                options={INDIAN_STATES}
-                value={form.state}
-                onChange={(e) => handleFieldChange('state', e.target.value)}
-                error={errors.state}
-              />
+              {isIndiaCountry ? (
+                <FormSelect
+                  id="cand-state"
+                  label={t('regStateLabel')}
+                  required
+                  placeholder={t('regStatePlaceholder')}
+                  options={INDIAN_STATES}
+                  value={form.state}
+                  onChange={(e) => handleFieldChange('state', e.target.value)}
+                  error={errors.state}
+                />
+              ) : (
+                <FormInput
+                  id="cand-state"
+                  label={t('regStateLabel')}
+                  required
+                  autoComplete="address-level1"
+                  value={form.state}
+                  onChange={(e) => handleFieldChange('state', e.target.value)}
+                  error={errors.state}
+                  placeholder={`State / Province (${selectedCountry?.name || 'International'})`}
+                />
+              )}
+
               <FormInput
                 id="cand-city"
-                label="City"
+                label={t('regCityLabel')}
                 required
                 autoComplete="address-level2"
                 value={form.city}
                 onChange={(e) => handleFieldChange('city', e.target.value)}
                 error={errors.city}
-                placeholder="e.g., Pune"
+                placeholder={t('regCityPlaceholder')}
               />
+
               <FormInput
                 id="cand-pin"
-                label="PIN Code"
-                inputMode="numeric"
+                label={t('regPinLabel')}
+                inputMode={isIndiaCountry ? 'numeric' : 'text'}
                 required
-                maxLength={6}
+                maxLength={isIndiaCountry ? 6 : 12}
                 autoComplete="postal-code"
                 className="sm:col-span-2 sm:max-w-xs"
                 value={form.pinCode}
                 onChange={(e) =>
-                  handleFieldChange('pinCode', e.target.value.replace(/\D/g, '').slice(0, 6))
+                  handleFieldChange(
+                    'pinCode',
+                    isIndiaCountry
+                      ? e.target.value.replace(/\D/g, '').slice(0, 6)
+                      : e.target.value.slice(0, 12)
+                  )
                 }
                 error={errors.pinCode}
-                placeholder="6-digit PIN code"
+                placeholder={isIndiaCountry ? t('regPinPlaceholder') : 'Postal / ZIP code'}
               />
             </div>
           </div>
@@ -609,42 +1001,39 @@ export default function CandidateRegistrationForm() {
         {step === 3 && (
           <div className="space-y-6">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">
-                Device &amp; Work Preferences
-              </h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Select the smartphone you will use for recordings and tell us your work preferences.
-              </p>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">{t('regStep3Title')}</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">{t('regStep3Subtitle')}</p>
             </div>
 
-            {/* Recording Device Selector */}
+            {/* Recording Device Selector — Primary Choice: Smartphone vs Other */}
             <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4 sm:p-5">
               <p className="mb-2.5 text-sm font-semibold text-[#16324F]">
-                Recording Smartphone <span className="text-[#FF8A35]">*</span>
+                {t('regDevicePrimaryLabel')} <span className="text-[#FF8A35]">*</span>
               </p>
-              <div className="grid grid-cols-1 gap-3 xs:grid-cols-2 sm:grid-cols-2">
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {[
                   {
-                    id: 'Android',
-                    title: 'Android',
-                    subtitle: 'Samsung, Pixel, OnePlus, Redmi & more',
-                    Icon: AndroidMark,
+                    id: 'Smartphone',
+                    title: t('regDeviceSmartphoneTitle'),
+                    subtitle: t('regDeviceSmartphoneSubtitle'),
+                    Icon: Smartphone,
                   },
                   {
-                    id: 'iPhone',
-                    title: 'iPhone',
-                    subtitle: 'Apple iPhone models',
-                    Icon: AppleMark,
+                    id: 'Other',
+                    title: t('regDeviceOtherTitle'),
+                    subtitle: t('regDeviceOtherSubtitle'),
+                    Icon: Camera,
                   },
                 ].map((opt) => {
-                  const selected = recordingDevice.deviceType === opt.id;
+                  const selected = recordingDevice.deviceCategory === opt.id;
                   const IconComp = opt.Icon;
                   return (
                     <button
                       key={opt.id}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => handleDeviceTypeSelect(opt.id)}
+                      onClick={() => handleDeviceCategorySelect(opt.id)}
                       className={`relative flex items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
                         selected
                           ? 'border-[#159BD7] bg-[#EAF7FF]'
@@ -653,18 +1042,16 @@ export default function CandidateRegistrationForm() {
                     >
                       <div
                         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                          selected
-                            ? 'bg-[#159BD7] text-white'
-                            : 'bg-[#F5F8FA] text-[#16324F]'
+                          selected ? 'bg-[#159BD7] text-white' : 'bg-[#F5F8FA] text-[#16324F]'
                         }`}
                       >
                         <IconComp className="h-5 w-5" />
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 pr-5">
                         <div className="font-display text-sm font-bold text-[#16324F]">
                           {opt.title}
                         </div>
-                        <div className="hidden text-[11px] text-[#64748B] sm:block truncate">
+                        <div className="text-[11px] leading-snug text-[#64748B]">
                           {opt.subtitle}
                         </div>
                       </div>
@@ -677,88 +1064,241 @@ export default function CandidateRegistrationForm() {
                   );
                 })}
               </div>
-              {errors.deviceType && (
-                <p className="mt-1.5 text-xs font-medium text-rose-600">{errors.deviceType}</p>
+
+              {errors.deviceCategory && (
+                <p className="mt-1.5 text-xs font-medium text-rose-600">{errors.deviceCategory}</p>
               )}
 
-              {recordingDevice.deviceType && (
-                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {isAndroid && (
-                    <SearchableSelect
-                      id="cand-android-brand"
-                      label="Android Brand"
-                      required
-                      options={ANDROID_BRANDS}
-                      value={recordingDevice.brand}
-                      onChange={handleBrandChange}
-                      placeholder="Select brand"
-                      searchPlaceholder="Search brand (Samsung, OnePlus, Redmi)..."
-                      error={errors.brand}
-                      emptyHint="No matching brand. Select 'Other Android Brand'."
-                    />
+              {/* BRANCH A: SMARTPHONE -> ANDROID / IPHONE */}
+              {isSmartphoneCategory && (
+                <div className="mt-5 border-t border-[#E5EAF0] pt-4">
+                  <p className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-[#64748B]">
+                    {t('regSmartphoneOsLabel')} <span className="text-[#FF8A35]">*</span>
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {[
+                      {
+                        id: 'Android',
+                        title: t('regAndroidTitle'),
+                        subtitle: t('regAndroidSubtitle'),
+                        Icon: AndroidMark,
+                      },
+                      {
+                        id: 'iPhone',
+                        title: t('regIphoneTitle'),
+                        subtitle: t('regIphoneSubtitle'),
+                        Icon: AppleMark,
+                      },
+                    ].map((opt) => {
+                      const selected = recordingDevice.deviceType === opt.id;
+                      const IconComp = opt.Icon;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => handleDeviceTypeSelect(opt.id)}
+                          className={`relative flex items-center gap-3 rounded-2xl border-2 p-3 text-left transition-all ${
+                            selected
+                              ? 'border-[#159BD7] bg-[#EAF7FF]'
+                              : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/50'
+                          }`}
+                        >
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                              selected ? 'bg-[#159BD7] text-white' : 'bg-[#F5F8FA] text-[#16324F]'
+                            }`}
+                          >
+                            <IconComp className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 pr-5">
+                            <div className="font-display text-sm font-bold text-[#16324F]">
+                              {opt.title}
+                            </div>
+                            <div className="truncate text-[11px] text-[#64748B]">
+                              {opt.subtitle}
+                            </div>
+                          </div>
+                          {selected && (
+                            <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#159BD7] text-white">
+                              <Check className="h-3 w-3" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {errors.deviceType && (
+                    <p className="mt-1.5 text-xs font-medium text-rose-600">{errors.deviceType}</p>
                   )}
 
-                  {isIphone && (
-                    <div>
-                      <label className="mb-1.5 block text-sm font-semibold text-[#16324F]">
-                        Device Brand
-                      </label>
-                      <div className="flex min-h-[44px] items-center justify-between rounded-xl border border-[#159BD7]/30 bg-white px-3.5 py-2 text-sm font-semibold text-[#16324F]">
-                        <span className="inline-flex items-center gap-2">
-                          <AppleMark className="h-4 w-4" /> Apple
-                        </span>
-                        <span className="text-[11px] font-semibold text-[#159BD7]">Auto</span>
-                      </div>
+                  {recordingDevice.deviceType && (
+                    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      {isAndroid && (
+                        <SearchableSelect
+                          id="cand-android-brand"
+                          label="Android Brand"
+                          required
+                          options={ANDROID_BRANDS}
+                          value={recordingDevice.brand}
+                          onChange={handleBrandChange}
+                          placeholder="Select brand"
+                          searchPlaceholder="Search brand (Samsung, OnePlus, Redmi)..."
+                          error={errors.brand}
+                          emptyHint="No matching brand. Select 'Other Android Brand'."
+                        />
+                      )}
+
+                      {isIphone && (
+                        <div>
+                          <label className="mb-1.5 block text-sm font-semibold text-[#16324F]">
+                            Device Brand
+                          </label>
+                          <div className="flex min-h-[44px] items-center justify-between rounded-xl border border-[#159BD7]/30 bg-white px-3.5 py-2 text-sm font-semibold text-[#16324F]">
+                            <span className="inline-flex items-center gap-2">
+                              <AppleMark className="h-4 w-4" /> Apple
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#159BD7]">Auto</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {isAndroid && recordingDevice.brand && !isOtherAndroidBrand && (
+                        <SearchableSelect
+                          id="cand-device-model"
+                          label={`${recordingDevice.brand} Model`}
+                          required
+                          options={availableModels}
+                          value={recordingDevice.model}
+                          onChange={handleModelChange}
+                          placeholder={`Search ${recordingDevice.brand} model`}
+                          searchPlaceholder={`Type ${recordingDevice.brand} model...`}
+                          error={errors.model}
+                          emptyHint={`Not listed? Choose "Other ${recordingDevice.brand} Model".`}
+                        />
+                      )}
+
+                      {isIphone && (
+                        <SearchableSelect
+                          id="cand-iphone-model"
+                          label="iPhone Model"
+                          required
+                          options={IPHONE_MODELS}
+                          value={recordingDevice.model}
+                          onChange={handleModelChange}
+                          placeholder="Search or select iPhone model"
+                          searchPlaceholder="Type iPhone model (e.g., 16 Pro, 15)..."
+                          error={errors.model}
+                          emptyHint='Not listed? Choose "Other iPhone Model".'
+                        />
+                      )}
+
+                      {needsCustomModel && (
+                        <FormInput
+                          id="cand-custom-model"
+                          label="Enter Your Device Model"
+                          required
+                          className={isOtherAndroidBrand ? '' : 'sm:col-span-2'}
+                          value={recordingDevice.customModel}
+                          onChange={(e) => handleCustomModelChange(e.target.value)}
+                          error={errors.customModel}
+                          placeholder="Enter exact smartphone model name"
+                        />
+                      )}
                     </div>
                   )}
+                </div>
+              )}
 
-                  {isAndroid && recordingDevice.brand && !isOtherAndroidBrand && (
-                    <SearchableSelect
-                      id="cand-device-model"
-                      label={`${recordingDevice.brand} Model`}
-                      required
-                      options={availableModels}
-                      value={recordingDevice.model}
-                      onChange={handleModelChange}
-                      placeholder={`Search ${recordingDevice.brand} model`}
-                      searchPlaceholder={`Type ${recordingDevice.brand} model...`}
-                      error={errors.model}
-                      emptyHint={`Not listed? Choose "Other ${recordingDevice.brand} Model".`}
-                    />
+              {/* BRANCH B: OTHER -> MULTI-SELECT RECORDING EQUIPMENT CHECKBOX CARDS */}
+              {isOtherCategory && (
+                <div className="mt-5 border-t border-[#E5EAF0] pt-4">
+                  <div className="mb-3">
+                    <p className="text-sm font-semibold text-[#16324F]">
+                      {t('regOtherEquipmentLabel')} <span className="text-[#FF8A35]">*</span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">{t('regOtherEquipmentHelper')}</p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {OTHER_RECORDING_EQUIPMENT_OPTIONS.map((item) => {
+                      const checked =
+                        Array.isArray(recordingDevice.otherEquipment) &&
+                        recordingDevice.otherEquipment.includes(item.id);
+                      const ItemIcon = EQUIPMENT_ICON_MAP[item.iconKey] || Camera;
+                      return (
+                        <label
+                          key={item.id}
+                          htmlFor={`equip-${item.id}`}
+                          className={`flex cursor-pointer items-start gap-3 rounded-xl border-2 p-3 transition-all ${
+                            checked
+                              ? 'border-[#159BD7] bg-[#EAF7FF]/80 shadow-xs'
+                              : 'border-[#E5EAF0] bg-white hover:border-[#159BD7]/45'
+                          }`}
+                        >
+                          <input
+                            id={`equip-${item.id}`}
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleOtherEquipment(item.id)}
+                            className="sr-only"
+                          />
+                          <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                              checked
+                                ? 'border-[#159BD7] bg-[#159BD7] text-white'
+                                : 'border-slate-300 bg-white text-transparent'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </span>
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                              checked
+                                ? 'bg-white text-[#159BD7]'
+                                : 'bg-[#F5F8FA] text-[#64748B]'
+                            }`}
+                          >
+                            <ItemIcon className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-semibold leading-snug text-[#16324F]">
+                              {item.label}
+                            </span>
+                            {item.description && (
+                              <span className="mt-0.5 block text-[11px] leading-snug text-[#64748B]">
+                                {item.description}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {errors.otherEquipment && (
+                    <p className="mt-2 text-xs font-medium text-rose-600">{errors.otherEquipment}</p>
                   )}
 
-                  {isIphone && (
-                    <SearchableSelect
-                      id="cand-iphone-model"
-                      label="iPhone Model"
-                      required
-                      options={IPHONE_MODELS}
-                      value={recordingDevice.model}
-                      onChange={handleModelChange}
-                      placeholder="Search or select iPhone model"
-                      searchPlaceholder="Type iPhone model (e.g., 16 Pro, 15)..."
-                      error={errors.model}
-                      emptyHint='Not listed? Choose "Other iPhone Model".'
-                    />
-                  )}
-
-                  {needsCustomModel && (
-                    <FormInput
-                      id="cand-custom-model"
-                      label="Enter Your Device Model"
-                      required
-                      className={isOtherAndroidBrand ? '' : 'sm:col-span-2'}
-                      value={recordingDevice.customModel}
-                      onChange={(e) => handleCustomModelChange(e.target.value)}
-                      error={errors.customModel}
-                      placeholder="Enter exact smartphone model name"
-                    />
+                  {hasOtherCustomDeviceSelected && (
+                    <div className="mt-4">
+                      <FormInput
+                        id="cand-other-device-name"
+                        label={t('regOtherCustomDeviceLabel')}
+                        required
+                        value={recordingDevice.customDeviceName}
+                        onChange={(e) => handleCustomDeviceNameChange(e.target.value)}
+                        error={errors.customDeviceName}
+                        placeholder={t('regOtherCustomDevicePlaceholder')}
+                      />
+                    </div>
                   )}
                 </div>
               )}
 
               {selectedDeviceSummary && (
-                <div className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-[#159BD7]/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#16324F]">
+                <div className="mt-4 inline-flex max-w-full items-center gap-2 rounded-xl border border-[#159BD7]/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#16324F]">
                   <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
                   <span className="truncate">{selectedDeviceSummary}</span>
                 </div>
@@ -769,9 +1309,9 @@ export default function CandidateRegistrationForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormSelect
                 id="cand-education"
-                label="Education"
+                label={t('regEducationLabel')}
                 required
-                placeholder="Select education level"
+                placeholder={t('regEducationPlaceholder')}
                 options={EDUCATION_OPTIONS}
                 value={form.education}
                 onChange={(e) => handleFieldChange('education', e.target.value)}
@@ -779,9 +1319,9 @@ export default function CandidateRegistrationForm() {
               />
               <FormSelect
                 id="cand-work-pref"
-                label="Work Preference"
+                label={t('regWorkPrefLabel')}
                 required
-                placeholder="Select work mode"
+                placeholder={t('regWorkPrefPlaceholder')}
                 options={WORK_PREFERENCE_OPTIONS}
                 value={form.workPreference}
                 onChange={(e) => handleFieldChange('workPreference', e.target.value)}
@@ -789,15 +1329,28 @@ export default function CandidateRegistrationForm() {
               />
               <FormSelect
                 id="cand-industry"
-                label="Preferred Industry"
+                label={t('regIndustryLabel')}
                 required
-                placeholder="Select primary industry"
+                placeholder={t('regIndustryPlaceholder')}
                 className="sm:col-span-2"
-                options={INDUSTRIES.map((i) => i.fullTitle)}
+                options={INDUSTRY_OPTIONS}
                 value={form.preferredIndustry}
                 onChange={(e) => handleFieldChange('preferredIndustry', e.target.value)}
                 error={errors.preferredIndustry}
               />
+
+              {isCustomIndustrySelected && (
+                <FormInput
+                  id="cand-custom-industry"
+                  label={t('regCustomIndustryLabel')}
+                  required
+                  className="sm:col-span-2"
+                  value={form.customIndustry}
+                  onChange={(e) => handleFieldChange('customIndustry', e.target.value)}
+                  error={errors.customIndustry}
+                  placeholder={t('regCustomIndustryPlaceholder')}
+                />
+              )}
             </div>
           </div>
         )}
@@ -806,44 +1359,54 @@ export default function CandidateRegistrationForm() {
         {step === 4 && (
           <div className="space-y-4">
             <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">Review &amp; Submit</h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Verify your details below before creating your Contributor account.
-              </p>
+              <h2 className="font-display text-lg font-bold text-[#16324F]">{t('regStep4Title')}</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">{t('regStep4Subtitle')}</p>
             </div>
 
             <ReviewSectionCard
-              title="Basic Information"
+              title={t('regStep1Title')}
               onEdit={() => jumpToStep(1)}
               items={[
-                { label: 'Full Name', value: form.fullName },
-                { label: 'Mobile Number', value: form.mobile },
+                { label: t('regFullNameLabel'), value: form.fullName },
+                { label: t('regMobileLabel'), value: formattedReviewPhone },
                 {
-                  label: 'Preferred Language',
+                  label: t('regPreferredLanguageLabel'),
                   value: formatLanguageOptionLabel(getPortalLanguageMeta(form.preferredLanguage)),
                 },
-                { label: 'Email Address', value: form.email, fullWidth: true },
+                { label: t('regEmailLabel'), value: form.email, fullWidth: true },
               ]}
             />
 
             <ReviewSectionCard
-              title="Location"
+              title={t('regStep2Title')}
               onEdit={() => jumpToStep(2)}
               items={[
-                { label: 'State', value: form.state },
-                { label: 'City', value: form.city },
-                { label: 'PIN Code', value: form.pinCode },
+                { label: 'Country', value: `${selectedCountry?.flag || ''} ${selectedCountry?.name || 'India'}` },
+                { label: t('regStateLabel'), value: form.state },
+                { label: t('regCityLabel'), value: form.city },
+                { label: t('regPinLabel'), value: form.pinCode },
               ]}
             />
 
             <ReviewSectionCard
-              title="Device & Work Preferences"
+              title={t('regStep3Title')}
               onEdit={() => jumpToStep(3)}
               items={[
-                { label: 'Recording Device', value: selectedDeviceSummary || recordingDevice.deviceType },
-                { label: 'Education', value: form.education },
-                { label: 'Work Preference', value: form.workPreference },
-                { label: 'Preferred Industry', value: form.preferredIndustry },
+                {
+                  label: t('regDevicePrimaryLabel'),
+                  value: selectedDeviceSummary || recordingDevice.deviceCategory || recordingDevice.deviceType,
+                  fullWidth: true,
+                },
+                { label: t('regEducationLabel'), value: form.education },
+                { label: t('regWorkPrefLabel'), value: form.workPreference },
+                {
+                  label: t('regIndustryLabel'),
+                  value: formatCandidateIndustryDisplay({
+                    preferredIndustry: form.preferredIndustry,
+                    customIndustry: form.customIndustry,
+                  }),
+                  fullWidth: true,
+                },
               ]}
             />
 
@@ -875,7 +1438,7 @@ export default function CandidateRegistrationForm() {
         <div className="mt-7 flex flex-col-reverse items-center justify-between gap-3 border-t border-[#E5EAF0] pt-5 sm:flex-row">
           {step > 1 ? (
             <Button type="button" variant="outline" size="md" className="w-full sm:w-auto" onClick={handleBack} disabled={submitting}>
-              <ArrowLeft className="h-4 w-4" /> Back
+              <ArrowLeft className="h-4 w-4" /> {t('regBtnBack')}
             </Button>
           ) : (
             <div className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
@@ -886,17 +1449,17 @@ export default function CandidateRegistrationForm() {
 
           {step < 4 ? (
             <Button key="cand-next" type="button" variant="primary" size="md" className="w-full sm:w-auto" onClick={handleNext}>
-              Continue <ArrowRight className="h-4 w-4" />
+              {t('regBtnContinue')} <ArrowRight className="h-4 w-4" />
             </Button>
           ) : (
             <Button key="cand-submit" type="submit" variant="cta" size="lg" className="w-full sm:w-auto" disabled={submitting}>
               {submitting ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> Creating Account...
+                  <Loader2 className="h-4 w-4 animate-spin" /> {t('regBtnCreating')}
                 </>
               ) : (
                 <>
-                  Create Contributor Account <ArrowRight className="h-4 w-4" />
+                  {t('regBtnCreateAccount')} <ArrowRight className="h-4 w-4" />
                 </>
               )}
             </Button>
