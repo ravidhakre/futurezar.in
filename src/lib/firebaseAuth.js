@@ -18,7 +18,7 @@ import {
   verifyBeforeUpdateEmail,
   verifyPasswordResetCode,
 } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
 import { normalizeRole } from './roleRouting';
@@ -279,44 +279,13 @@ export async function registerCandidateAccount({ email, password, fullName, prof
 
     // 2. Rules-enforced Firestore fallback when Cloud Functions are unavailable (e.g., Spark plan or Functions Emulator offline)
     if (!profilePersisted && db) {
-      try {
-        const normalizedEmail = (user.email || email || '').trim().toLowerCase();
-        await setDoc(doc(db, 'users', user.uid), {
-          uid: user.uid,
-          displayName: (fullName || profilePayload.fullName || '').trim(),
-          email: normalizedEmail,
-          mobile: profilePayload.mobile,
-          emailVerified: Boolean(user.emailVerified),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        await setDoc(doc(db, 'candidates', user.uid), {
-          uid: user.uid,
-          fullName: (profilePayload.fullName || fullName || '').trim(),
-          email: normalizedEmail,
-          mobile: profilePayload.mobile,
-          state: profilePayload.state,
-          city: profilePayload.city,
-          pinCode: profilePayload.pinCode,
-          education: profilePayload.education,
-          workPreference: profilePayload.workPreference,
-          preferredIndustry: profilePayload.preferredIndustry,
-          preferredLanguage: String(profilePayload.preferredLanguage || 'en').trim().toLowerCase(),
-          recordingDevice: profilePayload.recordingDevice,
-          termsAccepted: Boolean(profilePayload.termsAccepted),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        profilePersisted = true;
-        profilePersistenceNote = isUsingEmulators
-          ? 'Candidate profile saved to local Firestore Emulator under security rules.'
-          : 'Candidate profile saved securely to Cloud Firestore under deny-by-default security rules.';
-      } catch (err) {
-        profilePersisted = false;
-        profilePersistenceNote = `Firestore rejected profile write (${err?.code || 'permission-denied'}).`;
-      }
+      const writeResult = await persistCandidateProfileDocuments(user, {
+        ...profilePayload,
+        fullName: (profilePayload.fullName || fullName || '').trim(),
+        email: (user.email || email || '').trim(),
+      });
+      profilePersisted = writeResult.persisted;
+      profilePersistenceNote = writeResult.note;
     }
   }
 
@@ -333,12 +302,162 @@ export async function registerCandidateAccount({ email, password, fullName, prof
   };
 }
 
+/**
+ * Writes `users/{uid}` and `candidates/{uid}` strictly under deny-by-default Firestore rules.
+ * Backward-compatible with both current rules (allowing `preferredLanguage` on create) and
+ * older deployed rules (retries without `preferredLanguage`, then updates `preferredLanguage`).
+ */
+export async function persistCandidateProfileDocuments(user, profilePayload = {}, firestoreDb = db) {
+  if (!firestoreDb || !user?.uid) {
+    return { persisted: false, note: 'Firestore or authenticated user unavailable.' };
+  }
+
+  const tokenEmail = String(user.email || profilePayload.email || '').trim();
+  const displayName = String(profilePayload.fullName || user.displayName || tokenEmail.split('@')[0] || 'Candidate').trim();
+  const mobile = String(profilePayload.mobile || '').trim();
+  const preferredLanguage = String(profilePayload.preferredLanguage || 'en').trim().toLowerCase() || 'en';
+
+  // Step A: Best-effort `users/{uid}` core metadata (never blocks candidate profile creation if it already exists)
+  try {
+    const userRef = doc(firestoreDb, 'users', user.uid);
+    const existingUserSnap = await getDoc(userRef).catch(() => null);
+    if (!existingUserSnap || !existingUserSnap.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        displayName,
+        email: tokenEmail,
+        mobile,
+        emailVerified: Boolean(user.emailVerified),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Do not abort candidate profile write if users/{uid} already exists or rejects
+  }
+
+  const baseCandidateDoc = {
+    uid: user.uid,
+    fullName: displayName,
+    email: tokenEmail,
+    mobile,
+    state: String(profilePayload.state || '').trim(),
+    city: String(profilePayload.city || '').trim(),
+    pinCode: String(profilePayload.pinCode || '').trim(),
+    education: String(profilePayload.education || '').trim(),
+    workPreference: String(profilePayload.workPreference || '').trim(),
+    preferredIndustry: String(profilePayload.preferredIndustry || '').trim(),
+    recordingDevice: profilePayload.recordingDevice || {
+      deviceType: '',
+      brand: '',
+      model: '',
+      customModel: '',
+    },
+    termsAccepted: Boolean(profilePayload.termsAccepted ?? true),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const candRef = doc(firestoreDb, 'candidates', user.uid);
+
+  // Step B: Try creating with `preferredLanguage` directly
+  try {
+    await setDoc(candRef, {
+      ...baseCandidateDoc,
+      preferredLanguage,
+    });
+    return {
+      persisted: true,
+      note: isUsingEmulators
+        ? 'Candidate profile saved to local Firestore Emulator under security rules.'
+        : 'Candidate profile saved securely to Cloud Firestore under deny-by-default security rules.',
+    };
+  } catch (primaryErr) {
+    // Step C: Fallback for older deployed rules where `preferredLanguage` is allowed on update but not create
+    if (String(primaryErr?.code || '').includes('permission-denied')) {
+      try {
+        await setDoc(candRef, baseCandidateDoc);
+        // Immediately patch preferredLanguage via allowed update key
+        await updateDoc(candRef, {
+          preferredLanguage,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        return {
+          persisted: true,
+          note: 'Candidate profile saved to Cloud Firestore (legacy-rules compatible fallback).',
+        };
+      } catch (fallbackErr) {
+        return {
+          persisted: false,
+          code: fallbackErr?.code || 'permission-denied',
+          note: `Firestore rejected candidate profile write (${fallbackErr?.code || 'permission-denied'}).`,
+        };
+      }
+    }
+    return {
+      persisted: false,
+      code: primaryErr?.code || 'unknown',
+      note: `Firestore rejected candidate profile write (${primaryErr?.code || 'unknown'}).`,
+    };
+  }
+}
+
+/**
+ * Self-healing idempotent backfill for authenticated candidate accounts that exist in Firebase Auth
+ * without a corresponding `candidates/{uid}` Firestore document (e.g. registered during rules drift).
+ * NEVER creates duplicates (uses deterministic doc ID == user.uid) and NEVER runs for non-candidate roles.
+ */
+export async function ensureCandidateProfileDocument(user, effectiveRole = null, firestoreDb = db) {
+  if (!firestoreDb || !user?.uid) return { created: false, exists: false };
+  const normalized = normalizeRole(effectiveRole);
+  if (normalized && normalized !== 'candidate') {
+    return { created: false, exists: false, skippedNonCandidate: true };
+  }
+
+  try {
+    const candRef = doc(firestoreDb, 'candidates', user.uid);
+    const existing = await getDoc(candRef);
+    if (existing.exists()) {
+      return { created: false, exists: true };
+    }
+
+    // Recover any basic details already stored in `users/{uid}`
+    let userDoc = null;
+    try {
+      const uSnap = await getDoc(doc(firestoreDb, 'users', user.uid));
+      if (uSnap.exists()) userDoc = uSnap.data();
+    } catch {
+      userDoc = null;
+    }
+
+    const res = await persistCandidateProfileDocuments(
+      user,
+      {
+        fullName: userDoc?.displayName || user.displayName || (user.email || '').split('@')[0] || 'Candidate',
+        email: user.email || userDoc?.email || '',
+        mobile: userDoc?.mobile || '',
+        termsAccepted: true,
+      },
+      firestoreDb
+    );
+    return { created: res.persisted, exists: res.persisted, note: res.note };
+  } catch {
+    return { created: false, exists: false };
+  }
+}
+
 export async function loginWithEmail({ email, password, rememberMe = true }) {
   assertAuthReady();
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
   await reload(credential.user);
   const identity = await resolveUserAuthIdentity(credential.user, true);
+
+  // Self-heal missing candidate Firestore profile on login (never blocks sign-in)
+  if (!identity.role || identity.role === 'candidate') {
+    await ensureCandidateProfileDocument(credential.user, identity.role).catch(() => {});
+  }
+
   return {
     user: credential.user,
     role: identity.role,

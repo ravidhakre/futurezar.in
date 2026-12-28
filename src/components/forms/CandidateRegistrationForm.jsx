@@ -350,6 +350,8 @@ export default function CandidateRegistrationForm() {
       setAuthOutcome({
         authCreated: true,
         verificationSent: Boolean(result.verificationSent),
+        profilePersisted: Boolean(result.profilePersisted),
+        profilePersistenceNote: result.profilePersistenceNote || '',
       });
       setSubmittedPayload(payload);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -383,6 +385,16 @@ export default function CandidateRegistrationForm() {
           <div className="mt-5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] px-5 py-4 text-xs leading-relaxed text-[#64748B]">
             Please check your inbox and spam folder. Once you verify your email address, you can sign in to your FutureZar account.
           </div>
+
+          {authOutcome?.profilePersisted === false && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-xs text-amber-900"
+            >
+              <strong>Profile Sync Pending:</strong> Your login account was created, and your profile record will finish syncing automatically when you sign in.
+              {authOutcome.profilePersistenceNote ? ` (${authOutcome.profilePersistenceNote})` : ''}
+            </div>
+          )}
 
           {resendFeedback && (
             <div

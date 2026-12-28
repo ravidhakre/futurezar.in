@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Eye,
   History,
   Landmark,
@@ -8,6 +9,7 @@ import {
   Mail,
   Phone,
   Search,
+  ShieldAlert,
   Trash2,
   UserCheck,
   UserPlus,
@@ -23,6 +25,12 @@ import {
   removeCandidateAssignment,
 } from '../../services/superAdminService';
 import { viewCandidatePayoutDetailsAudited } from '../../services/superAdminFinanceService';
+import {
+  CANDIDATE_ASSIGNMENT_FILTERS,
+  CANDIDATE_DIRECTORY_VIEWS,
+  computeCandidateDirectoryCounts,
+  filterCandidatesByDirectoryView,
+} from '../../services/candidateDirectoryHelper';
 
 function getPrimaryStaffUid(c) {
   return c.assignedStaffUid || c.assignedHrUid || null;
@@ -37,8 +45,13 @@ export default function CandidateAssignmentPanel({
   staff = [],
   vendors = [],
   candidateAssignments = [],
+  initialView = 'ALL',
+  initialAssignFilter = 'ALL',
+  filterNonce = 0,
   onNotify,
 }) {
+  const [directoryView, setDirectoryView] = useState(initialView);
+  const [assignmentFilter, setAssignmentFilter] = useState(initialAssignFilter);
   const [search, setSearch] = useState('');
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [detailCandidate, setDetailCandidate] = useState(null);
@@ -50,6 +63,11 @@ export default function CandidateAssignmentPanel({
   const [projectName, setProjectName] = useState('');
   const [showOptional, setShowOptional] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setDirectoryView(initialView || 'ALL');
+    setAssignmentFilter(initialAssignFilter || 'ALL');
+  }, [initialView, initialAssignFilter, filterNonce]);
 
   const activeStaff = useMemo(
     () => staff.filter((s) => s.status === 'ACTIVE'),
@@ -64,14 +82,20 @@ export default function CandidateAssignmentPanel({
     [activeStaff]
   );
 
-  const filteredCandidates = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return candidates;
-    return candidates.filter((c) => {
-      const hay = `${c.fullName || ''} ${c.email || ''} ${c.mobile || ''} ${c.city || ''} ${c.state || ''} ${getPrimaryStaffName(c) || ''} ${c.assignedProjectName || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [candidates, search]);
+  const directoryCounts = useMemo(
+    () => computeCandidateDirectoryCounts(candidates),
+    [candidates]
+  );
+
+  const filteredCandidates = useMemo(
+    () =>
+      filterCandidatesByDirectoryView(candidates, {
+        view: directoryView,
+        assignmentFilter,
+        search,
+      }),
+    [candidates, directoryView, assignmentFilter, search]
+  );
 
   const unassignedCandidates = useMemo(
     () => filteredCandidates.filter((c) => !getPrimaryStaffUid(c)),
@@ -177,9 +201,9 @@ export default function CandidateAssignmentPanel({
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Assignment</h1>
+          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">Candidate Management &amp; Assignment</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Simple one-step assignment: pick a candidate, choose one responsible staff member, and click Assign. All staff and candidate dashboards update automatically in real time.
+            View every registered candidate in real time across verification stages, and assign a responsible staff member in one step.
           </p>
         </div>
         <div className="relative w-full sm:w-72">
@@ -188,20 +212,121 @@ export default function CandidateAssignmentPanel({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, mobile, city, staff..."
+            placeholder="Search name, email, mobile, city, staff..."
             className="w-full rounded-xl border border-[#E5EAF0] bg-white py-2 pl-9 pr-3 text-xs text-[#16324F] focus:border-[#159BD7] focus:outline-none"
           />
         </div>
       </div>
 
-      {/* Live Assignment Summary KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <KpiCard label="Unassigned Candidates" value={String(unassignedCandidates.length)} subtitle="Waiting for staff assignment" tone="orange" icon={UserPlus} />
-        <KpiCard label="Assigned Candidates" value={String(assignedCandidates.length)} subtitle="Active primary owner assigned" tone="sky" icon={UserCheck} />
-        <KpiCard label="Active Staff Available" value={String(activeStaff.length)} subtitle="Eligible staff members" tone="navy" icon={Users} />
+      {/* Live Candidate Directory KPIs (Clickable to Switch View Immediately) */}
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <KpiCard
+          label="All Candidates"
+          value={String(directoryCounts.all)}
+          subtitle={`${directoryCounts.assigned} assigned • ${directoryCounts.unassigned} unassigned`}
+          tone="sky"
+          icon={Users}
+          onClick={() => {
+            setDirectoryView('ALL');
+            setAssignmentFilter('ALL');
+          }}
+        />
+        <KpiCard
+          label="Pending Verification"
+          value={String(directoryCounts.pendingVerification)}
+          subtitle="Registration & HR queue"
+          tone="orange"
+          icon={Clock}
+          onClick={() => {
+            setDirectoryView('PENDING_VERIFICATION');
+            setAssignmentFilter('ALL');
+          }}
+        />
+        <KpiCard
+          label="Verified Candidates"
+          value={String(directoryCounts.verified)}
+          subtitle="Approved & active"
+          tone="emerald"
+          icon={UserCheck}
+          onClick={() => {
+            setDirectoryView('VERIFIED');
+            setAssignmentFilter('ALL');
+          }}
+        />
+        <KpiCard
+          label="Rejected / Suspended"
+          value={String(directoryCounts.rejectedSuspended)}
+          subtitle="Restricted accounts"
+          tone="navy"
+          icon={ShieldAlert}
+          onClick={() => {
+            setDirectoryView('REJECTED_SUSPENDED');
+            setAssignmentFilter('ALL');
+          }}
+        />
       </div>
 
+      {/* 4 Verification View Tabs + Assignment Split Filter */}
+      <Card className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Candidate verification views">
+          {CANDIDATE_DIRECTORY_VIEWS.map((tab) => {
+            const count =
+              tab.id === 'ALL'
+                ? directoryCounts.all
+                : tab.id === 'PENDING_VERIFICATION'
+                  ? directoryCounts.pendingVerification
+                  : tab.id === 'VERIFIED'
+                    ? directoryCounts.verified
+                    : directoryCounts.rejectedSuspended;
+            const active = directoryView === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setDirectoryView(tab.id)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-[#159BD7] text-white shadow-xs'
+                    : 'border border-[#E5EAF0] bg-white text-[#475569] hover:border-[#159BD7]/50 hover:text-[#16324F]'
+                }`}
+              >
+                {tab.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CANDIDATE_ASSIGNMENT_FILTERS.map((af) => {
+            const active = assignmentFilter === af.id;
+            const cnt =
+              af.id === 'ALL'
+                ? directoryCounts.all
+                : af.id === 'UNASSIGNED'
+                  ? directoryCounts.unassigned
+                  : directoryCounts.assigned;
+            return (
+              <button
+                key={af.id}
+                type="button"
+                onClick={() => setAssignmentFilter(af.id)}
+                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  active
+                    ? 'bg-[#16324F] text-white'
+                    : 'border border-[#E5EAF0] bg-[#F8FAFC] text-[#475569] hover:border-[#159BD7]/50'
+                }`}
+              >
+                {af.label} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
       {/* SECTION A: UNASSIGNED CANDIDATES */}
+      {assignmentFilter !== 'ASSIGNED' && (
       <Card className="overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-[#E5EAF0] px-5 py-4">
           <div>
@@ -275,8 +400,10 @@ export default function CandidateAssignmentPanel({
           </table>
         </div>
       </Card>
+      )}
 
       {/* SECTION B: ASSIGNED CANDIDATES */}
+      {assignmentFilter !== 'UNASSIGNED' && (
       <Card className="overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-[#E5EAF0] px-5 py-4">
           <div>
@@ -368,6 +495,7 @@ export default function CandidateAssignmentPanel({
           </table>
         </div>
       </Card>
+      )}
 
       {/* IMMUTABLE ASSIGNMENT HISTORY */}
       <Card>

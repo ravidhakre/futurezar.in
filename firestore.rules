@@ -223,7 +223,9 @@ service cloud.firestore {
 
       allow create: if isOwner(userId)
         && request.resource.data.uid == uid()
-        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.email is string
+        && request.auth.token.email is string
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
         && request.resource.data.emailVerified == request.auth.token.get('email_verified', false)
         && hasNoProtectedKeys(request.resource.data)
         && hasOnlyKeys([
@@ -269,7 +271,9 @@ service cloud.firestore {
       allow create: if isOwner(candidateId)
         && (isCandidate() || tokenRole() == null)
         && request.resource.data.uid == uid()
-        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.email is string
+        && request.auth.token.email is string
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
         && hasNoProtectedKeys(request.resource.data)
         && (
           !('preferredLanguage' in request.resource.data)

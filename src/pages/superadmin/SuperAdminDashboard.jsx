@@ -45,6 +45,10 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
+import {
+  computeSuperAdminOverviewMetrics,
+  sortCandidatesNewestFirst,
+} from '../../services/candidateDirectoryHelper';
 // Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
 const StaffManagementPanel = lazy(() =>
   import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
@@ -214,9 +218,23 @@ export default function SuperAdminDashboard() {
   useDocumentTitle('Super Admin Command Center');
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
+  const [candidateDirectoryTarget, setCandidateDirectoryTarget] = useState({
+    view: 'ALL',
+    assignmentFilter: 'ALL',
+    nonce: 0,
+  });
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
   const [detailHr, setDetailHr] = useState(null);
+
+  const openCandidatesView = useCallback((view = 'ALL', assignmentFilter = 'ALL') => {
+    setCandidateDirectoryTarget((prev) => ({
+      view,
+      assignmentFilter,
+      nonce: prev.nonce + 1,
+    }));
+    setActiveTab('candidates');
+  }, []);
 
   const notify = useCallback((msg) => {
     const text = typeof msg === 'string' ? msg : msg?.text || '';
@@ -230,7 +248,11 @@ export default function SuperAdminDashboard() {
     () => {
       if (!db || !user?.uid) return null;
       return {
-        candidates: { type: 'collection', query: query(collection(db, 'candidates'), limit(300)), sort: sortByIsoDesc },
+        candidates: {
+          type: 'collection',
+          query: query(collection(db, 'candidates'), limit(1000)),
+          sort: sortCandidatesNewestFirst,
+        },
         staff: { type: 'collection', query: query(collection(db, 'staff_profiles'), limit(200)), sort: sortByIsoDesc },
         tasks: { type: 'collection', query: query(collection(db, 'tasks'), limit(300)), sort: sortByIsoDesc },
         vendors: { type: 'collection', query: query(collection(db, 'vendors'), limit(150)), sort: sortByIsoDesc },
@@ -334,53 +356,20 @@ export default function SuperAdminDashboard() {
   // No-op refresh hook retained for child component compatibility (data updates live via onSnapshot)
   const loadData = useCallback(() => Promise.resolve(), []);
 
-  const metrics = useMemo(() => {
-    const cands = workspace.candidates;
-    const staff = workspace.staff;
-    const tasks = workspace.tasks;
-    const hrUids = new Set(
-      staff
-        .filter((s) => ['hr', 'hr_executive', 'hr_manager'].includes(s.staffRole))
-        .map((s) => s.uid || s.id)
-    );
-
-    const pendingVerification = cands.filter((c) =>
-      ['Registration Pending', 'HR Verification', 'Under Review', undefined, null].includes(c.lifecycleState)
-    ).length;
-    const activeCandidates = cands.filter((c) =>
-      ['Approved', 'Training Active', 'Training Completed', 'Work Active'].includes(c.lifecycleState)
-    ).length;
-    const assignedCandidates = cands.filter((c) => Boolean(c.assignedStaffUid || c.assignedHrUid)).length;
-    const unassignedCandidates = cands.length - assignedCandidates;
-    const activeStaff = staff.filter((s) => s.status === 'ACTIVE').length;
-    const hrPendingTasks = tasks.filter(
-      (t) => hrUids.has(t.assigneeUid) && !['Approved', 'Rejected'].includes(t.status)
-    ).length;
-    const pendingKyc = workspace.kycSubmissions.filter((k) =>
-      ['SUBMITTED', 'UNDER_REVIEW'].includes(k.submissionStatus)
-    ).length;
-    const pendingSupport = workspace.supportTickets.filter((t) =>
-      ['OPEN', 'IN_PROGRESS'].includes(t.status)
-    ).length;
-    const approvedTasks = tasks.filter((t) => t.status === 'Approved').length;
-    const completionPct = tasks.length > 0 ? `${Math.round((approvedTasks / tasks.length) * 100)}%` : '0%';
-
-    return {
-      totalCandidates: cands.length,
-      pendingVerification,
-      activeCandidates,
-      totalStaff: staff.length,
-      activeStaff,
-      hrPendingTasks,
-      assignedCandidates,
-      unassignedCandidates,
-      pendingKyc,
-      pendingSupport,
-      totalTasks: tasks.length,
-      approvedTasks,
-      completionPct,
-    };
-  }, [workspace]);
+  const metrics = useMemo(
+    () =>
+      computeSuperAdminOverviewMetrics({
+        candidates: workspace.candidates,
+        staff: workspace.staff,
+        tasks: workspace.tasks,
+        kycSubmissions: workspace.kycSubmissions,
+        supportTickets: workspace.supportTickets,
+        vendors: workspace.vendors,
+        corporateClients: workspace.corporateClients,
+        workReportBatches: workspace.workReportBatches,
+      }),
+    [workspace]
+  );
 
   const hrStaffSummary = useMemo(() => {
     return workspace.staff
@@ -458,7 +447,18 @@ export default function SuperAdminDashboard() {
           {/* 3-Part Separated Platform Workspace Hub */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* PART 1: FUTUREZAR OWNED DATASETS */}
-            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#159BD7]/25 p-4">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setActiveTab('dataset-projects')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setActiveTab('dataset-projects');
+                }
+              }}
+              className="fz-glass-surface relative cursor-pointer overflow-hidden rounded-2xl border-[#159BD7]/25 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#159BD7]/55 hover:shadow-card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#159BD7]"
+            >
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#159BD7]/25 bg-[#159BD7]/12 text-[#0E76A8]">
@@ -483,21 +483,30 @@ export default function SuperAdminDashboard() {
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('dataset-projects')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('dataset-projects');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-[#159BD7]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#0E76A8] transition hover:bg-[#159BD7] hover:text-white"
                 >
                   <Database className="h-3.5 w-3.5" /> Projects &amp; Tasks
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('video-qc')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('video-qc');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7]/50 hover:bg-[#EAF7FF]"
                 >
                   <Video className="h-3.5 w-3.5 text-[#159BD7]" /> Video QC Review
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('dataset-library')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('dataset-library');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#159BD7]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7]/50 hover:bg-[#EAF7FF]"
                 >
                   <FolderArchive className="h-3.5 w-3.5 text-[#159BD7]" /> Dataset Library
@@ -506,7 +515,18 @@ export default function SuperAdminDashboard() {
             </div>
 
             {/* PART 2: CLIENT PROJECTS & EXTERNAL RECORDING */}
-            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#FF8A35]/25 p-4">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setActiveTab('report-upload')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setActiveTab('report-upload');
+                }
+              }}
+              className="fz-glass-surface relative cursor-pointer overflow-hidden rounded-2xl border-[#FF8A35]/25 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#FF8A35]/55 hover:shadow-card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF8A35]"
+            >
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#FF8A35]/25 bg-[#FF8A35]/12 text-[#D96814]">
@@ -522,7 +542,7 @@ export default function SuperAdminDashboard() {
                   </div>
                 </div>
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-[#FF8A35]/12 px-2 py-0.5 text-[10px] font-bold text-[#D96814]">
-                  {workspace.workReportBatches.length} batches
+                  {metrics.totalWorkReportBatches} batches
                 </span>
               </div>
               <p className="text-xs leading-relaxed text-[#64748B]">
@@ -531,21 +551,30 @@ export default function SuperAdminDashboard() {
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('report-upload')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('report-upload');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-[#FF8A35]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#C2590C] transition hover:bg-[#FF8A35] hover:text-white"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" /> Excel Upload Center
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('recording-app')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('recording-app');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#FF8A35]/50 hover:bg-[#FFF5EC]"
                 >
                   <Smartphone className="h-3.5 w-3.5 text-[#FF8A35]" /> Recording App
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('instructions')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('instructions');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF8A35]/25 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:border-[#FF8A35]/50 hover:bg-[#FFF5EC]"
                 >
                   <BookOpen className="h-3.5 w-3.5 text-[#FF8A35]" /> 22-Lang Guides
@@ -554,7 +583,18 @@ export default function SuperAdminDashboard() {
             </div>
 
             {/* PART 3: WORKFORCE, VENDORS & CORPORATE CLIENTS */}
-            <div className="fz-glass-surface relative overflow-hidden rounded-2xl border-[#16324F]/15 p-4">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => openCandidatesView('ALL', 'ALL')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openCandidatesView('ALL', 'ALL');
+                }
+              }}
+              className="fz-glass-surface relative cursor-pointer overflow-hidden rounded-2xl border-[#16324F]/15 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#16324F]/45 hover:shadow-card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#159BD7]"
+            >
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#16324F]/15 bg-[#16324F]/10 text-[#16324F]">
@@ -570,7 +610,7 @@ export default function SuperAdminDashboard() {
                   </div>
                 </div>
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-[#16324F]/10 px-2 py-0.5 text-[10px] font-bold text-[#16324F]">
-                  {workspace.vendors.length}V • {workspace.corporateClients.length}C
+                  {metrics.totalVendors}V • {metrics.totalCorporateClients}C
                 </span>
               </div>
               <p className="text-xs leading-relaxed text-[#64748B]">
@@ -579,59 +619,129 @@ export default function SuperAdminDashboard() {
               <div className="mt-3.5 flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('candidates')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openCandidatesView('ALL', 'ALL');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-[#16324F]/8 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-[#16324F] hover:text-white"
                 >
                   <UserCheck className="h-3.5 w-3.5" /> Candidates ({metrics.totalCandidates})
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('vendors')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('vendors');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-slate-100"
                 >
-                  <Building2 className="h-3.5 w-3.5 text-[#159BD7]" /> Vendors
+                  <Building2 className="h-3.5 w-3.5 text-[#159BD7]" /> Vendors ({metrics.totalVendors})
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('corporate')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('corporate');
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#16324F]/15 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#16324F] transition hover:bg-slate-100"
                 >
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#0E76A8]" /> Corporate Review
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#0E76A8]" /> Corporate ({metrics.totalCorporateClients})
                 </button>
               </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            <KpiCard label="Total Candidates" value={String(metrics.totalCandidates)} subtitle={`${metrics.activeCandidates} active`} tone="sky" icon={UserCheck} />
-            <KpiCard label="Pending Verification" value={String(metrics.pendingVerification)} subtitle="Registration / HR queue" tone="orange" icon={Clock} />
-            <KpiCard label="Total Staff / Active" value={`${metrics.totalStaff} / ${metrics.activeStaff}`} subtitle="Super Admin provisioned" tone="navy" icon={Users} />
-            <KpiCard label="HR Pending Tasks" value={String(metrics.hrPendingTasks)} subtitle="Open HR task items" tone="orange" icon={Briefcase} />
-            <KpiCard label="Assigned / Unassigned" value={`${metrics.assignedCandidates} / ${metrics.unassignedCandidates}`} subtitle="HR allocation split" tone="sky" icon={Activity} />
-            <KpiCard label="Pending KYC Reviews" value={String(metrics.pendingKyc)} subtitle="Live Firestore queue" tone="navy" icon={ShieldAlert} />
-            <KpiCard label="Pending Support Tickets" value={String(metrics.pendingSupport)} subtitle="Open / In Progress" tone="orange" icon={HelpCircle} />
-            <KpiCard label="Task Completion Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks} of ${metrics.totalTasks} tasks approved`} tone="sky" icon={CheckCircle2} />
+            <KpiCard
+              label="Total Candidates"
+              value={String(metrics.totalCandidates)}
+              subtitle={`${metrics.activeCandidates} verified`}
+              tone="sky"
+              icon={UserCheck}
+              onClick={() => openCandidatesView('ALL', 'ALL')}
+            />
+            <KpiCard
+              label="Pending Verification"
+              value={String(metrics.pendingVerification)}
+              subtitle="Registration / HR queue"
+              tone="orange"
+              icon={Clock}
+              onClick={() => openCandidatesView('PENDING_VERIFICATION', 'ALL')}
+            />
+            <KpiCard
+              label="Total Staff / Active"
+              value={`${metrics.totalStaff} / ${metrics.activeStaff}`}
+              subtitle="Super Admin provisioned"
+              tone="navy"
+              icon={Users}
+              onClick={() => setActiveTab('staff')}
+            />
+            <KpiCard
+              label="HR Pending Tasks"
+              value={String(metrics.hrPendingTasks)}
+              subtitle="Open HR task items"
+              tone="orange"
+              icon={Briefcase}
+              onClick={() => setActiveTab('hr')}
+            />
+            <KpiCard
+              label="Assigned / Unassigned"
+              value={`${metrics.assignedCandidates} / ${metrics.unassignedCandidates}`}
+              subtitle="HR allocation split"
+              tone="sky"
+              icon={Activity}
+              onClick={() => openCandidatesView('ALL', metrics.unassignedCandidates > 0 ? 'UNASSIGNED' : 'ALL')}
+            />
+            <KpiCard
+              label="Pending KYC Reviews"
+              value={String(metrics.pendingKyc)}
+              subtitle="Live Firestore queue"
+              tone="navy"
+              icon={ShieldAlert}
+              onClick={() => setActiveTab('kyc')}
+            />
+            <KpiCard
+              label="Pending Support Tickets"
+              value={String(metrics.pendingSupport)}
+              subtitle="Open / In Progress"
+              tone="orange"
+              icon={HelpCircle}
+              onClick={() => setActiveTab('support')}
+            />
+            <KpiCard
+              label="Task Completion Rate"
+              value={metrics.completionPct}
+              subtitle={`${metrics.approvedTasks} of ${metrics.totalTasks} tasks approved`}
+              tone="sky"
+              icon={CheckCircle2}
+              onClick={() => setActiveTab('reports')}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-sm font-bold text-[#16324F] sm:text-base">Recent Registered Candidates</h2>
-                <Button size="sm" variant="ghost" onClick={() => setActiveTab('candidates')}>Manage All</Button>
+                <Button size="sm" variant="ghost" onClick={() => openCandidatesView('ALL', 'ALL')}>Manage All</Button>
               </div>
               <div className="mt-3.5 space-y-2">
                 {workspace.candidates.length === 0 ? (
                   <p className="text-xs text-[#64748B]">No registered candidates in Firestore yet.</p>
                 ) : (
                   workspace.candidates.slice(0, 5).map((c) => (
-                    <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-2.5 text-xs backdrop-blur-sm transition hover:bg-white/95">
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => openCandidatesView('ALL', 'ALL')}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-2.5 text-left text-xs backdrop-blur-sm transition hover:border-[#159BD7]/40 hover:bg-white/95"
+                    >
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-[#16324F]">{c.fullName || c.email}</div>
                         <div className="truncate text-[11px] text-[#64748B]">{c.email || '—'} • {c.mobile || '—'}</div>
                         <div className="truncate text-[11px] text-[#64748B]">{[c.city, c.state].filter(Boolean).join(', ') || 'Location pending'} • Staff: {c.assignedStaffName || c.assignedHrName || 'Unassigned'}</div>
                       </div>
                       <Badge autoStatus>{c.lifecycleState || 'Registration Pending'}</Badge>
-                    </div>
+                    </button>
                   ))
                 )}
               </div>
@@ -799,6 +909,9 @@ export default function SuperAdminDashboard() {
             staff={workspace.staff}
             vendors={workspace.vendors}
             candidateAssignments={workspace.candidateAssignments}
+            initialView={candidateDirectoryTarget.view}
+            initialAssignFilter={candidateDirectoryTarget.assignmentFilter}
+            filterNonce={candidateDirectoryTarget.nonce}
             onNotify={notify}
           />
         </Suspense>
@@ -973,10 +1086,10 @@ export default function SuperAdminDashboard() {
             <p className="mt-0.5 text-xs text-[#64748B]">Live operational metrics computed strictly from Cloud Firestore records.</p>
           </div>
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            <KpiCard label="Candidate Assignment Coverage" value={metrics.totalCandidates ? `${Math.round((metrics.assignedCandidates / metrics.totalCandidates) * 100)}%` : '0%'} subtitle={`${metrics.assignedCandidates}/${metrics.totalCandidates} assigned`} tone="sky" icon={UserCheck} />
-            <KpiCard label="Active Staff Utilization" value={metrics.totalStaff ? `${Math.round((metrics.activeStaff / metrics.totalStaff) * 100)}%` : '0%'} subtitle={`${metrics.activeStaff}/${metrics.totalStaff} active`} tone="navy" icon={Users} />
-            <KpiCard label="Task Approval Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks}/${metrics.totalTasks} approved`} tone="orange" icon={CheckCircle2} />
-            <KpiCard label="Operational Teams" value={String(workspace.teams.length)} subtitle="Configured teams" tone="sky" icon={UsersRound} />
+            <KpiCard label="Candidate Assignment Coverage" value={metrics.totalCandidates ? `${Math.round((metrics.assignedCandidates / metrics.totalCandidates) * 100)}%` : '0%'} subtitle={`${metrics.assignedCandidates}/${metrics.totalCandidates} assigned`} tone="sky" icon={UserCheck} onClick={() => openCandidatesView('ALL', 'ALL')} />
+            <KpiCard label="Active Staff Utilization" value={metrics.totalStaff ? `${Math.round((metrics.activeStaff / metrics.totalStaff) * 100)}%` : '0%'} subtitle={`${metrics.activeStaff}/${metrics.totalStaff} active`} tone="navy" icon={Users} onClick={() => setActiveTab('staff')} />
+            <KpiCard label="Task Approval Rate" value={metrics.completionPct} subtitle={`${metrics.approvedTasks}/${metrics.totalTasks} approved`} tone="orange" icon={CheckCircle2} onClick={() => setActiveTab('dataset-projects')} />
+            <KpiCard label="Operational Teams" value={String(workspace.teams.length)} subtitle="Configured teams" tone="sky" icon={UsersRound} onClick={() => setActiveTab('teams')} />
           </div>
           <Card>
             <h2 className="font-display text-sm font-bold text-[#16324F] sm:text-base">Task Status Breakdown</h2>

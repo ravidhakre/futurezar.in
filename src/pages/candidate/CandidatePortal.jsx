@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { collection, doc, limit, query, where } from 'firebase/firestore';
 import {
@@ -23,6 +23,7 @@ import {
 } from '../../i18n/portalLanguages';
 import { getCandidatePermissions } from '../../data/candidateLifecycle';
 import { db } from '../../lib/firebase';
+import { ensureCandidateProfileDocument } from '../../lib/firebaseAuth';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
@@ -115,7 +116,8 @@ export default function CandidatePortal() {
   useDocumentTitle('Candidate Portal');
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
+  const { user, role, isAuthenticated } = useAuth();
+  const backfillAttemptedUidRef = useRef('');
 
   const isTaskRecorderRoute = /^\/candidate\/tasks\/[^/]+\/record\/?$/.test(location.pathname);
   const isProjectTasksRoute = /^\/candidate\/tasks\/project\/[^/]+\/?$/.test(location.pathname);
@@ -277,6 +279,21 @@ export default function CandidatePortal() {
       }),
     [raw.workReports, raw.walletAccount, withdrawalRequests]
   );
+
+  // Self-heal missing Firestore `candidates/{uid}` profile for already-registered candidate accounts
+  useEffect(() => {
+    if (
+      loading ||
+      !isAuthenticated ||
+      !user?.uid ||
+      raw.profile ||
+      backfillAttemptedUidRef.current === user.uid
+    ) {
+      return;
+    }
+    backfillAttemptedUidRef.current = user.uid;
+    ensureCandidateProfileDocument(user, role).catch(() => {});
+  }, [loading, isAuthenticated, user, role, raw.profile]);
 
   const navGroups = useMemo(
     () => [

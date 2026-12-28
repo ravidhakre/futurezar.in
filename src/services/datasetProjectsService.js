@@ -891,7 +891,41 @@ export async function createDatasetTask(project, input) {
     updatedAt: serverTimestamp(),
   };
 
-  const ref = await addDoc(collection(db, 'dataset_tasks'), payload);
+  let ref;
+  try {
+    ref = await addDoc(collection(db, 'dataset_tasks'), payload);
+  } catch (createErr) {
+    const isPermDenied = String(createErr?.code || '').includes('permission-denied');
+    if (!isPermDenied) throw createErr;
+
+    // 1. Refresh Firebase ID token once in case Super Admin custom claim token was stale
+    if (typeof actor.getIdToken === 'function') {
+      await actor.getIdToken(true).catch(() => {});
+    }
+    try {
+      ref = await addDoc(collection(db, 'dataset_tasks'), payload);
+    } catch (retryErr) {
+      if (!String(retryErr?.code || '').includes('permission-denied')) throw retryErr;
+
+      // 2. Legacy deployed rules compatibility: omit newer additive fields on create, then patch via allowed updateDoc
+      const { taskVersion: _tv, restrictionPolicy: _rp, ...legacyPayload } = payload;
+      const fallbackWithoutVersion = { ...payload };
+      delete fallbackWithoutVersion.taskVersion;
+
+      try {
+        ref = await addDoc(collection(db, 'dataset_tasks'), fallbackWithoutVersion);
+        await updateDoc(ref, { taskVersion: 1, updatedAt: serverTimestamp() }).catch(() => {});
+      } catch (legacyErr) {
+        if (!String(legacyErr?.code || '').includes('permission-denied')) throw legacyErr;
+        ref = await addDoc(collection(db, 'dataset_tasks'), legacyPayload);
+        await updateDoc(ref, {
+          taskVersion: 1,
+          ...(restrictionPolicy ? { restrictionPolicy } : {}),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+  }
 
   await logPlatformActivity({
     action: 'DATASET_TASK_CREATED',
@@ -1017,12 +1051,33 @@ export async function assignCandidateToDatasetTask({
     actorEmail: actor.email || '',
   });
 
-  await setDoc(assignRef, {
+  const fullAssignmentDoc = {
     ...safePayload,
     assignedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+
+  try {
+    await setDoc(assignRef, fullAssignmentDoc);
+  } catch (assignErr) {
+    if (!String(assignErr?.code || '').includes('permission-denied')) throw assignErr;
+    if (typeof actor.getIdToken === 'function') {
+      await actor.getIdToken(true).catch(() => {});
+    }
+    try {
+      await setDoc(assignRef, fullAssignmentDoc);
+    } catch (retryErr) {
+      if (!String(retryErr?.code || '').includes('permission-denied')) throw retryErr;
+      const legacyAssignDoc = { ...fullAssignmentDoc };
+      delete legacyAssignDoc.taskVersion;
+      await setDoc(assignRef, legacyAssignDoc);
+      await updateDoc(assignRef, {
+        taskVersion: safePayload.taskVersion || 1,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }
 
   await logPlatformActivity({
     action: 'DATASET_TASK_CANDIDATE_ASSIGNED',
