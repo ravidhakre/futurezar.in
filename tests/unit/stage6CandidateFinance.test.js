@@ -618,7 +618,7 @@ describe('FutureZar Stage 6 — Candidate Finance, PAN/Bank Verification & Payou
     for (const [key, vars] of templates) {
       const en = renderEmailTemplate({ templateKey: key, language: 'en', variables: vars });
       const hi = renderEmailTemplate({ templateKey: key, language: 'hi', variables: vars });
-      expect(en.fromEmail).toBe('finance@thefuturezar.ai');
+      expect(en.fromEmail).toBe('finance@futurezar.ai');
       expect(en.html).toContain('Aarav');
       expect(hi.html).toContain('Aarav');
     }

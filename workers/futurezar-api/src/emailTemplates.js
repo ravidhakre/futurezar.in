@@ -2,10 +2,10 @@
  * FutureZar — Centralized Transactional Email Templates (Stage 2 / Phase 6)
  *
  * Pure template rendering module strictly separated from delivery transport logic.
- * - Supports FutureZar canonical sender identities on `thefuturezar.ai`:
- *     1. no-reply@thefuturezar.ai  (automated system, auth, onboarding & meeting emails)
- *     2. contact@thefuturezar.ai   (public contact inquiries & support correspondence)
- *     3. finance@thefuturezar.ai   (payouts, withdrawals, PAN/Bank & finance escalations)
+ * - Supports FutureZar canonical sender identities on `futurezar.ai`:
+ *     1. no-reply@futurezar.ai  (automated system, auth, onboarding & meeting emails)
+ *     2. contact@futurezar.ai   (public contact inquiries & support correspondence)
+ *     3. finance@futurezar.ai   (payouts, withdrawals, PAN/Bank & finance escalations)
  * - Generates mobile-friendly, responsive FutureZar-branded HTML + plain-text fallback.
  * - Strictly HTML-escapes all dynamic variables and validates HTTPS action URLs.
  * - Blocks sensitive tokens/OTPs/passwords/newlines from subject lines.
@@ -13,15 +13,15 @@
  *   for other language codes until additional packs are authored and tested.
  */
 
-export const EMAIL_DOMAIN = 'thefuturezar.ai';
-export const PUBLIC_SUPPORT_EMAIL = 'contact@thefuturezar.ai';
+export const EMAIL_DOMAIN = 'futurezar.ai';
+export const PUBLIC_SUPPORT_EMAIL = 'contact@futurezar.ai';
 export const PUBLIC_WEBSITE_DISPLAY = 'https://www.futurezar.ai';
 
 export const SENDER_IDENTITIES = {
   'no-reply': {
     alias: 'no-reply',
     name: 'FutureZar',
-    email: 'no-reply@thefuturezar.ai',
+    email: 'no-reply@futurezar.ai',
     replyTo: PUBLIC_SUPPORT_EMAIL,
     purpose: 'Automated system, verification, onboarding, password reset & meeting emails',
     mailboxNote: 'Sending identity (no-reply mailbox or verified domain sender in provider)',
@@ -29,7 +29,7 @@ export const SENDER_IDENTITIES = {
   contact: {
     alias: 'contact',
     name: 'FutureZar Support',
-    email: 'contact@thefuturezar.ai',
+    email: 'contact@futurezar.ai',
     replyTo: PUBLIC_SUPPORT_EMAIL,
     purpose: 'Public inquiries, contact acknowledgements & customer support',
     mailboxNote: 'Active monitored inbox/alias required on domain mail host',
@@ -37,8 +37,8 @@ export const SENDER_IDENTITIES = {
   finance: {
     alias: 'finance',
     name: 'FutureZar Finance',
-    email: 'finance@thefuturezar.ai',
-    replyTo: 'finance@thefuturezar.ai',
+    email: 'finance@futurezar.ai',
+    replyTo: 'finance@futurezar.ai',
     purpose: 'Withdrawal notifications, PAN/Bank verification alerts & finance escalations',
     mailboxNote: 'Active monitored finance inbox/alias required on domain mail host',
   },
@@ -1089,7 +1089,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       const rows = [
         referenceId ? { label: isHi ? 'संदर्भ आईडी' : 'Reference ID', value: referenceId } : null,
         statusLabel ? { label: isHi ? 'स्थिति' : 'Status', value: statusLabel } : null,
-        { label: isHi ? 'फाइनेंस सहायता' : 'Finance Desk', value: 'finance@thefuturezar.ai' },
+        { label: isHi ? 'फाइनेंस सहायता' : 'Finance Desk', value: 'finance@futurezar.ai' },
       ];
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Hello'} <strong>${escapeHtml(recipientName)}</strong>,</p>
         <p>${escapeHtml(summary)}</p>
@@ -1101,7 +1101,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
         summary,
         referenceId ? `Reference: ${referenceId}` : '',
         statusLabel ? `Status: ${statusLabel}` : '',
-        'Finance Desk: finance@thefuturezar.ai',
+        'Finance Desk: finance@futurezar.ai',
       ].filter(Boolean);
       break;
     }
@@ -1641,7 +1641,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
         { label: isHi ? 'विवरण' : 'Details', value: failureReason },
       ];
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Dear'} <strong>${escapeHtml(contactPerson)}</strong>,</p>
-        <p>${isHi ? 'आपके ऑर्डर के लिए भुगतान सत्यापित नहीं हो सका। आप अपने क्लाइंट पोर्टल से पुनः प्रयास कर सकते हैं या सहायता के लिए finance@thefuturezar.ai पर संपर्क करें।' : 'Payment for your order did not succeed and no dataset access has been activated. You may retry payment from your Client Portal or contact finance@thefuturezar.ai.'}</p>
+        <p>${isHi ? 'आपके ऑर्डर के लिए भुगतान सत्यापित नहीं हो सका। आप अपने क्लाइंट पोर्टल से पुनः प्रयास कर सकते हैं या सहायता के लिए finance@futurezar.ai पर संपर्क करें।' : 'Payment for your order did not succeed and no dataset access has been activated. You may retry payment from your Client Portal or contact finance@futurezar.ai.'}</p>
         ${renderDetailRowsHtml(rows)}`;
       textLines = [`${isHi ? 'नमस्ते' : 'Dear'} ${contactPerson},`, '', `Order: ${orderRef}`, `Amount: ${totalLabel}`, `Reason: ${failureReason}`];
       break;
@@ -1781,7 +1781,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
         { label: isHi ? 'कारण' : 'Reason', value: reason },
       ];
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Dear'} <strong>${escapeHtml(contactPerson)}</strong>,</p>
-        <p>${isHi ? 'नीचे दिए गए डेटासेट के लिए डाउनलोड एक्सेस निष्क्रिय कर दिया गया है। किसी भी प्रश्न के लिए contact@thefuturezar.ai पर संपर्क करें।' : 'Download access for the dataset below is no longer active. Please contact contact@thefuturezar.ai if you have questions.'}</p>
+        <p>${isHi ? 'नीचे दिए गए डेटासेट के लिए डाउनलोड एक्सेस निष्क्रिय कर दिया गया है। किसी भी प्रश्न के लिए contact@futurezar.ai पर संपर्क करें।' : 'Download access for the dataset below is no longer active. Please contact contact@futurezar.ai if you have questions.'}</p>
         ${renderDetailRowsHtml(rows)}`;
       textLines = [`${isHi ? 'नमस्ते' : 'Dear'} ${contactPerson},`, '', `Dataset Access Revoked: ${datasetTitle}. Reason: ${reason}`];
       break;
@@ -1806,7 +1806,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       ];
       if (remarks) rows.push({ label: isHi ? 'विवरण / टिप्पणी' : 'Remarks', value: remarks });
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Dear'} <strong>${escapeHtml(candidateName)}</strong>,</p>
-        <p>${isHi ? 'आपके PAN सत्यापन रिकॉर्ड की स्थिति अपडेट की गई है। सहायता के लिए finance@thefuturezar.ai पर संपर्क करें।' : 'Your PAN verification record has been updated. For assistance, contact finance@thefuturezar.ai.'}</p>
+        <p>${isHi ? 'आपके PAN सत्यापन रिकॉर्ड की स्थिति अपडेट की गई है। सहायता के लिए finance@futurezar.ai पर संपर्क करें।' : 'Your PAN verification record has been updated. For assistance, contact finance@futurezar.ai.'}</p>
         ${renderDetailRowsHtml(rows)}`;
       textLines = [`${isHi ? 'नमस्ते' : 'Dear'} ${candidateName},`, '', `PAN (${panMasked}) Status: ${kycStatus}`, remarks ? `Remarks: ${remarks}` : ''].filter(Boolean);
       break;
@@ -1831,7 +1831,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       ];
       if (remarks) rows.push({ label: isHi ? 'विवरण / टिप्पणी' : 'Remarks', value: remarks });
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Dear'} <strong>${escapeHtml(candidateName)}</strong>,</p>
-        <p>${isHi ? 'आपके बैंक खाते के सत्यापन की स्थिति अपडेट हो गई है। सहायता के लिए finance@thefuturezar.ai पर संपर्क करें।' : 'Your bank account verification record has been updated. For assistance, contact finance@thefuturezar.ai.'}</p>
+        <p>${isHi ? 'आपके बैंक खाते के सत्यापन की स्थिति अपडेट हो गई है। सहायता के लिए finance@futurezar.ai पर संपर्क करें।' : 'Your bank account verification record has been updated. For assistance, contact finance@futurezar.ai.'}</p>
         ${renderDetailRowsHtml(rows)}`;
       textLines = [`${isHi ? 'नमस्ते' : 'Dear'} ${candidateName},`, '', `Bank Account (${maskedAccountNumber}) Status: ${kycStatus}`, remarks ? `Remarks: ${remarks}` : ''].filter(Boolean);
       break;
@@ -1947,7 +1947,7 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
         { label: isHi ? 'विवरण' : 'Failure Reason', value: reason },
       ];
       bodyHtml = `<p>${isHi ? 'नमस्ते' : 'Dear'} <strong>${escapeHtml(candidateName)}</strong>,</p>
-        <p>${isHi ? 'आपका बैंक ट्रांसफर पूरा नहीं हो सका। हमारी फाइनेंस टीम स्थिति की जांच कर रही है या आप finance@thefuturezar.ai पर संपर्क कर सकते हैं।' : 'Your bank transfer could not be completed. Our Finance team is reviewing the failure and will reconcile or retry safely.'}</p>
+        <p>${isHi ? 'आपका बैंक ट्रांसफर पूरा नहीं हो सका। हमारी फाइनेंस टीम स्थिति की जांच कर रही है या आप finance@futurezar.ai पर संपर्क कर सकते हैं।' : 'Your bank transfer could not be completed. Our Finance team is reviewing the failure and will reconcile or retry safely.'}</p>
         ${renderDetailRowsHtml(rows)}`;
       textLines = [`${isHi ? 'नमस्ते' : 'Dear'} ${candidateName},`, '', `Payout Failed: ${withdrawalRef} (${amountLabel}). Reason: ${reason}`];
       break;

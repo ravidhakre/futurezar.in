@@ -1280,7 +1280,7 @@ export async function handleStage6CandidateFinanceRoutes({
           {
             ok: false,
             status: 'DUPLICATE_PAN_DETECTED',
-            message: 'This PAN is already associated with another FutureZar account. Contact finance@thefuturezar.ai if you believe this is an error.',
+            message: 'This PAN is already associated with another FutureZar account. Contact finance@futurezar.ai if you believe this is an error.',
           },
           409,
           request,

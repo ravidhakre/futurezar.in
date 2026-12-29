@@ -192,7 +192,7 @@ export async function requestContactEmailOtp({
       ok: false,
       delivered: false,
       status: 'WORKER_NOT_CONFIGURED',
-      message: 'Automated email OTP verification is not configured yet. Please email contact@thefuturezar.ai directly.',
+      message: 'Automated email OTP verification is not configured yet. Please email contact@futurezar.ai directly.',
     };
   }
 
@@ -280,7 +280,7 @@ export async function submitPublicContactInquiry({
       ok: false,
       delivered: false,
       status: 'WORKER_NOT_CONFIGURED',
-      message: 'Automated email dispatch is not configured yet. Please email contact@thefuturezar.ai directly.',
+      message: 'Automated email dispatch is not configured yet. Please email contact@futurezar.ai directly.',
     };
   }
 
@@ -316,7 +316,7 @@ export async function submitPublicContactInquiry({
       ok: false,
       delivered: false,
       status: 'NETWORK_ERROR',
-      message: 'Unable to reach FutureZar contact service right now. Please email contact@thefuturezar.ai directly.',
+      message: 'Unable to reach FutureZar contact service right now. Please email contact@futurezar.ai directly.',
     };
   }
 }

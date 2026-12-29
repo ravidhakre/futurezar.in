@@ -93,11 +93,11 @@ function makeVerifier(users) {
 }
 
 describe('Stage 2 — Email Templates, Escaping, Senders & Bilingual (en/hi) Coverage', () => {
-  it('defines the three canonical sender identities on thefuturezar.ai without admin@ exposure', () => {
-    expect(SENDER_IDENTITIES['no-reply'].email).toBe('no-reply@thefuturezar.ai');
-    expect(SENDER_IDENTITIES.contact.email).toBe('contact@thefuturezar.ai');
-    expect(SENDER_IDENTITIES.finance.email).toBe('finance@thefuturezar.ai');
-    expect(PUBLIC_SUPPORT_EMAIL).toBe('contact@thefuturezar.ai');
+  it('defines the three canonical sender identities on futurezar.ai without admin@ exposure', () => {
+    expect(SENDER_IDENTITIES['no-reply'].email).toBe('no-reply@futurezar.ai');
+    expect(SENDER_IDENTITIES.contact.email).toBe('contact@futurezar.ai');
+    expect(SENDER_IDENTITIES.finance.email).toBe('finance@futurezar.ai');
+    expect(PUBLIC_SUPPORT_EMAIL).toBe('contact@futurezar.ai');
     expect(Object.keys(EMAIL_TEMPLATE_CATALOG).length).toBeGreaterThanOrEqual(12);
   });
 
@@ -122,7 +122,7 @@ describe('Stage 2 — Email Templates, Escaping, Senders & Bilingual (en/hi) Cov
       const hiRendered = renderEmailTemplate({ templateKey: key, language: 'hi', variables: vars });
 
       expect(enRendered.html).toContain('Future<span style="color:#159BD7;">Zar</span>');
-      expect(enRendered.html).toContain('contact@thefuturezar.ai');
+      expect(enRendered.html).toContain('contact@futurezar.ai');
       expect(enRendered.text.length).toBeGreaterThan(20);
       expect(enRendered.subject).not.toMatch(/[\r\n]/);
 
@@ -245,7 +245,7 @@ describe('Stage 2 — Validation, Redaction, Retries, Idempotency & Provider Ada
     expect(first.delivered).toBe(true);
     expect(first.attemptCount).toBe(2);
     expect(first.messageId).toBe('re_msg_999');
-    expect(first.sender).toBe('FutureZar Finance <finance@thefuturezar.ai>');
+    expect(first.sender).toBe('FutureZar Finance <finance@futurezar.ai>');
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(sleepImpl).toHaveBeenCalledTimes(1);
 
@@ -558,7 +558,7 @@ describe('Stage 2 — Worker Email Routes Security, RBAC, Admin Controls & Rate 
       apiBaseUrl: '',
     });
     expect(unconfiguredContact.delivered).toBe(false);
-    expect(unconfiguredContact.message).toContain('contact@thefuturezar.ai');
+    expect(unconfiguredContact.message).toContain('contact@futurezar.ai');
   });
 
   it('enforces Contact Sales Enquiry Email OTP lifecycle, stores structured requirements, and blocks OTP replay', async () => {

@@ -349,9 +349,9 @@ export function AdminSystemConfigPanel({ onNotify }) {
               {(emailStatus?.senders?.length
                 ? emailStatus.senders
                 : [
-                    { alias: 'no-reply', email: 'no-reply@thefuturezar.ai', purpose: 'Automated system & auth emails' },
-                    { alias: 'contact', email: 'contact@thefuturezar.ai', purpose: 'Public inquiries & support' },
-                    { alias: 'finance', email: 'finance@thefuturezar.ai', purpose: 'Payouts, PAN/Bank & escalations' },
+                    { alias: 'no-reply', email: 'no-reply@futurezar.ai', purpose: 'Automated system & auth emails' },
+                    { alias: 'contact', email: 'contact@futurezar.ai', purpose: 'Public inquiries & support' },
+                    { alias: 'finance', email: 'finance@futurezar.ai', purpose: 'Payouts, PAN/Bank & escalations' },
                   ]
               ).map((sender) => {
                 const isDisabled = disabledSenders.includes(sender.alias);

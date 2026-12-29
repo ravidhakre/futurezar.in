@@ -280,7 +280,7 @@ export default function EmailTemplateStudio({
       return {
         subject: 'Preview Error',
         from: 'FutureZar',
-        replyTo: 'contact@thefuturezar.ai',
+        replyTo: 'contact@futurezar.ai',
         html: `<div style="padding:24px;font-family:sans-serif;color:#b91c1c;">${err?.message || 'Unable to render preview.'}</div>`,
         text: err?.message || 'Unable to render preview.',
       };
@@ -634,7 +634,7 @@ export default function EmailTemplateStudio({
                   </div>
                   <div className="truncate text-[11px] text-[#64748B]">
                     Template ID: <code className="font-mono text-[#16324F]">{activeStudio.templateKey}</code> • Sender:{' '}
-                    <span className="font-mono">{renderedPreview?.fromEmail || `${activeMeta?.defaultSenderAlias}@thefuturezar.ai`}</span>
+                    <span className="font-mono">{renderedPreview?.fromEmail || `${activeMeta?.defaultSenderAlias}@futurezar.ai`}</span>
                   </div>
                 </div>
               </div>

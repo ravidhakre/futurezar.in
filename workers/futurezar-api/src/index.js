@@ -1327,7 +1327,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
     const idempotencyBase = sanitizeEmailField(body.idempotencyKey || inquiryRef, 96);
 
-    // 1. Dispatch internal alert strictly to contact@thefuturezar.ai (never caller-supplied recipient!)
+    // 1. Dispatch internal alert strictly to contact@futurezar.ai (never caller-supplied recipient!)
     const adminNotifyRes = await dispatchTransactionalEmail({
       env,
       firestore: firestoreForHealth,

@@ -91,7 +91,7 @@ describe('FutureZar — Complete Email Template Design Studio Suite (41 Template
         });
         expect(rendered.html).toContain('<!doctype html>');
         expect(rendered.html).toContain('Future');
-        expect(rendered.html).toContain('contact@thefuturezar.ai');
+        expect(rendered.html).toContain('contact@futurezar.ai');
         expect(rendered.subject.length).toBeGreaterThan(3);
         expect(rendered.text.length).toBeGreaterThan(10);
       }

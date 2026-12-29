@@ -165,9 +165,9 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     }
   });
 
-  it('configures Footer with contact@thefuturezar.ai and all 5 social platforms safely disabled until genuine URLs exist', () => {
-    expect(PUBLIC_CONTACT_EMAIL).toBe('contact@thefuturezar.ai');
-    expect(PUBLIC_SITE_CONFIG.contactEmail).toBe('contact@thefuturezar.ai');
+  it('configures Footer with contact@futurezar.ai and all 5 social platforms safely disabled until genuine URLs exist', () => {
+    expect(PUBLIC_CONTACT_EMAIL).toBe('contact@futurezar.ai');
+    expect(PUBLIC_SITE_CONFIG.contactEmail).toBe('contact@futurezar.ai');
     expect(PUBLIC_SOCIAL_PLATFORMS.map((s) => s.label)).toEqual([
       'Instagram',
       'X',

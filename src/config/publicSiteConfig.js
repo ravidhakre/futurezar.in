@@ -2,12 +2,12 @@
  * FutureZar — Public Website Non-Secret Site Configuration
  *
  * Centralizes public contact email, website URL, and social platform definitions.
- * - Uses `contact@thefuturezar.ai` for all public-facing inquiries (never internal admin emails).
+ * - Uses `contact@futurezar.ai` for all public-facing inquiries (never internal admin emails).
  * - Social URLs remain empty (`''`) until genuine official FutureZar social links are provided
  *   or managed from the Admin Panel in a later phase — never invent placeholder URLs.
  */
 
-export const PUBLIC_CONTACT_EMAIL = 'contact@thefuturezar.ai';
+export const PUBLIC_CONTACT_EMAIL = 'contact@futurezar.ai';
 export const PUBLIC_WEBSITE_URL = 'https://www.futurezar.ai';
 
 export const PUBLIC_SOCIAL_PLATFORMS = [
