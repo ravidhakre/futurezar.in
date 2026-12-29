@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -7,6 +7,7 @@ import {
   FileBarChart2,
   LayoutDashboard,
   Lock,
+  MailPlus,
   PlayCircle,
   UserCheck,
 } from 'lucide-react';
@@ -29,15 +30,14 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
-const NAV_GROUPS = [
-  {
-    title: 'HR WORKSPACE',
-    items: [
-      { id: 'overview', label: 'My Assigned Candidates', icon: LayoutDashboard },
-      { id: 'tasks', label: 'Assigned Tasks', icon: ClipboardList },
-      { id: 'history', label: 'Assignment History', icon: FileBarChart2 },
-    ],
-  },
+const StaffInvitationsWorkspace = lazy(() =>
+  import('../superadmin/StaffAndRolesPanel').then((m) => ({ default: m.StaffInvitationsWorkspace }))
+);
+
+const BASE_NAV_ITEMS = [
+  { id: 'overview', label: 'My Assigned Candidates', icon: LayoutDashboard },
+  { id: 'tasks', label: 'Assigned Tasks', icon: ClipboardList },
+  { id: 'history', label: 'Assignment History', icon: FileBarChart2 },
 ];
 
 const INITIAL_DATA = {
@@ -50,7 +50,26 @@ const INITIAL_DATA = {
 export default function HrDashboard() {
   useDocumentTitle('HR Executive Portal');
   const { user, role, staffProfile } = useAuth();
-  const isAllHr = ['super_admin', 'admin', 'hr', 'hr_manager'].includes(normalizeRole(role) || '');
+  const normalizedRole = normalizeRole(role) || '';
+  const isAllHr = ['super_admin', 'admin', 'hr', 'hr_manager'].includes(normalizedRole);
+  const canInviteStaff =
+    normalizedRole === 'super_admin' ||
+    (staffProfile?.status === 'ACTIVE' &&
+      (normalizeRole(staffProfile?.staffRole || '') === 'hr_manager' ||
+        (Array.isArray(staffProfile?.permissions) && staffProfile.permissions.includes('staff.invite'))));
+
+  const navGroups = useMemo(
+    () => [
+      {
+        title: 'HR WORKSPACE',
+        items: [
+          ...BASE_NAV_ITEMS,
+          ...(canInviteStaff ? [{ id: 'staff_invitations', label: 'Staff Invitations', icon: MailPlus }] : []),
+        ],
+      },
+    ],
+    [canInviteStaff]
+  );
 
   const [activeTab, setActiveTab] = useState('overview');
   const [selected, setSelected] = useState(null);
@@ -198,7 +217,7 @@ export default function HrDashboard() {
         subtitle: `${staffProfile?.designation || 'HR Executive'} • ${staffProfile?.department || 'Human Resources'}`,
         email: user?.email || '',
       }}
-      navGroups={NAV_GROUPS}
+      navGroups={navGroups}
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       syncStatus={syncStatus}
@@ -295,6 +314,12 @@ export default function HrDashboard() {
             searchableKeys={['candidateName', 'note']}
           />
         </div>
+      )}
+
+      {activeTab === 'staff_invitations' && canInviteStaff && (
+        <Suspense fallback={<div className="p-6 text-xs text-[#64748B]">Loading Staff Invitations...</div>}>
+          <StaffInvitationsWorkspace onNotify={(msg) => setToast(msg)} />
+        </Suspense>
       )}
 
       <Modal

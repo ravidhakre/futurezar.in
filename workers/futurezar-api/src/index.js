@@ -103,6 +103,10 @@ import {
   handleStage6CandidateFinanceRoutes,
 } from './candidateFinanceService.js';
 import { handleStage7AdminCommandCenterRoutes } from './adminCommandCenterService.js';
+import {
+  handleStaffInvitationAdminRoutes,
+  handleStaffInvitationPublicRoutes,
+} from './staffInvitationService.js';
 
 const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -1504,6 +1508,28 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     });
   }
 
+  // ==========================================================================
+  // A1H. Public Staff Invitation Token Validation, OTP & Acceptance Routes
+  //      (Token-Bound & Rate-Limited — NEVER Public Self-Registration)
+  // ==========================================================================
+  if (
+    pathname === '/api/staff-invitations/validate' ||
+    pathname === '/api/staff-invitations/otp/request' ||
+    pathname === '/api/staff-invitations/accept'
+  ) {
+    const staffInvPubRes = await handleStaffInvitationPublicRoutes({
+      method,
+      pathname,
+      request,
+      env,
+      deps,
+      firestore: firestoreForHealth,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (staffInvPubRes) return staffInvPubRes;
+  }
+
   // All remaining endpoints require Firebase ID token authentication + verified email
   let caller;
   try {
@@ -1545,6 +1571,24 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   const finishB2Multipart = deps.completeB2MultipartUpload || completeB2MultipartUpload;
   const cancelB2Multipart = deps.abortB2MultipartUpload || abortB2MultipartUpload;
   const now = deps.now instanceof Date ? deps.now : new Date();
+
+  // ==========================================================================
+  // A2-INV. Authenticated Staff Invitations Management (`/api/staff-invitations*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/staff-invitations')) {
+    const staffInvAdminRes = await handleStaffInvitationAdminRoutes({
+      method,
+      pathname,
+      request,
+      env,
+      deps,
+      caller,
+      firestore,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (staffInvAdminRes) return staffInvAdminRes;
+  }
 
   // ==========================================================================
   // A2. GET /api/upload-policy — Authoritative Active Upload Limit for Signed-In Users

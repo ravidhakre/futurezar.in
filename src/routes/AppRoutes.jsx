@@ -30,6 +30,7 @@ const RegisterPage = lazy(() => import('../pages/auth/RegisterPage'));
 const ForgotPasswordPage = lazy(() => import('../pages/auth/ForgotPasswordPage'));
 const ResetPasswordPage = lazy(() => import('../pages/auth/ResetPasswordPage'));
 const VerifyEmailPage = lazy(() => import('../pages/auth/VerifyEmailPage'));
+const StaffInviteAcceptPage = lazy(() => import('../pages/auth/StaffInviteAcceptPage'));
 
 const CandidatePortal = lazy(() => import('../pages/candidate/CandidatePortal'));
 const VendorDashboard = lazy(() => import('../pages/vendor/VendorDashboard'));
@@ -109,6 +110,7 @@ export default function AppRoutes() {
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/staff-invite" element={<StaffInviteAcceptPage />} />
       </Route>
 
       {/* Candidate Portal — All 17 Protected Routes */}

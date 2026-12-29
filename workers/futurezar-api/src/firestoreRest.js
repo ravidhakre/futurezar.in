@@ -207,6 +207,113 @@ export async function generateFirebaseEmailActionLink({
   return String(data.oobLink);
 }
 
+async function getIdentityToolkitAccessToken({ env = {}, fetchImpl = fetch, nowSec = Math.floor(Date.now() / 1000) }) {
+  const cfg = getFirebaseServiceAccountConfig(env);
+  if (!cfg.configured) {
+    throw Object.assign(new Error('Firebase service account is not configured.'), {
+      code: 'FIREBASE_NOT_CONFIGURED',
+      httpStatus: 503,
+    });
+  }
+  if (!cachedIdentityToken || nowSec >= cachedIdentityTokenExpirySec - 60) {
+    const minted = await mintScopedGoogleAccessToken({
+      clientEmail: cfg.clientEmail,
+      privateKey: cfg.privateKey,
+      scope: IDENTITY_TOOLKIT_SCOPE,
+      fetchImpl,
+      nowSec,
+    });
+    cachedIdentityToken = minted.accessToken;
+    cachedIdentityTokenExpirySec = minted.expirySec;
+  }
+  return { token: cachedIdentityToken, projectId: cfg.projectId };
+}
+
+/**
+ * Looks up an existing Firebase Auth account by email using Identity Toolkit REST API.
+ * Returns `{ exists: true, uid, email, displayName, emailVerified }` or `{ exists: false }`.
+ */
+export async function lookupFirebaseUserByEmail({ env = {}, email = '', fetchImpl = fetch }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return { exists: false };
+  const { token, projectId } = await getIdentityToolkitAccessToken({ env, fetchImpl });
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`;
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ email: [cleanEmail] }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw Object.assign(new Error(data?.error?.message || 'Unable to look up Firebase Auth user.'), {
+      code: 'AUTH_LOOKUP_FAILED',
+      httpStatus: resp.status || 502,
+    });
+  }
+  const user = Array.isArray(data.users) ? data.users[0] : null;
+  if (!user || !user.localId) return { exists: false };
+  return {
+    exists: true,
+    uid: String(user.localId),
+    email: String(user.email || cleanEmail).toLowerCase(),
+    displayName: String(user.displayName || ''),
+    emailVerified: Boolean(user.emailVerified),
+  };
+}
+
+/**
+ * Creates a brand-new Firebase Auth user via Identity Toolkit REST API (Spark-compatible,
+ * zero Node-only Admin SDK required). Called ONLY after server-side staff invitation token validation.
+ */
+export async function createFirebaseAuthUser({
+  env = {},
+  email = '',
+  password = '',
+  displayName = '',
+  emailVerified = false,
+  fetchImpl = fetch,
+}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const { token, projectId } = await getIdentityToolkitAccessToken({ env, fetchImpl });
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts`;
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      email: cleanEmail,
+      password: String(password || ''),
+      displayName: String(displayName || '').trim().slice(0, 120),
+      emailVerified: Boolean(emailVerified),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.localId) {
+    const rawMsg = String(data?.error?.message || '');
+    const isDuplicate = rawMsg.includes('EMAIL_EXISTS');
+    throw Object.assign(
+      new Error(isDuplicate ? 'An account with this email already exists.' : rawMsg || 'Unable to create Firebase Auth account.'),
+      {
+        code: isDuplicate ? 'EMAIL_EXISTS' : 'AUTH_CREATE_FAILED',
+        httpStatus: isDuplicate ? 409 : resp.status || 502,
+      }
+    );
+  }
+  return {
+    uid: String(data.localId),
+    email: cleanEmail,
+    displayName: String(displayName || '').trim(),
+    emailVerified: Boolean(emailVerified),
+  };
+}
+
 async function mintGoogleAccessToken({ clientEmail, privateKey, fetchImpl = fetch, nowSec = Math.floor(Date.now() / 1000) }) {
   if (cachedAccessToken && nowSec < cachedTokenExpirySec - 60) {
     return cachedAccessToken;

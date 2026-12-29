@@ -105,6 +105,33 @@ export const EMAIL_TEMPLATE_CATALOG = {
     languagesImplemented: ['en', 'hi'],
     requiredVars: ['fullName', 'otpCode', 'expiresMinutes'],
   },
+  staff_invitation: {
+    key: 'staff_invitation',
+    label: 'Staff Onboarding Invitation',
+    category: 'staff_onboarding',
+    defaultSenderAlias: 'no-reply',
+    accessLevel: 'system_or_admin',
+    languagesImplemented: ['en', 'hi'],
+    requiredVars: ['fullName', 'designation', 'department', 'inviteUrl', 'expiresAtLabel'],
+  },
+  staff_invitation_otp: {
+    key: 'staff_invitation_otp',
+    label: 'Staff Invitation Email Verification OTP',
+    category: 'staff_onboarding',
+    defaultSenderAlias: 'no-reply',
+    accessLevel: 'system_or_admin',
+    languagesImplemented: ['en', 'hi'],
+    requiredVars: ['fullName', 'otpCode', 'expiresMinutes'],
+  },
+  staff_invitation_accepted: {
+    key: 'staff_invitation_accepted',
+    label: 'Staff Account Activated Confirmation',
+    category: 'staff_onboarding',
+    defaultSenderAlias: 'no-reply',
+    accessLevel: 'system_or_admin',
+    languagesImplemented: ['en', 'hi'],
+    requiredVars: ['fullName', 'designation', 'department', 'portalUrl'],
+  },
   contact_inquiry_acknowledgement: {
     key: 'contact_inquiry_acknowledgement',
     label: 'Contact Inquiry Acknowledgement',
@@ -818,6 +845,114 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       textLines = isHi
         ? [`नमस्ते ${contactPerson},`, '', `${companyName} के लिए आपका क्लाइंट आवेदन (${applicationRef}) प्राप्त हुआ।`, `स्थिति देखें: ${statusUrl}`]
         : [`Dear ${contactPerson},`, '', `Your Client application (${applicationRef}) for ${companyName} has been received.`, `Track status: ${statusUrl}`];
+      break;
+    }
+
+    case 'staff_invitation': {
+      const fullName = sanitizeField(vars.fullName, 120);
+      const designation = sanitizeField(vars.designation, 120);
+      const department = sanitizeField(vars.department, 120);
+      const invitedByName = sanitizeField(vars.invitedByName || 'FutureZar Administration', 120);
+      const expiresAtLabel = sanitizeField(vars.expiresAtLabel, 80);
+      const inviteUrl = requireSafeUrl(vars.inviteUrl, 'inviteUrl', true);
+      subject = isHi
+        ? 'FutureZar AI — स्टाफ ऑनबोर्डिंग आमंत्रण'
+        : 'FutureZar AI — You Are Invited to Join the Staff Team';
+      badge = isHi ? 'आधिकारिक स्टाफ आमंत्रण' : 'Official Staff Invitation';
+      badgeBg = '#EAF7FF';
+      badgeColor = '#0E76A8';
+      heading = isHi
+        ? 'FutureZar AI स्टाफ पोर्टल पर आपका स्वागत है'
+        : 'You Have Been Invited to FutureZar Staff Portal';
+      const rows = [
+        { label: isHi ? 'पदनाम (Designation)' : 'Designation', value: designation },
+        { label: isHi ? 'विभाग (Department)' : 'Department', value: department },
+        { label: isHi ? 'आमंत्रितकर्ता' : 'Invited By', value: invitedByName },
+        { label: isHi ? 'आमंत्रण समाप्ति' : 'Invitation Expires', value: expiresAtLabel },
+      ];
+      bodyHtml = isHi
+        ? `<p style="margin:0 0 12px;">नमस्ते <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">आपको <strong>FutureZar AI</strong> में <strong>${escapeHtml(designation)}</strong> (${escapeHtml(department)}) के रूप में शामिल होने के लिए आमंत्रित किया गया है। अपना पासवर्ड सेट करने और खाता सक्रिय करने के लिए नीचे क्लिक करें।</p>
+           ${renderDetailRowsHtml(rows)}
+           ${renderCtaButtonHtml('आमंत्रण स्वीकार करें', inviteUrl, '#FF8A35')}
+           ${renderFallbackLinkBoxHtml(inviteUrl, 'hi')}
+           <p style="margin:0;font-size:12px;color:#64748B;">यह एक-बार उपयोग आमंत्रण केवल आपके ईमेल पते के लिए मान्य है और हस्तांतरणीय नहीं है।</p>`
+        : `<p style="margin:0 0 12px;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">You have been invited to join <strong>FutureZar AI</strong> as <strong>${escapeHtml(designation)}</strong> in the <strong>${escapeHtml(department)}</strong> department. Click below to verify your email, set your password, and activate your staff access.</p>
+           ${renderDetailRowsHtml(rows)}
+           ${renderCtaButtonHtml('Accept Staff Invitation', inviteUrl, '#FF8A35')}
+           ${renderFallbackLinkBoxHtml(inviteUrl, 'en')}
+           <p style="margin:0;font-size:12px;color:#64748B;">This single-use invitation is strictly bound to your email address and cannot be transferred to another email.</p>`;
+      textLines = isHi
+        ? [`नमस्ते ${fullName},`, '', `FutureZar AI में ${designation} (${department}) के रूप में शामिल होने के लिए लिंक खोलें:`, inviteUrl, '', `समाप्ति: ${expiresAtLabel}`]
+        : [`Hello ${fullName},`, '', `You have been invited to join FutureZar AI as ${designation} (${department}). Open this link to accept:`, inviteUrl, '', `Expires: ${expiresAtLabel}`];
+      break;
+    }
+
+    case 'staff_invitation_otp': {
+      const fullName = sanitizeField(vars.fullName || 'Team Member', 120);
+      const otpCode = String(vars.otpCode || '').replace(/[^0-9]/g, '').slice(0, 8);
+      const expiresMinutes = sanitizeField(String(vars.expiresMinutes || '10'), 16);
+      subject = isHi
+        ? 'FutureZar AI — स्टाफ आमंत्रण ईमेल सत्यापन कोड'
+        : 'FutureZar AI — Staff Invitation Email Verification Code';
+      badge = isHi ? 'स्टाफ ईमेल सत्यापन' : 'Staff Email Verification';
+      badgeBg = '#EAF7FF';
+      badgeColor = '#0E76A8';
+      heading = isHi ? 'अपना स्टाफ आमंत्रण ईमेल सत्यापित करें' : 'Verify Your Invited Email Address';
+      bodyHtml = isHi
+        ? `<p style="margin:0 0 12px;">नमस्ते <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">अपना FutureZar स्टाफ खाता सक्रिय करने के लिए नीचे दिया गया 6-अंकीय सत्यापन कोड दर्ज करें:</p>
+           <div style="margin:18px 0;padding:18px;border-radius:12px;background:#F5F8FA;border:2px dashed #159BD7;text-align:center;">
+             <div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#16324F;font-family:monospace;">${escapeHtml(otpCode)}</div>
+           </div>
+           <p style="margin:0;font-size:12px;color:#64748B;">यह कोड <strong>${escapeHtml(expiresMinutes)} मिनट</strong> में समाप्त हो जाएगा। कृपया इसे किसी के साथ साझा न करें।</p>`
+        : `<p style="margin:0 0 12px;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">Enter the 6-digit verification code below to confirm your invited email address and complete your FutureZar staff onboarding:</p>
+           <div style="margin:18px 0;padding:18px;border-radius:12px;background:#F5F8FA;border:2px dashed #159BD7;text-align:center;">
+             <div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#16324F;font-family:monospace;">${escapeHtml(otpCode)}</div>
+           </div>
+           <p style="margin:0;font-size:12px;color:#64748B;">This single-use code expires in <strong>${escapeHtml(expiresMinutes)} minutes</strong>. Never share this code with anyone.</p>`;
+      textLines = [
+        `Hello ${fullName},`,
+        '',
+        `Your FutureZar staff onboarding verification code: ${otpCode}`,
+        `Expires in ${expiresMinutes} minutes.`,
+      ];
+      break;
+    }
+
+    case 'staff_invitation_accepted': {
+      const fullName = sanitizeField(vars.fullName, 120);
+      const designation = sanitizeField(vars.designation, 120);
+      const department = sanitizeField(vars.department, 120);
+      const portalUrl = requireSafeUrl(vars.portalUrl || `${PUBLIC_WEBSITE_DISPLAY}/login`, 'portalUrl', false);
+      subject = isHi
+        ? 'FutureZar AI — आपका स्टाफ खाता सक्रिय हो गया है'
+        : 'FutureZar AI — Your Staff Account Is Now Active';
+      badge = isHi ? 'खाता सक्रिय' : 'Staff Account Active';
+      badgeBg = '#ECFDF5';
+      badgeColor = '#047857';
+      heading = isHi ? 'आपका FutureZar स्टाफ खाता सक्रिय हो गया है' : 'Your FutureZar Staff Workspace Is Active';
+      const rows = [
+        { label: isHi ? 'पदनाम' : 'Designation', value: designation },
+        { label: isHi ? 'विभाग' : 'Department', value: department },
+      ];
+      bodyHtml = isHi
+        ? `<p style="margin:0 0 12px;">नमस्ते <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">आपका आमंत्रण सफलतापूर्वक सत्यापित हो गया है और आपका FutureZar स्टाफ खाता अब सक्रिय है।</p>
+           ${renderDetailRowsHtml(rows)}
+           ${renderCtaButtonHtml('स्टाफ पोर्टल पर साइन इन करें', portalUrl, '#159BD7')}`
+        : `<p style="margin:0 0 12px;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p style="margin:0 0 14px;">Your staff invitation has been verified and your FutureZar AI workspace is now active. Sign in with your verified email and password to begin.</p>
+           ${renderDetailRowsHtml(rows)}
+           ${renderCtaButtonHtml('Sign In to Staff Portal', portalUrl, '#159BD7')}`;
+      textLines = [
+        `Hello ${fullName},`,
+        '',
+        `Your FutureZar staff account (${designation}, ${department}) is now active.`,
+        `Sign in: ${portalUrl}`,
+      ];
       break;
     }
 

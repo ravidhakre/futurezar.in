@@ -37,6 +37,7 @@ export const DEFAULT_PERMISSION_CATALOG = [
   { key: 'tasks.assign', label: 'Create, Assign & Review Tasks (Super Admin)' },
   { key: 'teams.view_own', label: 'View Own Team Members & Allocation' },
   { key: 'teams.manage', label: 'Create & Manage Teams (Super Admin)' },
+  { key: 'staff.invite', label: 'Invite New Staff Members (Authorized HR)' },
   { key: 'staff.manage', label: 'Create, Activate & Configure Staff (Super Admin)' },
   { key: 'roles.manage', label: 'Create Custom Roles & Permissions (Super Admin)' },
   { key: 'reports.upload', label: 'Upload & Import Excel/CSV Work Reports' },
