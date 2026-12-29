@@ -21,7 +21,7 @@ import {
 import Logo from '../common/Logo';
 import LiveStatusBadge from '../common/LiveStatusBadge';
 import { useAuth } from '../../context/AuthContext';
-import { findNavBreadcrumb } from '../../lib/adminNavigationConfig';
+import { findNavBreadcrumb, resolvePrimaryNavTabId } from '../../lib/adminNavigationConfig';
 
 const ROLE_SWITCHER_OPTIONS = [
   { id: 'candidate', label: 'Candidate Portal', path: '/candidate/dashboard' },
@@ -185,6 +185,7 @@ export default function DashboardShell({
   }, [navGroups]);
 
   const breadcrumb = useMemo(() => findNavBreadcrumb(navGroups, activeTab), [navGroups, activeTab]);
+  const highlightedTabId = useMemo(() => resolvePrimaryNavTabId(activeTab), [activeTab]);
 
   // Auto-expand the category containing the active tab & track recently visited menus
   useEffect(() => {
@@ -519,7 +520,9 @@ export default function DashboardShell({
             const catKey = group.id || group.title || 'default';
             const accent = CATEGORY_ACCENT_STYLES[group.accent || 'default'] || CATEGORY_ACCENT_STYLES.default;
             const CategoryIcon = group.icon;
-            const hasActiveChild = (group.items || []).some((it) => it.id === activeTab);
+            const hasActiveChild = (group.items || []).some(
+              (it) => it.id === activeTab || it.id === highlightedTabId
+            );
             const isOpen =
               !enableCommandNavigation || Boolean(normalizedSearch) || Boolean(openCategories[catKey]);
 
@@ -605,7 +608,7 @@ export default function DashboardShell({
                   >
                     {(group.items || []).map((item) => {
                       const Icon = item.icon;
-                      const isActive = activeTab === item.id;
+                      const isActive = activeTab === item.id || highlightedTabId === item.id;
                       const isPinned = pinnedIds.includes(item.id);
                       const showSectionHeader =
                         enableCommandNavigation && expanded && item.section && item.section !== lastSection;

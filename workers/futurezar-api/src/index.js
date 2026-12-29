@@ -1716,74 +1716,88 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         addDocs(recent, primaryCol);
       }
     } else {
-      const qLower = rawQ.toLowerCase();
-      const qTitle = toTitlePrefix(rawQ);
-      const digitsOnly = rawQ.replace(/\D/g, '');
+      const cleanQ = rawQ.replace(/\s+/g, ' ');
+      const qLower = cleanQ.toLowerCase();
+      const qTitle = toTitlePrefix(cleanQ);
+      const digitsOnly = cleanQ.replace(/\D/g, '');
+      const looksLikeEmail = cleanQ.includes('@');
+      const looksLikePhone =
+        !looksLikeEmail &&
+        digitsOnly.length >= 3 &&
+        (/^[\d+\-\s()]+$/.test(cleanQ) || digitsOnly.length >= 6);
+      const looksLikeCandidateId = !looksLikeEmail && /^(fz|cand)[-_a-z0-9]{1,}$/i.test(cleanQ);
       const tasks = [];
 
-      // 1. Direct O(1) lookup by UID / Doc ID
-      if (rawQ.length >= 6 && !rawQ.includes(' ')) {
+      // Smart query routing: run ONLY the targeted indexed queries matching input shape
+      // (cuts Firestore RPCs per keystroke from ~12 down to 2-4!)
+      if (looksLikeEmail) {
         tasks.push(
-          firestore.getDoc('candidates', rawQ).then((d) => (d ? addDocs([d], 'candidates') : null)).catch(() => null)
+          runPrefixQuery('candidates', 'email', qLower, limit).then((r) => addDocs(r, 'candidates'))
         );
         if (searchType === 'users') {
           tasks.push(
-            firestore.getDoc('users', rawQ).then((d) => (d ? addDocs([d], 'users') : null)).catch(() => null)
+            runPrefixQuery('users', 'email', qLower, limit).then((r) => addDocs(r, 'users'))
           );
         }
-      }
-
-      // 2. Indexed Email prefix lookup (O(log N) across 1,000,000+ docs)
-      tasks.push(
-        runPrefixQuery('candidates', 'email', qLower, limit).then((r) => addDocs(r, 'candidates'))
-      );
-      if (searchType === 'users') {
-        tasks.push(
-          runPrefixQuery('users', 'email', qLower, limit).then((r) => addDocs(r, 'users'))
-        );
-      }
-
-      // 3. Indexed Name prefix lookups (exact case + Title-Case for both candidates & users)
-      tasks.push(
-        runPrefixQuery('candidates', 'fullName', qTitle, limit).then((r) => addDocs(r, 'candidates'))
-      );
-      if (rawQ !== qTitle) {
-        tasks.push(
-          runPrefixQuery('candidates', 'fullName', rawQ, limit).then((r) => addDocs(r, 'candidates'))
-        );
-      }
-      if (searchType === 'users') {
-        tasks.push(
-          runPrefixQuery('users', 'displayName', qTitle, limit).then((r) => addDocs(r, 'users'))
-        );
-        if (rawQ !== qTitle) {
-          tasks.push(
-            runPrefixQuery('users', 'displayName', rawQ, limit).then((r) => addDocs(r, 'users'))
-          );
-        }
-      }
-
-      // 4. Indexed Mobile / Candidate ID lookups when query has digits or ID prefix
-      if (digitsOnly.length >= 3) {
-        tasks.push(
-          runPrefixQuery('candidates', 'mobile', rawQ, limit).then((r) => addDocs(r, 'candidates'))
-        );
+      } else if (looksLikePhone) {
         tasks.push(
           runPrefixQuery('candidates', 'nationalMobile', digitsOnly, limit).then((r) => addDocs(r, 'candidates'))
         );
         tasks.push(
-          runPrefixQuery('candidates', 'mobileE164', rawQ.startsWith('+') ? rawQ : `+91${digitsOnly}`, limit).then((r) => addDocs(r, 'candidates'))
+          runPrefixQuery('candidates', 'mobile', cleanQ, limit).then((r) => addDocs(r, 'candidates'))
+        );
+        tasks.push(
+          runPrefixQuery('candidates', 'mobileE164', cleanQ.startsWith('+') ? cleanQ : `+91${digitsOnly}`, limit).then((r) => addDocs(r, 'candidates'))
         );
         if (searchType === 'users') {
           tasks.push(
-            runPrefixQuery('users', 'mobile', rawQ, limit).then((r) => addDocs(r, 'users'))
+            runPrefixQuery('users', 'mobile', cleanQ, limit).then((r) => addDocs(r, 'users'))
           );
         }
-      }
-      if (/^[a-z0-9_-]{3,}$/i.test(rawQ)) {
+      } else if (looksLikeCandidateId) {
         tasks.push(
-          runPrefixQuery('candidates', 'candidateId', rawQ.toUpperCase(), limit).then((r) => addDocs(r, 'candidates'))
+          runPrefixQuery('candidates', 'candidateId', cleanQ.toUpperCase(), limit).then((r) => addDocs(r, 'candidates'))
         );
+      } else {
+        // Name / partial keyword search + direct O(1) ID check for long spaceless tokens
+        if (cleanQ.length >= 12 && !cleanQ.includes(' ')) {
+          tasks.push(
+            firestore.getDoc('candidates', cleanQ).then((d) => (d ? addDocs([d], 'candidates') : null)).catch(() => null)
+          );
+          if (searchType === 'users') {
+            tasks.push(
+              firestore.getDoc('users', cleanQ).then((d) => (d ? addDocs([d], 'users') : null)).catch(() => null)
+            );
+          }
+        }
+        tasks.push(
+          runPrefixQuery('candidates', 'fullName', qTitle, limit).then((r) => addDocs(r, 'candidates'))
+        );
+        if (cleanQ !== qTitle) {
+          tasks.push(
+            runPrefixQuery('candidates', 'fullName', cleanQ, limit).then((r) => addDocs(r, 'candidates'))
+          );
+        }
+        if (!cleanQ.includes(' ')) {
+          tasks.push(
+            runPrefixQuery('candidates', 'email', qLower, limit).then((r) => addDocs(r, 'candidates'))
+          );
+        }
+        if (searchType === 'users') {
+          tasks.push(
+            runPrefixQuery('users', 'displayName', qTitle, limit).then((r) => addDocs(r, 'users'))
+          );
+          if (cleanQ !== qTitle) {
+            tasks.push(
+              runPrefixQuery('users', 'displayName', cleanQ, limit).then((r) => addDocs(r, 'users'))
+            );
+          }
+          if (!cleanQ.includes(' ')) {
+            tasks.push(
+              runPrefixQuery('users', 'email', qLower, limit).then((r) => addDocs(r, 'users'))
+            );
+          }
+        }
       }
 
       await Promise.all(tasks);

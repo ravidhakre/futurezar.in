@@ -821,6 +821,7 @@ export default function SuperAdminDashboard() {
         <Suspense fallback={<PanelLoadingFallback label="Loading Staff Management..." />}>
           <StaffManagementPanel
             users={workspace.users}
+            candidates={workspace.candidates}
             staff={workspace.staff}
             teams={workspace.teams}
             tasks={workspace.tasks}

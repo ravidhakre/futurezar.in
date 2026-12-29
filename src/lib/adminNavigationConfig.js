@@ -6,9 +6,7 @@ import {
   Briefcase,
   Building2,
   Calendar,
-  CheckCircle2,
   ClipboardCheck,
-  Clock,
   CreditCard,
   Database,
   FileBarChart2,
@@ -20,15 +18,11 @@ import {
   History,
   IndianRupee,
   KeyRound,
-  Landmark,
   LayoutDashboard,
   LifeBuoy,
   Lock,
   Mail,
-  MailPlus,
   MessageSquare,
-  Receipt,
-  RotateCcw,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -38,7 +32,6 @@ import {
   User,
   UserCheck,
   UserCog,
-  UserX,
   Users,
   UsersRound,
   Video,
@@ -87,6 +80,23 @@ export const LEGACY_ADMIN_TAB_IDS = Object.freeze([
   'account-management',
 ]);
 
+/**
+ * Maps internal-tab deep-link aliases (used by KPI cards, URLs, and Pending Approvals)
+ * back to their canonical primary sidebar item so breadcrumbs and active highlighting
+ * stay accurate without repeating internal tabs in the main sidebar.
+ */
+export const TAB_ALIAS_TO_PRIMARY = Object.freeze({
+  'candidates-pending': { primaryId: 'candidates', label: 'Verification & Profile Review' },
+  'candidates-suspended': { primaryId: 'candidates', label: 'Suspended / Blocked Candidates' },
+  'staff-invite': { primaryId: 'staff', label: 'Add / Invite Staff' },
+  'careers-applications': { primaryId: 'careers', label: 'Recruitment Applications' },
+  'vendors-applications': { primaryId: 'vendors', label: 'Vendor Applications' },
+  'finance-ledger': { primaryId: 'finance', label: 'Payout & Ledger History' },
+  'payments-refunds': { primaryId: 'payments-access', label: 'Refunds & Adjustments' },
+  'payments-gateway': { primaryId: 'payments-access', label: 'Payment Gateway Settings' },
+  'kyc-bank': { primaryId: 'kyc', label: 'Candidate Bank Verification' },
+});
+
 function fmtBadge(n) {
   const count = Number(n || 0);
   if (!Number.isFinite(count) || count <= 0) return null;
@@ -95,21 +105,24 @@ function fmtBadge(n) {
 
 /**
  * Builds the 8-Category Enterprise Admin Command Center navigation tree.
- * Every existing menu (34/34) is preserved under its canonical category and
- * supplemented with targeted deep-link submenus that open real working modules.
+ * - Preserves 100% (34/34) of all legacy Super Admin tab IDs.
+ * - Keeps ONE primary sidebar entry per module (internal tabs stay inside panels).
+ * - Keeps In-house Projects and Client Projects clearly separated.
  */
 export function buildAdminNavGroups(counts = {}) {
   const pendingCandidates = Number(counts.pendingCandidates || 0);
   const pendingKyc = Number(counts.pendingKyc || 0);
   const pendingSupport = Number(counts.pendingSupport || 0);
   const unmatchedReports = Number(counts.unmatchedReports || 0);
+  const pendingVendors = Number(counts.pendingVendors || 0);
+  const pendingCorporate = Number(counts.pendingCorporate || 0);
   const totalPendingApprovals =
     pendingCandidates +
     pendingKyc +
     pendingSupport +
     unmatchedReports +
-    Number(counts.pendingVendors || 0) +
-    Number(counts.pendingCorporate || 0);
+    pendingVendors +
+    pendingCorporate;
 
   return [
     // =========================================================================
@@ -158,81 +171,65 @@ export function buildAdminNavGroups(counts = {}) {
       defaultOpen: true,
       badge: fmtBadge(pendingCandidates),
       items: [
-        // Candidate Management
         {
           id: 'candidates',
-          label: 'All Candidates',
-          section: 'Candidate Management',
+          label: 'Candidate Management',
+          section: 'Candidates',
           icon: UserCheck,
-          keywords: ['contributors', 'candidates', 'assignments', 'performance', 'directory'],
-        },
-        {
-          id: 'candidates-pending',
-          label: 'Verification & Profile Review',
-          section: 'Candidate Management',
-          icon: Clock,
           badge: fmtBadge(pendingCandidates),
-          keywords: ['pending verification', 'candidate applications', 'profile review', 'onboarding'],
+          keywords: [
+            'candidates',
+            'contributors',
+            'pending verification',
+            'profile review',
+            'suspended',
+            'blocked',
+            'assignments',
+            'directory',
+          ],
         },
-        {
-          id: 'candidates-suspended',
-          label: 'Suspended / Blocked Candidates',
-          section: 'Candidate Management',
-          icon: UserX,
-          keywords: ['suspended', 'blocked', 'rejected', 'candidates'],
-        },
-
-        // Staff Management
         {
           id: 'staff',
-          label: 'All Staff & Departments',
-          section: 'Staff Management',
+          label: 'Staff Management & Invitations',
+          section: 'Staff & Teams',
           icon: Users,
-          keywords: ['staff', 'employees', 'departments', 'attendance', 'staff performance', 'existing users'],
-        },
-        {
-          id: 'staff-invite',
-          label: 'Add / Invite Staff',
-          section: 'Staff Management',
-          icon: MailPlus,
-          keywords: ['invite staff', 'add staff', 'staff invitation', 'onboarding'],
+          keywords: [
+            'staff',
+            'invite staff',
+            'add staff',
+            'departments',
+            'employees',
+            'existing users',
+            'staff performance',
+          ],
         },
         {
           id: 'roles',
-          label: 'Staff Roles & Permissions',
-          section: 'Staff Management',
+          label: 'Roles & Permissions',
+          section: 'Staff & Teams',
           icon: KeyRound,
           keywords: ['rbac', 'roles', 'permissions', 'access control'],
         },
-
-        // Team & HR Management
         {
           id: 'teams',
           label: 'Team Management',
-          section: 'Team & HR Management',
+          section: 'Staff & Teams',
           icon: UsersRound,
           keywords: ['teams', 'team leaders', 'assign members', 'team performance', 'team reports'],
         },
         {
           id: 'hr',
           label: 'HR Management',
-          section: 'Team & HR Management',
+          section: 'HR & Recruitment',
           icon: Briefcase,
           keywords: ['hr', 'hr executives', 'employee records', 'onboarding', 'screening'],
         },
         {
           id: 'careers',
-          label: 'Careers & Job Openings',
-          section: 'Team & HR Management',
-          icon: Briefcase,
-          keywords: ['careers', 'recruitment', 'job openings', 'hiring'],
-        },
-        {
-          id: 'careers-applications',
-          label: 'Recruitment Applications',
-          section: 'Team & HR Management',
+          label: 'Careers & Recruitment',
+          section: 'HR & Recruitment',
           icon: FileCheck2,
-          keywords: ['applications', 'interviews', 'resumes', 'candidates', 'recruitment'],
+          keywords: ['careers', 'recruitment', 'job openings', 'applications', 'interviews', 'resumes'],
         },
       ],
     },
@@ -252,10 +249,19 @@ export function buildAdminNavGroups(counts = {}) {
         // In-house Projects (FutureZar Owned)
         {
           id: 'dataset-projects',
-          label: 'In-house Dataset Projects & Tasks',
+          label: 'In-house Dataset Projects & Recording',
           section: 'In-house Projects (FutureZar)',
           icon: Database,
-          keywords: ['in-house', 'futurezar owned', 'dataset projects', 'tasks', 'targets', 'instructions', 'recording'],
+          keywords: [
+            'in-house',
+            'futurezar owned',
+            'dataset projects',
+            'ai video recording',
+            'tasks',
+            'targets',
+            'instructions',
+            'recording restrictions',
+          ],
         },
 
         // Client Projects
@@ -307,28 +313,28 @@ export function buildAdminNavGroups(counts = {}) {
         {
           id: 'video-qc',
           label: 'Video QC Review',
-          section: 'Common Operations & QC',
+          section: 'Quality Control & Library',
           icon: Video,
           keywords: ['qc', 'quality control', 'video review', 'rework', 'approval', 'submissions'],
         },
         {
           id: 'qc-team',
           label: 'QC Team Management',
-          section: 'Common Operations & QC',
+          section: 'Quality Control & Library',
           icon: UsersRound,
           keywords: ['qc team', 'auto assignment', 'reviewers', 'bulk assign'],
         },
         {
           id: 'dataset-library',
           label: 'Dataset Library & Export',
-          section: 'Common Operations & QC',
+          section: 'Quality Control & Library',
           icon: FolderArchive,
           keywords: ['dataset library', 'export', 'approved videos', 'b2', 'archive'],
         },
         {
           id: 'candidate-reports',
           label: 'Candidate Work Reports',
-          section: 'Common Operations & QC',
+          section: 'Quality Control & Library',
           icon: FileBarChart2,
           keywords: ['work reports', 'approved hours', 'candidate reports', 'revisions'],
         },
@@ -345,47 +351,44 @@ export function buildAdminNavGroups(counts = {}) {
       icon: Building2,
       accent: 'orange',
       defaultOpen: false,
-      badge: fmtBadge(Number(counts.pendingVendors || 0) + Number(counts.pendingCorporate || 0)),
+      badge: fmtBadge(pendingVendors + pendingCorporate),
       items: [
-        // Client & Customer Management
         {
           id: 'corporate',
           label: 'Corporate Clients',
-          section: 'Client & Customer Management',
+          section: 'Clients & Customers',
           icon: ShieldCheck,
-          badge: fmtBadge(counts.pendingCorporate),
+          badge: fmtBadge(pendingCorporate),
           keywords: ['clients', 'corporate', 'client access', 'client onboarding', 'client agreements'],
         },
         {
           id: 'customer-enquiries',
-          label: 'Customer Enquiries & Follow-ups',
-          section: 'Client & Customer Management',
+          label: 'Customer Enquiries',
+          section: 'Clients & Customers',
           icon: MessageSquare,
           keywords: ['customers', 'enquiries', 'inquiries', 'leads', 'follow-ups', 'profiles'],
         },
         {
           id: 'marketplace-ops',
           label: 'Marketplace & Quotes',
-          section: 'Client & Customer Management',
+          section: 'Clients & Customers',
           icon: Database,
           keywords: ['marketplace', 'quotations', 'quotes', 'samples', 'catalog', 'pricing'],
         },
-
-        // Vendor Management
         {
           id: 'vendors',
-          label: 'All Vendors & Performance',
-          section: 'Vendor Management',
+          label: 'Vendor Management',
+          section: 'Vendors & Partners',
           icon: Building2,
-          keywords: ['vendors', 'partners', 'vendor management', 'vendor performance', 'agreements'],
-        },
-        {
-          id: 'vendors-applications',
-          label: 'Vendor Applications & Verification',
-          section: 'Vendor Management',
-          icon: CheckCircle2,
-          badge: fmtBadge(counts.pendingVendors),
-          keywords: ['vendor applications', 'vendor verification', 'approve vendor'],
+          badge: fmtBadge(pendingVendors),
+          keywords: [
+            'vendors',
+            'partners',
+            'vendor applications',
+            'vendor verification',
+            'vendor performance',
+            'agreements',
+          ],
         },
       ],
     },
@@ -404,44 +407,36 @@ export function buildAdminNavGroups(counts = {}) {
         {
           id: 'finance',
           label: 'Candidate Finance & Withdrawals',
-          section: 'Candidate Payouts & Wallets',
           icon: Wallet,
-          keywords: ['finance dashboard', 'candidate payments', 'withdrawals', 'payouts', 'wallets', 'approvals'],
-        },
-        {
-          id: 'finance-ledger',
-          label: 'Payout & Ledger History',
-          section: 'Candidate Payouts & Wallets',
-          icon: Receipt,
-          keywords: ['transactions', 'ledger', 'failed transactions', 'invoices', 'receipts', 'payroll'],
-        },
-        {
-          id: 'finance-reconciliation',
-          label: 'Tax, TDS & Reconciliation',
-          section: 'Candidate Payouts & Wallets',
-          icon: SlidersHorizontal,
-          keywords: ['tds', 'tax', 'compliance', 'reconciliation', 'commission', 'finance settings', 'kyc api'],
+          keywords: [
+            'finance dashboard',
+            'candidate payments',
+            'withdrawals',
+            'payouts',
+            'wallets',
+            'ledger',
+            'transactions',
+          ],
         },
         {
           id: 'payments-access',
-          label: 'Client Orders & Billing',
-          section: 'Client Billing & Gateway',
+          label: 'Client Billing & Orders',
           icon: CreditCard,
-          keywords: ['orders', 'client billing', 'payments', 'entitlements', 'invoices', 'deliveries'],
+          keywords: [
+            'orders',
+            'client billing',
+            'payments',
+            'refunds',
+            'entitlements',
+            'invoices',
+            'payment gateway',
+          ],
         },
         {
-          id: 'payments-refunds',
-          label: 'Refunds & Adjustments',
-          section: 'Client Billing & Gateway',
-          icon: RotateCcw,
-          keywords: ['refunds', 'adjustments', 'chargebacks', 'disputes'],
-        },
-        {
-          id: 'payments-gateway',
-          label: 'Payment Gateway Settings',
-          section: 'Client Billing & Gateway',
-          icon: Landmark,
-          keywords: ['payment gateway', 'razorpay', 'stripe', 'sandbox', 'finance config'],
+          id: 'finance-reconciliation',
+          label: 'Tax, Reconciliation & Gateway Policy',
+          icon: SlidersHorizontal,
+          keywords: ['tds', 'tax', 'reconciliation', 'commission', 'finance settings', 'kyc api', 'gateway'],
         },
       ],
     },
@@ -494,25 +489,24 @@ export function buildAdminNavGroups(counts = {}) {
       items: [
         {
           id: 'kyc',
-          label: 'Candidate PAN KYC Queue',
-          section: 'KYC & Verification',
+          label: 'KYC & Bank Verification',
           icon: ShieldAlert,
           badge: fmtBadge(pendingKyc),
-          keywords: ['kyc', 'pan verification', 'candidate kyc', 'tds pan', 'verification'],
-        },
-        {
-          id: 'kyc-bank',
-          label: 'Candidate Bank Verification',
-          section: 'KYC & Verification',
-          icon: Landmark,
-          keywords: ['bank kyc', 'bank verification', 'ifsc', 'account match'],
+          keywords: ['kyc', 'pan verification', 'bank verification', 'candidate kyc', 'tds pan', 'ifsc'],
         },
         {
           id: 'compliance-hub',
-          label: 'Partners, Agreements & Compliance',
-          section: 'Governance & Records',
+          label: 'Agreements & Compliance',
           icon: FileCheck2,
-          keywords: ['partner management', 'agreements', 'contracts', 'consent', 'documents', 'compliance reports', 'verification history'],
+          keywords: [
+            'partner management',
+            'agreements',
+            'contracts',
+            'consent',
+            'documents',
+            'compliance reports',
+            'verification history',
+          ],
         },
       ],
     },
@@ -547,7 +541,7 @@ export function buildAdminNavGroups(counts = {}) {
           label: 'Platform Settings & Integrations',
           section: 'Communications & Integrations',
           icon: Settings,
-          keywords: ['platform settings', 'integrations', 'api', 'webhooks', 'storage', 'system health', 'backup', 'workflow'],
+          keywords: ['platform settings', 'integrations', 'api', 'webhooks', 'storage', 'system health', 'workflow'],
         },
         {
           id: 'logs',
@@ -559,35 +553,35 @@ export function buildAdminNavGroups(counts = {}) {
         {
           id: 'account-overview',
           label: 'My Account',
-          section: 'Super Admin Account',
+          section: 'Account Management',
           icon: User,
           keywords: ['my account', 'profile', 'super admin'],
         },
         {
           id: 'account-profile',
           label: 'Personal Information',
-          section: 'Super Admin Account',
+          section: 'Account Management',
           icon: UserCog,
           keywords: ['edit profile', 'personal information'],
         },
         {
           id: 'account-security',
           label: 'Password & Security',
-          section: 'Super Admin Account',
+          section: 'Account Management',
           icon: Lock,
           keywords: ['password', 'change password', 'security'],
         },
         {
           id: 'account-activity',
           label: 'Login Activity',
-          section: 'Super Admin Account',
+          section: 'Account Management',
           icon: Activity,
           keywords: ['login history', 'sessions', 'activity'],
         },
         {
           id: 'account-management',
           label: 'Account Management',
-          section: 'Super Admin Account',
+          section: 'Account Management',
           icon: ShieldAlert,
           keywords: ['account management', 'root security'],
         },
@@ -597,17 +591,27 @@ export function buildAdminNavGroups(counts = {}) {
 }
 
 /**
- * Resolves the full breadcrumb path for an active tab ID.
+ * Resolves the canonical primary sidebar item ID for any tab (including deep-link aliases).
+ */
+export function resolvePrimaryNavTabId(tabId = '') {
+  return TAB_ALIAS_TO_PRIMARY[tabId]?.primaryId || tabId;
+}
+
+/**
+ * Resolves the full breadcrumb path for an active tab ID (including deep-link aliases).
  */
 export function findNavBreadcrumb(navGroups = [], activeTab = '') {
+  const alias = TAB_ALIAS_TO_PRIMARY[activeTab];
+  const lookupId = alias?.primaryId || activeTab;
   for (const group of navGroups) {
     for (const item of group.items || []) {
-      if (item.id === activeTab) {
+      if (item.id === lookupId) {
         return {
           categoryId: group.id || group.title,
           categoryTitle: group.title || '',
           section: item.section || '',
-          itemLabel: item.label || activeTab,
+          itemLabel: alias?.label || item.label || activeTab,
+          primaryTabId: item.id,
           item,
           group,
         };
@@ -619,6 +623,7 @@ export function findNavBreadcrumb(navGroups = [], activeTab = '') {
     categoryTitle: '',
     section: '',
     itemLabel: 'Overview',
+    primaryTabId: activeTab,
     item: null,
     group: null,
   };

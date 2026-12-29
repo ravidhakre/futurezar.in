@@ -1974,8 +1974,8 @@ export default function DatasetProjectsTasksPanel({
               setSelectedAssignCandidate(picked || null);
               setAssignForm((f) => ({ ...f, candidateUid: picked?.uid || '' }));
             }}
-            placeholder="Search candidate by name, mobile, email, Candidate ID, or UID..."
-            helperText="Server-indexed search — instantly finds any candidate across lakhs of records."
+            placeholder="Search candidate by name, mobile number, email, or Candidate ID..."
+            helperText="Instant indexed search across all registered candidates."
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

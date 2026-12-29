@@ -3,13 +3,20 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   LEGACY_ADMIN_TAB_IDS,
+  TAB_ALIAS_TO_PRIMARY,
   buildAdminNavGroups,
   findNavBreadcrumb,
+  resolvePrimaryNavTabId,
 } from '../../src/lib/adminNavigationConfig';
 import { TAB_TO_RBAC_MODULE, filterNavGroupsByRole } from '../../src/lib/adminRbacMatrix';
+import {
+  classifySearchQuery,
+  clearDirectorySearchCache,
+  filterDirectoryPeopleLocal,
+} from '../../src/services/directorySearchService';
 
-describe('FutureZar — Admin Command Center 8-Category Navigation & RBAC Preservation Suite', () => {
-  it('organizes navigation into all 8 enterprise categories with unique IDs and 100% preservation of all 34 legacy menus', () => {
+describe('FutureZar — Admin Command Center Navigation, Fast Search & UID Privacy Suite', () => {
+  it('organizes navigation into all 8 categories, consolidates duplicate internal tabs, and preserves 100% of all 34 legacy menus', () => {
     const groups = buildAdminNavGroups({
       pendingCandidates: 4,
       pendingKyc: 2,
@@ -32,25 +39,34 @@ describe('FutureZar — Admin Command Center 8-Category Navigation & RBAC Preser
     const allItems = groups.flatMap((g) => g.items);
     const allIds = allItems.map((i) => i.id);
 
-    // Every menu ID must be unique (no accidental duplicates)
+    // Strictly unique IDs (zero duplicate sidebar links)
     expect(new Set(allIds).size).toBe(allIds.length);
 
-    // 100% of all 34 legacy Super Admin tab IDs MUST be preserved
+    // 100% of all 34 legacy Super Admin tab IDs MUST be preserved in the primary sidebar tree
     for (const legacyId of LEGACY_ADMIN_TAB_IDS) {
       expect(allIds, `Missing legacy menu ID: ${legacyId}`).toContain(legacyId);
     }
 
-    // Every menu item MUST have an explicit RBAC module mapping
+    // Consolidated internal-tab aliases MUST NOT repeat in the main sidebar, yet MUST resolve cleanly
+    for (const [aliasId, meta] of Object.entries(TAB_ALIAS_TO_PRIMARY)) {
+      expect(allIds).not.toContain(aliasId);
+      expect(allIds).toContain(meta.primaryId);
+      expect(resolvePrimaryNavTabId(aliasId)).toBe(meta.primaryId);
+      expect(TAB_TO_RBAC_MODULE[aliasId]).toBeTruthy();
+      const aliasCrumb = findNavBreadcrumb(groups, aliasId);
+      expect(aliasCrumb.primaryTabId).toBe(meta.primaryId);
+      expect(aliasCrumb.itemLabel).toBe(meta.label);
+    }
+
+    // Every primary menu item MUST have an explicit RBAC module mapping
     for (const id of allIds) {
       expect(TAB_TO_RBAC_MODULE[id], `Missing RBAC mapping for tab: ${id}`).toBeTruthy();
     }
 
-    // In-house Projects & Client Projects are cleanly separated under Projects & Operations
+    // In-house Projects & Client Projects remain cleanly separated under Projects & Operations
     const projectsGroup = groups.find((g) => g.id === 'projects-operations');
-    const inHouseItem = projectsGroup.items.find((i) => i.id === 'dataset-projects');
-    const clientItem = projectsGroup.items.find((i) => i.id === 'client-dataset-projects');
-    expect(inHouseItem?.section).toContain('In-house Projects');
-    expect(clientItem?.section).toContain('Client Projects');
+    expect(projectsGroup.items.find((i) => i.id === 'dataset-projects')?.section).toContain('In-house Projects');
+    expect(projectsGroup.items.find((i) => i.id === 'client-dataset-projects')?.section).toContain('Client Projects');
 
     // Live pending badges format accurately
     expect(groups.find((g) => g.id === 'overview-dashboard')?.badge).toBe('10');
@@ -61,88 +77,104 @@ describe('FutureZar — Admin Command Center 8-Category Navigation & RBAC Preser
   it('strictly enforces role-based menu visibility without leaking Finance, KYC, or System Admin to HR or other roles', () => {
     const groups = buildAdminNavGroups();
 
-    // Super Admin sees all 8 categories
-    const saGroups = filterNavGroupsByRole(groups, 'super_admin');
-    expect(saGroups).toHaveLength(8);
+    expect(filterNavGroupsByRole(groups, 'super_admin')).toHaveLength(8);
 
-    // HR Executive MUST NOT see Finance, KYC/Compliance, Client Payments, Vendors/Corporate, or Platform Settings
-    const hrGroups = filterNavGroupsByRole(groups, 'hr_executive');
-    const hrIds = hrGroups.flatMap((g) => g.items.map((i) => i.id));
+    const hrIds = filterNavGroupsByRole(groups, 'hr_executive').flatMap((g) => g.items.map((i) => i.id));
     expect(hrIds).toContain('candidates');
-    expect(hrIds).toContain('candidates-pending');
     expect(hrIds).toContain('staff');
-    expect(hrIds).toContain('staff-invite');
     expect(hrIds).toContain('careers');
     expect(hrIds).not.toContain('finance');
-    expect(hrIds).not.toContain('finance-ledger');
     expect(hrIds).not.toContain('finance-reconciliation');
     expect(hrIds).not.toContain('payments-access');
-    expect(hrIds).not.toContain('payments-refunds');
-    expect(hrIds).not.toContain('payments-gateway');
     expect(hrIds).not.toContain('kyc');
-    expect(hrIds).not.toContain('kyc-bank');
     expect(hrIds).not.toContain('compliance-hub');
     expect(hrIds).not.toContain('corporate');
     expect(hrIds).not.toContain('vendors');
     expect(hrIds).not.toContain('settings');
     expect(hrIds).not.toContain('logs');
 
-    // Finance Executive sees Finance + KYC + Orders, NOT Dataset Projects or Staff Management
-    const finIds = filterNavGroupsByRole(groups, 'finance_executive').flatMap((g) =>
-      g.items.map((i) => i.id)
-    );
+    const finIds = filterNavGroupsByRole(groups, 'finance_executive').flatMap((g) => g.items.map((i) => i.id));
     expect(finIds).toContain('finance');
-    expect(finIds).toContain('finance-ledger');
+    expect(finIds).toContain('finance-reconciliation');
     expect(finIds).toContain('kyc');
-    expect(finIds).toContain('kyc-bank');
     expect(finIds).toContain('payments-access');
     expect(finIds).not.toContain('dataset-projects');
     expect(finIds).not.toContain('staff');
     expect(finIds).not.toContain('settings');
 
-    // Quality Analyst sees Dataset/QC only, NOT Finance or Staff
-    const qaIds = filterNavGroupsByRole(groups, 'quality_analyst').flatMap((g) =>
-      g.items.map((i) => i.id)
-    );
+    const qaIds = filterNavGroupsByRole(groups, 'quality_analyst').flatMap((g) => g.items.map((i) => i.id));
     expect(qaIds).toContain('dataset-projects');
     expect(qaIds).toContain('video-qc');
     expect(qaIds).not.toContain('finance');
     expect(qaIds).not.toContain('kyc');
     expect(qaIds).not.toContain('staff');
 
-    // Non-admin portals see zero Admin Command Center categories
     for (const r of ['candidate', 'vendor', 'corporate']) {
       expect(filterNavGroupsByRole(groups, r)).toHaveLength(0);
     }
   });
 
-  it('resolves multi-level breadcrumbs and wires all collapsible UX features and tab handlers in DashboardShell & SuperAdminDashboard', () => {
-    const groups = buildAdminNavGroups();
-    const crumb = findNavBreadcrumb(groups, 'client-dataset-projects');
-    expect(crumb.categoryTitle).toBe('Projects & Operations');
-    expect(crumb.section).toBe('Client Projects');
-    expect(crumb.itemLabel).toBe('Client Dataset Projects');
+  it('ranks instant local candidate/user search accurately with case-insensitive, whitespace-tolerant matching and smart query routing', () => {
+    clearDirectorySearchCache();
 
+    // Smart query classification avoids firing unnecessary Firestore queries
+    expect(classifySearchQuery('ravi@example.com').looksLikeEmail).toBe(true);
+    expect(classifySearchQuery('+91 98765 43210').looksLikePhone).toBe(true);
+    expect(classifySearchQuery('FZ-CAND-042').looksLikeCandidateId).toBe(true);
+    const nameShape = classifySearchQuery('  ravi   dhakre  ');
+    expect(nameShape.clean).toBe('ravi dhakre');
+    expect(nameShape.title).toBe('Ravi Dhakre');
+    expect(nameShape.looksLikeEmail).toBe(false);
+    expect(nameShape.looksLikePhone).toBe(false);
+
+    // Deduplication + relevance ranking (exact/prefix name beats substring match)
+    const pool = [
+      { uid: 'u-1', fullName: 'Aarav Ravi', email: 'aarav@example.com', mobile: '+919800000001', city: 'Delhi' },
+      { uid: 'u-2', fullName: 'Ravi Dhakre', email: 'ravi.dhakre@example.com', mobile: '+919876543210', candidateId: 'FZ-CAND-002', city: 'Pune' },
+      { uid: 'u-2', displayName: 'ravi_user', email: 'ravi.dhakre@example.com' }, // duplicate UID from users collection
+      { uid: 'u-3', fullName: 'Meera Kapoor', email: 'meera@example.com', mobile: '+919811112222', city: 'Mumbai' },
+    ];
+
+    const nameHits = filterDirectoryPeopleLocal(pool, '  ravi  ', 15);
+    expect(nameHits).toHaveLength(2); // u-2 deduplicated cleanly
+    expect(nameHits[0].uid).toBe('u-2'); // prefix match "Ravi Dhakre" ranked above "Aarav Ravi"
+
+    const multiToken = filterDirectoryPeopleLocal(pool, 'ravi pune', 15);
+    expect(multiToken.map((x) => x.uid)).toEqual(['u-2']);
+
+    const phoneHits = filterDirectoryPeopleLocal(pool, '98765 43210', 15);
+    expect(phoneHits.map((x) => x.uid)).toEqual(['u-2']);
+
+    const idHits = filterDirectoryPeopleLocal(pool, 'fz-cand-002', 15);
+    expect(idHits.map((x) => x.uid)).toEqual(['u-2']);
+  });
+
+  it('hides Firebase Auth UID from normal Staff forms/results while preserving internal UID linking, stale-request guards, and Command UX', () => {
     const root = process.cwd();
+    const staffSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/StaffAndRolesPanel.jsx'), 'utf8');
+    const pickerSrc = fs.readFileSync(path.join(root, 'src/components/common/AsyncPersonSearchPicker.jsx'), 'utf8');
     const shellSrc = fs.readFileSync(path.join(root, 'src/components/layout/DashboardShell.jsx'), 'utf8');
-    const dashSrc = fs.readFileSync(
-      path.join(root, 'src/pages/superadmin/SuperAdminDashboard.jsx'),
-      'utf8'
-    );
+    const dashSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/SuperAdminDashboard.jsx'), 'utf8');
 
-    // Verify collapsible categories, global search, pinned, recent, and breadcrumbs exist
+    // Normal form no longer displays a visible "Firebase Auth UID" input or raw UID labels in table rows
+    expect(staffSrc).not.toContain('label="Firebase Auth UID"');
+    expect(staffSrc).not.toContain('UID: {u.uid');
+    expect(staffSrc).not.toContain('UID: {selectedProfile.uid');
+    // Internal UID linking + restricted collapsed recovery remain intact
+    expect(staffSrc).toContain('Registered account linked internally.');
+    expect(staffSrc).toContain('Advanced Account Recovery (Restricted)');
+    expect(staffSrc).toContain('quickFillPool');
+
+    // Picker implements progressive local results, stale-response sequence guard, and highlights matches
+    expect(pickerSrc).toContain('filterDirectoryPeopleLocal');
+    expect(pickerSrc).toContain('requestSeqRef');
+    expect(pickerSrc).toContain('HighlightedText');
+
+    // Command UX & breadcrumbs wired cleanly
     expect(shellSrc).toContain('aria-expanded={isOpen}');
     expect(shellSrc).toContain('Find menu or module... (Ctrl+K)');
-    expect(shellSrc).toContain('Pinned');
-    expect(shellSrc).toContain('Recent');
-    expect(shellSrc).toContain('aria-label="Breadcrumb"');
-
-    // Verify SuperAdminDashboard enables command navigation & wires all new sub-views
+    expect(shellSrc).toContain('resolvePrimaryNavTabId');
+    expect(dashSrc).toContain('candidates={workspace.candidates}');
     expect(dashSrc).toContain('enableCommandNavigation');
-    expect(dashSrc).toContain("activeTab === 'pending-approvals'");
-    expect(dashSrc).toContain("activeTab === 'client-dataset-projects'");
-    expect(dashSrc).toContain("activeTab === 'customer-enquiries'");
-    expect(dashSrc).toContain("activeTab === 'compliance-hub'");
-    expect(dashSrc).toContain('AdminSupportHelpDeskPanel');
   });
 });

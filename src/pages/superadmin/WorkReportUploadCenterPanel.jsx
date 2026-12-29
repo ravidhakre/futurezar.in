@@ -970,8 +970,8 @@ export function UnmatchedReportsPanel({ unmatchedRecords = [], candidates = [], 
                 setSelectedCandidate(picked || null);
                 setCandidateUid(picked?.uid || '');
               }}
-              placeholder="Search by candidate name, Candidate ID, mobile, email, or UID..."
-              helperText="Indexed server search — handles lakhs of registered candidates smoothly."
+              placeholder="Search by candidate name, Candidate ID, mobile number, or email..."
+              helperText="Instant indexed search across verified FutureZar candidates."
             />
 
             {selectedRecord.rawCandidateId && (

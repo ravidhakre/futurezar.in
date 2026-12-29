@@ -602,6 +602,7 @@ export function StaffInvitationsWorkspace({
 
 export function StaffManagementPanel({
   users = [],
+  candidates = [],
   staff = [],
   teams = [],
   tasks = [],
@@ -611,12 +612,30 @@ export function StaffManagementPanel({
   onNotify,
 }) {
   const [sectionTab, setSectionTab] = useState(initialSectionTab || 'active');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState('');
+  const [showAdvancedRecovery, setShowAdvancedRecovery] = useState(false);
+  const [selectedProfile, setSelectedProfile] = useState(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (initialSectionTab) setSectionTab(initialSectionTab);
   }, [initialSectionTab]);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [selectedProfile, setSelectedProfile] = useState(null);
-  const [busy, setBusy] = useState(false);
+
+  // Merge loaded candidates + users for instant (<5ms) progressive Quick Fill matches
+  const quickFillPool = useMemo(() => {
+    const byUid = new Map();
+    for (const c of candidates || []) {
+      const uid = c.uid || c.id;
+      if (uid) byUid.set(uid, { ...c, uid });
+    }
+    for (const u of users || []) {
+      const uid = u.uid || u.id;
+      if (!uid) continue;
+      const existing = byUid.get(uid);
+      byUid.set(uid, existing ? { ...u, ...existing, uid } : { ...u, uid });
+    }
+    return Array.from(byUid.values());
+  }, [candidates, users]);
   const [form, setForm] = useState({
     uid: '',
     email: '',
@@ -657,6 +676,8 @@ export function StaffManagementPanel({
   }, [staff, tasks]);
 
   const openCreateModal = () => {
+    setModalError('');
+    setShowAdvancedRecovery(false);
     setForm({
       uid: '',
       email: '',
@@ -676,6 +697,8 @@ export function StaffManagementPanel({
   };
 
   const openEditModal = (row) => {
+    setModalError('');
+    setShowAdvancedRecovery(false);
     setForm({
       uid: row.uid || row.id,
       email: row.email || '',
@@ -695,12 +718,13 @@ export function StaffManagementPanel({
   };
 
   const handleSelectRegisteredUser = (picked) => {
+    setModalError('');
     if (!picked) {
       setForm((prev) => ({ ...prev, uid: '' }));
       return;
     }
     if (typeof picked === 'string') {
-      const u = users.find((x) => (x.uid || x.id) === picked);
+      const u = quickFillPool.find((x) => (x.uid || x.id) === picked);
       if (!u) {
         setForm((prev) => ({ ...prev, uid: picked }));
         return;
@@ -709,7 +733,7 @@ export function StaffManagementPanel({
         ...prev,
         uid: u.uid || u.id,
         email: u.email || prev.email,
-        fullName: u.displayName || u.fullName || prev.fullName,
+        fullName: u.fullName || u.displayName || prev.fullName,
         mobile: u.mobile || prev.mobile,
       }));
       return;
@@ -725,6 +749,11 @@ export function StaffManagementPanel({
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (!String(form.uid || '').trim()) {
+      setModalError('Please search and select an existing registered FutureZar user above before saving.');
+      return;
+    }
+    setModalError('');
     setBusy(true);
     try {
       const teamObj = teams.find((t) => t.id === form.teamId);
@@ -840,10 +869,12 @@ export function StaffManagementPanel({
   }, [users, activeStaffList]);
 
   const openActivateExistingUserModal = (userRow) => {
+    setModalError('');
+    setShowAdvancedRecovery(false);
     setForm({
       uid: userRow.uid || userRow.id,
       email: userRow.email || '',
-      fullName: userRow.displayName || '',
+      fullName: userRow.fullName || userRow.displayName || '',
       mobile: userRow.mobile || '',
       staffRole: 'hr_executive',
       designation: 'HR Executive',
@@ -934,8 +965,10 @@ export function StaffManagementPanel({
               label: 'Registered User',
               render: (u) => (
                 <div>
-                  <div className="font-semibold text-[#16324F]">{u.displayName || 'Unnamed User'}</div>
-                  <div className="font-mono text-[11px] text-[#64748B]">UID: {u.uid || u.id}</div>
+                  <div className="font-semibold text-[#16324F]">{u.fullName || u.displayName || 'Registered User'}</div>
+                  <div className="text-[11px] capitalize text-[#64748B]">
+                    {[u.role || 'registered account', u.city].filter(Boolean).join(' • ')}
+                  </div>
                 </div>
               ),
             },
@@ -953,7 +986,7 @@ export function StaffManagementPanel({
             },
           ]}
           data={nonStaffUsers}
-          searchableKeys={['displayName', 'email', 'mobile', 'uid']}
+          searchableKeys={['fullName', 'displayName', 'email', 'mobile']}
         />
       )}
 
@@ -961,7 +994,11 @@ export function StaffManagementPanel({
         isOpen={Boolean(selectedProfile)}
         onClose={() => setSelectedProfile(null)}
         title={selectedProfile ? `Full Staff Details — ${selectedProfile.fullName || selectedProfile.email}` : ''}
-        subtitle={selectedProfile ? `UID: ${selectedProfile.uid || selectedProfile.id}` : ''}
+        subtitle={
+          selectedProfile
+            ? `${selectedProfile.designation || selectedProfile.staffRole || 'Staff'} • ${selectedProfile.department || 'Operations'}`
+            : ''
+        }
       >
         {selectedProfile && (
           <div className="space-y-4 text-xs">
@@ -1034,37 +1071,53 @@ export function StaffManagementPanel({
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Configure Staff Member Access"
-        subtitle="Select an existing registered FutureZar user or enter their verified Firebase Auth UID. Staff can never edit their own role."
+        subtitle="Search and select an existing registered FutureZar user to link staff access cleanly without creating duplicate accounts. Staff can never edit their own role."
       >
         <form onSubmit={handleSave} className="space-y-4">
+          {modalError && (
+            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span>{modalError}</span>
+            </div>
+          )}
+
           <AsyncPersonSearchPicker
             id="staff-pick-existing-user"
             label="Search Existing Registered User or Candidate (Quick Fill)"
+            required
             type="users"
             value={form.uid}
             selectedDisplay={
               form.uid
                 ? {
                     uid: form.uid,
-                    fullName: form.fullName || form.email || 'Selected User',
+                    fullName: form.fullName || form.email || 'Selected Registered Account',
                     email: form.email || '',
                     mobile: form.mobile || '',
                   }
                 : null
             }
-            localItems={users}
+            localItems={quickFillPool}
             onSelect={handleSelectRegisteredUser}
-            placeholder="Type candidate name, email, mobile number, Candidate ID, or UID..."
-            helperText="Indexed server search across all registered users & candidates — fast even with 100,000+ accounts."
+            placeholder="Type candidate name, email, phone number, or Candidate ID..."
+            helperText="Instant indexed search — selects and links the registered account internally without manual ID entry."
           />
+
+          {form.uid && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/75 px-3 py-2 text-xs text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                <strong>Registered account linked internally.</strong> Saving updates staff access on this existing account and prevents duplicate accounts.
+              </span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormInput
-              label="Firebase Auth UID"
+              label="Full Name"
               required
-              value={form.uid}
-              onChange={(e) => setForm({ ...form, uid: e.target.value })}
-              placeholder="Exact user UID"
+              value={form.fullName}
+              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
             />
             <FormInput
               label="Email Address"
@@ -1075,15 +1128,15 @@ export function StaffManagementPanel({
               placeholder="staff@futurezar.ai"
             />
             <FormInput
-              label="Full Name"
-              required
-              value={form.fullName}
-              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-            />
-            <FormInput
               label="Mobile Number"
               value={form.mobile}
               onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+            />
+            <FormSelect
+              label="Status"
+              value={form.status}
+              onChange={(e) => setForm({ ...form, status: e.target.value })}
+              options={['ACTIVE', 'INACTIVE']}
             />
             <FormSelect
               label="Portal Role"
@@ -1105,12 +1158,6 @@ export function StaffManagementPanel({
               value={form.department}
               onChange={(e) => setForm({ ...form, department: e.target.value })}
               options={DEPARTMENTS}
-            />
-            <FormSelect
-              label="Status"
-              value={form.status}
-              onChange={(e) => setForm({ ...form, status: e.target.value })}
-              options={['ACTIVE', 'INACTIVE']}
             />
             <FormSelect
               label="Assigned Team (Optional)"
@@ -1162,6 +1209,28 @@ export function StaffManagementPanel({
                 </label>
               ))}
             </div>
+          </div>
+
+          {/* Restricted Advanced Recovery — hidden from normal Add Staff workflow */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedRecovery((v) => !v)}
+              className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-[#64748B] hover:text-[#16324F]"
+            >
+              <span>Advanced Account Recovery (Restricted)</span>
+              <span>{showAdvancedRecovery ? 'Hide' : 'Show'}</span>
+            </button>
+            {showAdvancedRecovery && (
+              <div className="mt-2.5 border-t border-slate-200/80 pt-2.5">
+                <FormInput
+                  label="Manual Internal Account Identifier (Recovery Only)"
+                  value={form.uid}
+                  onChange={(e) => setForm({ ...form, uid: e.target.value })}
+                  placeholder="Only use when directed for emergency account recovery"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
