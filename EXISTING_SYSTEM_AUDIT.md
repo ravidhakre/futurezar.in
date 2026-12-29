@@ -35,23 +35,16 @@ However, several enterprise platform capabilities required by the new 10-phase r
 ## 3. Module-by-Module Status Audit
 
 ### 3.1 Public Website (`src/pages/website/`, `src/components/layout/`)
-- **Implemented:** `HomePage`, `AboutPage`, `SolutionsPage`, `IndustriesPage`, `HowItWorksPage`, `CareersPage`, `ContactPage`, `CorporatePage`, `BecomeVendorPage`, `TrainingProjectsInfoPage`, `FaqPage`, `DataProtectionPage`, `PrivacyPolicyPage`, `TermsPage`, `NotFoundPage`.
-- **Confirmed Gaps & Defects:**
-  1. **No Pricing Page:** Neither `/pricing` route nor `Pricing` navigation item exists in `Header.jsx` or `AppRoutes.jsx`.
-  2. **Footer Contact & Socials (`Footer.jsx`):**
-     - Displays `contact@futurezar.ai` instead of requested `contact@thefuturezar.ai`.
-     - Only renders 3 non-functional `#` social icons (`LinkedIn`, `Twitter/X`, `YouTube`) with `e.preventDefault()`; missing **Instagram** and **Facebook**; not configurable from Admin Panel.
-  3. **Public Exposure of `admin@futurezar.ai` (`ContactPage.jsx`):**
-     - Line 77 displays `Operations & Vendors: admin@futurezar.ai` on the public Contact page. Also displays `contact@futurezar.ai` and `corporate@futurezar.ai`.
-     - Contact form is client-side only (`setSubmitted(true)`) with no Firestore/Worker persistence or email dispatch.
-  4. **Become a Vendor Preview Leak (`BecomeVendorPage.jsx` & `HowItWorksPage.jsx`):**
-     - `BecomeVendorPage.jsx` line 35 still displays `<Button to="/vendor/dashboard">Preview Vendor Dashboard</Button>`.
-     - `HowItWorksPage.jsx` line 148 ALSO displays `<Button to={activeJourney.previewTo}>Preview Dashboard</Button>` which links directly to `/vendor/dashboard` on the Vendor tab.
-  5. **How It Works Copy (`HowItWorksPage.jsx`):**
-     - Line 26 in `ROLE_JOURNEYS.vendor` says `Manage Shifts & Attendance` instead of `Manage Your Team`.
-  6. **Careers Page (`CareersPage.jsx`):**
-     - Hardcoded mock array `CAREER_OPENINGS` from `websiteData.js`.
-     - No `View More` full job description modal/page, no country-code mobile input, no resume upload, no email OTP verification, no Firestore persistence, and no Admin Careers Management module.
+- **Implemented Locally (Stage 1 — Verified, Not Deployed):**
+  - `HomePage`, `AboutPage`, `SolutionsPage`, `IndustriesPage`, `HowItWorksPage`, `PricingPage` (`/pricing`), `CareersPage`, `ContactPage`, `CorporatePage`, `BecomeVendorPage`, `TrainingProjectsInfoPage`, `FaqPage`, `DataProtectionPage`, `PrivacyPolicyPage`, `TermsPage`, `NotFoundPage`.
+  - **Pricing Page (`/pricing`):** Implemented locally with `Sample Data`, `Pilot Collections`, and `Enterprise Programs`, inquiry scope pre-selector (category + `500 – 1,000 Hours` bands), and `Pricing` link in `Header.jsx` and `Footer.jsx`.
+  - **Footer (`Footer.jsx` + `src/config/publicSiteConfig.js`):** Updated locally to `contact@thefuturezar.ai` with all 5 social icons (`Instagram`, `X`, `YouTube`, `Facebook`, `LinkedIn`) safely disabled until genuine official URLs are provided (Admin social-link editor pending Phase 2/8).
+  - **Public Email Privacy:** Removed `admin@futurezar.ai` / `admin@thefuturezar.ai` from public pages (`ContactPage.jsx`, etc.) and unified public inquiries to `contact@thefuturezar.ai`.
+  - **Become a Vendor & How It Works:** Removed `Preview Vendor Dashboard` from `BecomeVendorPage.jsx` and public `/vendor/dashboard` links from `HowItWorksPage.jsx` and `Footer.jsx`; replaced `Manage Shifts & Attendance` with `Manage Your Team`.
+- **Remaining Gaps (Future Phases):**
+  1. **Contact Form Backend Dispatch:** Still client-side validation only until Phase 6 email infrastructure.
+  2. **Careers Page (`CareersPage.jsx`):** Still uses static `CAREER_OPENINGS` pending Phase 3 Careers & Recruitment Management.
+  3. **Admin CMS for Footer/Pricing:** Non-secret `publicSiteConfig.js` in place locally; live Firestore CMS editing pending Phase 2/8.
 
 ### 3.2 Authentication & Registration (`src/pages/auth/`, `src/components/forms/`, `src/lib/firebaseAuth.js`)
 - **Implemented & Verified:**
@@ -103,8 +96,8 @@ However, several enterprise platform capabilities required by the new 10-phase r
 | Integration | Current Verified State | Blockers / Required Inputs |
 |---|---|---|
 | **Auth Emails** | Firebase Auth built-in verification & reset emails | Active; customize sender domain (`thefuturezar.ai` / `futurezar.ai`) in Firebase Auth console |
-| **Transactional Email System** | `vendorEmailTemplates.js` (4 templates, `admin@futurezar.ai`) + unused `nodemailer` dep; **no Worker email endpoint** | Needs email provider choice & API key (e.g., Resend / ZeptoMail / Postmark / Brevo) + DNS SPF/DKIM/DMARC records |
-| **Payment Gateway** | **None implemented** (zero Razorpay/Cashfree/Stripe/PayU code) | Needs approved gateway choice, merchant keys, and webhook signing secret (required for Phase 2.7 Dataset Purchases & Phase 7.3 ₹5 PAN Retry) |
+| **Transactional Email System** | **Stage 2 Implemented Locally (Not Deployed):** Centralized Cloudflare Worker email gateway (`workers/futurezar-api/src/emailService.js`, `emailTemplates.js`, 4 Worker routes, 12 `en`/`hi` templates, `no-reply@`/`contact@`/`finance@thefuturezar.ai`, Admin monitoring UI in `AdminGovernancePanel.jsx`, ContactPage wired). Legacy `api/vendor-email.js` preserved untouched for backward compatibility. | Needs provider account & Cloudflare Worker secrets (`EMAIL_PROVIDER=resend` + `EMAIL_API_KEY` or `RESEND_API_KEY`) + `thefuturezar.ai` DNS SPF/DKIM/DMARC + monitored mailboxes for `contact@` & `finance@` |
+| **Payment Gateway** | **Stage 5 Implemented Locally (Not Deployed — Provider Secrets Pending):** Provider-agnostic Cloudflare Worker adapter (`workers/futurezar-api/src/paymentAdapters.js`, `paymentsAndEntitlementsService.js`) supporting **Razorpay** (recommended primary for India), **Cashfree**, **PayU**, and **Custom HTTPS** via pure Web Crypto & Fetch API. Fails closed (`503 PAYMENT_GATEWAY_NOT_CONFIGURED`) until owner configures secrets. Preserves Candidate Finance (`SuperAdminFinancePanel.jsx`) strictly separate from Client Dataset Payments (`PaymentAndEntitlementsPanel.jsx`). | Needs owner merchant account approval + Cloudflare Worker secrets (`PAYMENT_PROVIDER`, `PAYMENT_GATEWAY_KEY_ID`, `PAYMENT_GATEWAY_KEY_SECRET`, `PAYMENT_WEBHOOK_SECRET`, optional `PAYMENT_GATEWAY_API_BASE`) |
 | **Calendly / Scheduling** | **None implemented** | Needs Calendly booking URL / Personal Access Token & Webhook signing key (or native slot fallback config) |
 | **PAN Verification API** | **None implemented** (self-declared TDS format check only) | Needs approved provider (e.g., Cashfree Verification / Karza / Signzy / Surepass) endpoint & API secrets |
 | **Bank Verification API** | **None implemented** (masked self-declared storage only) | Needs approved penny-drop / penniless verification API endpoint & secrets |
@@ -274,4 +267,20 @@ Every finding below strictly separates **Confirmed Findings** (verified directly
   1. Preserve the existing 60-second minimum actual duration, 10 GB dynamic upload policy, and private B2 architecture untouched.
   2. Extend `workers/futurezar-api/` with isolated B2 prefixes (`marketplace/samples/`, `marketplace/deliverables/`, `careers/resumes/`) and strict role/entitlement/OTP authorization in Phases 2 and 3.
   3. Verify B2 bucket CORS + 7-day lifecycle rule in Backblaze Console prior to large-file production launch.
+
+---
+
+### 6.6 Stage 3 Update — Careers & Recruitment Management (Locally Implemented)
+- **Mock Careers Replaced:** `src/pages/website/CareersPage.jsx` no longer renders hardcoded mock `CAREER_OPENINGS`; `/careers` and `/careers/:slug` (`CareerJobDetailPage.jsx`) now render live Published roles via Cloudflare Worker `/api/careers/jobs` (with read-only Firestore `Published` fallback), Schema.org `JobPosting` JSON-LD, canonical SEO metadata, and `public/sitemap.xml`.
+- **Admin Module Added:** Lazy-loaded `src/pages/superadmin/CareersManagementPanel.jsx` integrated into `SuperAdminDashboard.jsx` (`WORKFORCE & TEAMS` → `Careers & Recruitment`), supporting full Job lifecycle (Create, Edit, Publish/Unpublish, Close, Archive, Duplicate, Safe Draft-only zero-application Delete) and Application management (Filters, Status History, Private Internal Notes, Audited Resume Download, CSV Export, Abandoned Upload Cleanup).
+- **Private B2 Resumes Prefix Added:** `careers/resumes/{jobId}/{randomHex}.{ext}` added in `workers/futurezar-api/src/careersService.js` + `b2Signer.js` (`readB2ObjectHeaderBytes` 16-byte Range GET magic-byte check & `deleteB2Object` cleanup). Existing video prefixes (`datasets/...`), 60-second min duration, and dynamic 10 GB video policy remain completely untouched.
+- **Pending Live Activation:** Deploying `firestore.rules`, `firestore.indexes.json`, updated Cloudflare Worker (`CAREERS_OTP_PEPPER` + Stage 2 Email Provider secrets), and frontend build remains under manual owner control.
+
+---
+
+### 6.7 Stage 4 Update — Client Dataset Marketplace, Quotations & Calendly Integration (Locally Implemented)
+- **Extended Existing Client Portal (No Second Portal):** `src/pages/corporate/CorporateDashboard.jsx` now hosts lazy-loaded `src/pages/corporate/ClientMarketplaceModules.jsx` (`Marketplace`, `Sample Library`, `My Inquiries`, `Quotations`, `Meetings`) alongside preserved Managed Projects & Organization Profile tabs, with `/pricing` query-param preselection (`?tab=inquiries&tier=...&category=...&hours=...`) and strict approval-status gating.
+- **Admin Marketplace Operations Module:** Added lazy-loaded `src/pages/superadmin/MarketplaceOperationsPanel.jsx` under `PARTNERS & COMPLIANCE` in `SuperAdminDashboard.jsx` (`Categories & Datasets`, `Sample Library (B2)`, `Client Inquiries`, `Quotations`, `Meetings & Calendly`).
+- **Private B2 Sample Storage Isolation:** Added strict `marketplace/samples/{datasetId}/{randomHex}.{ext}` prefix in `workers/futurezar-api/src/marketplaceService.js` (isolated from `datasets/` production videos and `careers/resumes/`) with ≤180s signed GET preview URLs and immutable audit logs.
+- **Calendly v2 & Versioned Quotations:** Built `workers/futurezar-api/src/calendlyService.js` (HMAC-SHA256 `Calendly-Webhook-Signature` verification, 5-min replay window, deduplication, reschedule/cancel sync, anti-IDOR HMAC `trackingToken`) and immutable quotation versioning (`client_quotation_versions/{quotationId}_v{n}`). Stage 5 payment processing & paid dataset entitlements remain strictly deferred.
 

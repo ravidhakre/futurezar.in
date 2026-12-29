@@ -32,9 +32,6 @@ export default function BecomeVendorPage() {
               <Button to="/register?role=vendor" variant="cta" size="lg">
                 Register as Vendor <ArrowRight className="h-4 w-4" />
               </Button>
-              <Button to="/vendor/dashboard" variant="navy" size="lg">
-                Preview Vendor Dashboard
-              </Button>
             </div>
           </div>
         </div>

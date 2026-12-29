@@ -954,7 +954,8 @@ service cloud.firestore {
           'Approved',
           'Rejected',
           'Processing',
-          'Paid'
+          'Paid',
+          'Failed'
         ];
 
       allow delete: if false;
@@ -2065,6 +2066,657 @@ service cloud.firestore {
         ]);
 
       allow delete: if isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 22. Stage 3 — Careers & Recruitment Management
+    //     Assumed Data Models & Security Invariants:
+    //     - `career_jobs/{jobId}`:
+    //         Publicly readable ONLY when `status == 'Published'`; Draft, Closed,
+    //         and Archived jobs are readable ONLY by Admin / Super Admin.
+    //         Admin / Super Admin may create/update strictly validated jobs with
+    //         immutable `createdAt`, `createdByUid`, and `applicationCount`.
+    //         Deletion is permitted ONLY for `Draft` jobs with `applicationCount == 0`.
+    //     - `career_applications/{applicationId}`:
+    //         Strictly private to Admin / Super Admin for reads (`get`, `list`).
+    //         All writes (`create`, `update`, `delete`) are denied to clients and
+    //         performed exclusively by the Cloudflare Worker Service Account post-OTP.
+    //     - `career_application_otps/{otpId}`:
+    //         Strictly server-side Cloudflare Worker ONLY (`read, write: if false`).
+    //     - `career_resume_upload_sessions/{sessionId}`:
+    //         Strictly server-side Cloudflare Worker ONLY (`read, write: if false`).
+    //     - `career_application_locks/{lockId}`:
+    //         Strictly server-side Cloudflare Worker ONLY (`read, write: if false`).
+    //     - `career_application_audit_logs/{logId}`:
+    //         Read-only for Admin / Super Admin (`get`, `list`); immutable server-only
+    //         audit trail (`create, update, delete: if false`).
+    // -------------------------------------------------------------------------
+    function isValidCareerJob(data) {
+      return hasOnlyKeys([
+          'title',
+          'slug',
+          'department',
+          'employmentType',
+          'location',
+          'workMode',
+          'vacancies',
+          'description',
+          'responsibilities',
+          'qualifications',
+          'skills',
+          'experienceRequirement',
+          'salaryRange',
+          'deadline',
+          'resumeRequired',
+          'applicantFieldConfig',
+          'customQuestions',
+          'status',
+          'applicationCount',
+          'publishedAt',
+          'duplicatedFromJobId',
+          'createdByUid',
+          'createdByEmail',
+          'updatedByUid',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'title',
+          'slug',
+          'department',
+          'employmentType',
+          'location',
+          'workMode',
+          'description',
+          'status'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 100
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 120
+        && data.employmentType in ['Full-time', 'Part-time', 'Contract', 'Internship', 'Freelance']
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 160
+        && data.workMode in ['On-site', 'Remote', 'Hybrid']
+        && data.description is string && data.description.size() >= 20 && data.description.size() <= 10000
+        && data.status in ['Draft', 'Published', 'Closed', 'Archived']
+        && (!('vacancies' in data) || (data.vacancies is number && data.vacancies >= 1 && data.vacancies <= 500))
+        && (!('responsibilities' in data) || (data.responsibilities is list && data.responsibilities.size() <= 50))
+        && (!('qualifications' in data) || (data.qualifications is list && data.qualifications.size() <= 50))
+        && (!('skills' in data) || (data.skills is list && data.skills.size() <= 50))
+        && (!('experienceRequirement' in data) || (data.experienceRequirement is string && data.experienceRequirement.size() <= 200))
+        && (!('salaryRange' in data) || (data.salaryRange is string && data.salaryRange.size() <= 200))
+        && (!('deadline' in data) || data.deadline == null || (data.deadline is string && data.deadline.size() <= 64))
+        && (!('resumeRequired' in data) || data.resumeRequired is bool)
+        && (!('applicantFieldConfig' in data) || (data.applicantFieldConfig is map && data.applicantFieldConfig.size() <= 30))
+        && (!('customQuestions' in data) || (data.customQuestions is list && data.customQuestions.size() <= 25))
+        && (!('applicationCount' in data) || (data.applicationCount is number && data.applicationCount >= 0))
+        && (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64) || data.publishedAt is timestamp)
+        && (!('duplicatedFromJobId' in data) || data.duplicatedFromJobId == null || (data.duplicatedFromJobId is string && data.duplicatedFromJobId.size() <= 128))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 254))
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 254))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64) || data.updatedAt is timestamp);
+    }
+
+    match /career_jobs/{jobId} {
+      allow get: if isAdminOrAbove()
+        || (resource != null && resource.data.status == 'Published');
+
+      allow list: if isAdminOrAbove()
+        || (resource.data.status == 'Published');
+
+      allow create: if isAdminOrAbove()
+        && isValidCareerJob(request.resource.data)
+        && request.resource.data.get('applicationCount', 0) == 0;
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidCareerJob(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid', 'applicationCount']);
+
+      allow delete: if isAdminOrAbove()
+        && resource != null
+        && resource.data.status == 'Draft'
+        && resource.data.get('applicationCount', 0) == 0;
+    }
+
+    match /career_applications/{applicationId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /career_application_otps/{otpId} {
+      allow read, write: if false;
+    }
+
+    match /career_resume_upload_sessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /career_application_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /career_application_audit_logs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 23. Stage 4 — Client Dataset Marketplace, Sample Library, Inquiries,
+    //     Quotations & Calendly Meetings
+    //     Assumed Data Models & Security Invariants:
+    //     - `marketplace_categories/{categoryId}`:
+    //         Readable by Admin / Super Admin, or Approved & Active Corporate
+    //         Clients ONLY when `status == 'Active'`.
+    //         Admin / Super Admin may create/update strictly validated categories
+    //         with immutable `createdAt` and `createdByUid`. Delete is Super Admin only.
+    //     - `marketplace_datasets/{datasetId}`:
+    //         Readable by Admin / Super Admin, or Approved & Active Corporate
+    //         Clients ONLY when `status == 'Published'`.
+    //         Admin / Super Admin may create/update strictly validated listings
+    //         with immutable `createdAt` and `createdByUid`. Delete is Super Admin
+    //         only and restricted strictly to `status == 'Draft'`.
+    //     - `marketplace_samples/{sampleId}`:
+    //         Readable by Admin / Super Admin, or Approved & Active Corporate
+    //         Clients ONLY when `status == 'Published'`.
+    //         Admin / Super Admin may create/update strictly validated samples with
+    //         strict B2 key prefix isolation (`^marketplace/samples/.*`, no `..`)
+    //         so production `datasets/` keys can never be registered as samples.
+    //         Delete is Super Admin only and restricted strictly to `status == 'Draft'`.
+    //     - `client_inquiries/{inquiryId}`:
+    //         Strictly private to Admin / Super Admin for direct Firestore reads
+    //         (`get`, `list`) so private `internalNotes` can never leak via direct
+    //         client SDK reads. Approved Corporate Clients read sanitized views
+    //         exclusively through the Cloudflare Worker (`GET /api/marketplace/inquiries`).
+    //         All direct client writes denied (`if false`); written strictly by
+    //         the Cloudflare Worker Service Account.
+    //     - `client_quotations/{quotationId}`:
+    //         Readable by Admin / Super Admin, or Approved & Active Corporate
+    //         Clients strictly scoped to `clientUid == uid() && status != 'Draft'`.
+    //         All direct client writes denied (`if false`); written strictly by
+    //         the Cloudflare Worker Service Account.
+    //     - `client_quotation_versions/{versionId}`:
+    //         Immutable version snapshots readable by Admin / Super Admin, or
+    //         Approved & Active Corporate Clients scoped to `clientUid == uid()`.
+    //         All direct client writes denied (`if false`).
+    //     - `client_meetings/{meetingId}`:
+    //         Strictly private to Admin / Super Admin for direct Firestore reads
+    //         (`get`, `list`) so private `adminNotes` can never leak via direct
+    //         client SDK reads. Approved Corporate Clients read sanitized views
+    //         exclusively through the Cloudflare Worker (`GET /api/meetings`).
+    //         All direct client writes denied (`if false`); written strictly by
+    //         Cloudflare Worker via HMAC-verified Calendly webhooks and Admin API.
+    //     - `calendly_webhook_events/{eventId}`:
+    //         Strictly server-side Cloudflare Worker deduplication store ONLY
+    //         (`read, write: if false`).
+    //     - `marketplace_audit_logs/{logId}`:
+    //         Read-only for Admin / Super Admin (`get`, `list`); immutable
+    //         Worker-only audit trail (`create, update, delete: if false`).
+    // -------------------------------------------------------------------------
+    function isValidMarketplaceCategory(data) {
+      return hasOnlyKeys([
+          'name',
+          'slug',
+          'description',
+          'subcategories',
+          'displayOrder',
+          'status',
+          'createdByUid',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'name',
+          'slug',
+          'status'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 100
+        && data.status in ['Active', 'Archived']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('subcategories' in data) || (data.subcategories is list && data.subcategories.size() <= 30))
+        && (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 9999))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64) || data.updatedAt is timestamp);
+    }
+
+    function isValidMarketplaceDataset(data) {
+      return hasOnlyKeys([
+          'title',
+          'slug',
+          'categoryId',
+          'categoryName',
+          'subcategory',
+          'shortDescription',
+          'detailedDescription',
+          'intendedUseCases',
+          'industry',
+          'dataType',
+          'languages',
+          'geographicCoverage',
+          'availableSampleSize',
+          'datasetFormat',
+          'qualityInfo',
+          'customizationAvailable',
+          'typicalEngagement',
+          'pricingMode',
+          'indicativePriceLabel',
+          'sampleAvailable',
+          'inquiryRequirements',
+          'status',
+          'publishedAt',
+          'createdByUid',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'title',
+          'slug',
+          'status',
+          'pricingMode'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 100
+        && data.status in ['Draft', 'Published', 'Archived']
+        && data.pricingMode in ['price_on_request', 'indicative']
+        && (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 80))
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 80))
+        && (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() <= 80))
+        && (!('shortDescription' in data) || (data.shortDescription is string && data.shortDescription.size() <= 320))
+        && (!('detailedDescription' in data) || (data.detailedDescription is string && data.detailedDescription.size() <= 5000))
+        && (!('intendedUseCases' in data) || (data.intendedUseCases is list && data.intendedUseCases.size() <= 20))
+        && (!('industry' in data) || (data.industry is string && data.industry.size() <= 100))
+        && (!('dataType' in data) || (data.dataType is string && data.dataType.size() <= 100))
+        && (!('languages' in data) || (data.languages is list && data.languages.size() <= 40))
+        && (!('geographicCoverage' in data) || (data.geographicCoverage is string && data.geographicCoverage.size() <= 160))
+        && (!('availableSampleSize' in data) || (data.availableSampleSize is string && data.availableSampleSize.size() <= 120))
+        && (!('datasetFormat' in data) || (data.datasetFormat is string && data.datasetFormat.size() <= 160))
+        && (!('qualityInfo' in data) || (data.qualityInfo is string && data.qualityInfo.size() <= 1000))
+        && (!('customizationAvailable' in data) || data.customizationAvailable is bool)
+        && (!('typicalEngagement' in data) || (data.typicalEngagement is string && data.typicalEngagement.size() <= 300))
+        && (!('indicativePriceLabel' in data) || (data.indicativePriceLabel is string && data.indicativePriceLabel.size() <= 120))
+        && (!('sampleAvailable' in data) || data.sampleAvailable is bool)
+        && (!('inquiryRequirements' in data) || (data.inquiryRequirements is string && data.inquiryRequirements.size() <= 600))
+        && (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64) || data.publishedAt is timestamp)
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64) || data.updatedAt is timestamp);
+    }
+
+    function isValidMarketplaceSample(data) {
+      return hasOnlyKeys([
+          'datasetId',
+          'datasetTitle',
+          'categoryId',
+          'categoryName',
+          'title',
+          'description',
+          'storageProvider',
+          'storageBucket',
+          'storageObjectKey',
+          'extension',
+          'mediaType',
+          'fileSizeBytes',
+          'durationLabel',
+          'resolutionLabel',
+          'language',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'datasetId',
+          'title',
+          'status'
+        ])
+        && data.datasetId is string && data.datasetId.size() >= 1 && data.datasetId.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.status in ['Draft', 'Published', 'Archived']
+        && (!('datasetTitle' in data) || (data.datasetTitle is string && data.datasetTitle.size() <= 160))
+        && (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 80))
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && (!('storageProvider' in data) || (data.storageProvider is string && data.storageProvider.size() <= 40))
+        && (!('storageBucket' in data) || (data.storageBucket is string && data.storageBucket.size() <= 120))
+        && (!('storageObjectKey' in data)
+          || data.storageObjectKey == ''
+          || (data.storageObjectKey is string
+            && data.storageObjectKey.size() <= 260
+            && data.storageObjectKey.matches('^marketplace/samples/.*')
+            && !data.storageObjectKey.matches('.*\\.\\..*')))
+        && (!('extension' in data) || (data.extension is string && data.extension.size() <= 12))
+        && (!('mediaType' in data) || (data.mediaType is string && data.mediaType.size() <= 80))
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 52428800))
+        && (!('durationLabel' in data) || (data.durationLabel is string && data.durationLabel.size() <= 60))
+        && (!('resolutionLabel' in data) || (data.resolutionLabel is string && data.resolutionLabel.size() <= 60))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 60))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64) || data.updatedAt is timestamp);
+    }
+
+    match /marketplace_categories/{categoryId} {
+      allow get: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource != null && resource.data.status == 'Active');
+
+      allow list: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource.data.status == 'Active');
+
+      allow create: if isAdminOrAbove()
+        && isValidMarketplaceCategory(request.resource.data);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidMarketplaceCategory(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid']);
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /marketplace_datasets/{datasetId} {
+      allow get: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource != null && resource.data.status == 'Published');
+
+      allow list: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource.data.status == 'Published');
+
+      allow create: if isAdminOrAbove()
+        && isValidMarketplaceDataset(request.resource.data);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidMarketplaceDataset(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid']);
+
+      allow delete: if isSuperAdmin()
+        && resource != null
+        && resource.data.status == 'Draft';
+    }
+
+    match /marketplace_samples/{sampleId} {
+      allow get: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource != null && resource.data.status == 'Published');
+
+      allow list: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource.data.status == 'Published');
+
+      allow create: if isAdminOrAbove()
+        && isValidMarketplaceSample(request.resource.data);
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidMarketplaceSample(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid']);
+
+      allow delete: if isSuperAdmin()
+        && resource != null
+        && resource.data.status == 'Draft';
+    }
+
+    match /client_inquiries/{inquiryId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /client_quotations/{quotationId} {
+      allow get: if isAdminOrAbove()
+        || (isApprovedActiveCorporate()
+          && resource != null
+          && resource.data.clientUid == uid()
+          && resource.data.status != 'Draft');
+
+      allow list: if isAdminOrAbove()
+        || (isApprovedActiveCorporate()
+          && resource.data.clientUid == uid()
+          && resource.data.status != 'Draft');
+
+      allow create, update, delete: if false;
+    }
+
+    match /client_quotation_versions/{versionId} {
+      allow get: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource != null && resource.data.clientUid == uid());
+
+      allow list: if isAdminOrAbove()
+        || (isApprovedActiveCorporate() && resource.data.clientUid == uid());
+
+      allow create, update, delete: if false;
+    }
+
+    match /client_meetings/{meetingId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /calendly_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /marketplace_audit_logs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 24. Stage 5 — Payment Gateway, Paid Entitlements & Secure Private B2
+    //     Dataset Downloads
+    //     Assumed Data Models & Security Invariants:
+    //     All corporate client portal reads of orders, payments, entitlements,
+    //     download history, and refund requests flow exclusively through
+    //     authenticated Cloudflare Worker sanitizer APIs (preventing direct
+    //     browser SDK exposure of internal financial metadata, gateway provider
+    //     references, or private Backblaze B2 object keys).
+    //     - `marketplace_deliverables/{deliverableId}`:
+    //         Private paid dataset deliverable registry. NEVER directly readable
+    //         by corporate clients or candidates (`get`, `list`: `isAdminOrAbove()`
+    //         only) so private Backblaze B2 `storageObjectKey` paths remain hidden.
+    //         Fields: datasetId (string 1..80, required), fileName (string 1..160,
+    //         required), partLabel (string <=80, optional), extension (string <=16,
+    //         optional), contentType (string <=80, optional), fileSizeBytes
+    //         (number 0..1TB, optional), checksumSha256 (string <=128, optional),
+    //         storageProvider (string <=40, optional), storageBucket (string <=120,
+    //         optional), storageObjectKey (string 1..260, required, strictly scoped
+    //         to `^marketplace/deliverables/.*` with no `..` traversal), status
+    //         ('Active' | 'Archived', required), createdByUid (string <=128,
+    //         optional, self-bound on create & immutable on update), createdAtIso
+    //         (string <=64, optional, immutable on update), updatedAtIso (string
+    //         <=64, optional). Delete is Super Admin only when `status == 'Archived'`.
+    //     - `client_orders/{orderId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. All direct
+    //         client writes denied (`if false`; Cloudflare Worker Service Account ONLY).
+    //     - `client_payments/{paymentId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. All direct
+    //         client writes denied (`if false`; Cloudflare Worker Service Account ONLY).
+    //     - `payment_webhook_events/{eventId}`:
+    //         Strictly server-side Cloudflare Worker webhook deduplication store
+    //         ONLY (`read, write: if false`).
+    //     - `dataset_entitlements/{entitlementId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. All direct
+    //         client writes denied (`if false`; Cloudflare Worker Service Account ONLY).
+    //     - `dataset_download_logs/{logId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. Immutable
+    //         Worker-only download audit trail (`create, update, delete: if false`).
+    //     - `refund_requests/{refundId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. All direct
+    //         client writes denied (`if false`; Cloudflare Worker Service Account ONLY).
+    //     - `payment_reconciliation_records/{recId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. Immutable
+    //         Worker-only reconciliation ledger (`create, update, delete: if false`).
+    //     - `payment_audit_logs/{logId}`:
+    //         Direct reads restricted strictly to `isAdminOrAbove()`. Immutable
+    //         Worker-only payment audit trail (`create, update, delete: if false`).
+    // -------------------------------------------------------------------------
+    function isValidMarketplaceDeliverable(data) {
+      return hasOnlyKeys([
+          'datasetId',
+          'fileName',
+          'partLabel',
+          'extension',
+          'contentType',
+          'fileSizeBytes',
+          'checksumSha256',
+          'storageProvider',
+          'storageBucket',
+          'storageObjectKey',
+          'status',
+          'createdByUid',
+          'createdAtIso',
+          'updatedAtIso'
+        ])
+        && data.keys().hasAll([
+          'datasetId',
+          'fileName',
+          'storageObjectKey',
+          'status'
+        ])
+        && data.datasetId is string && data.datasetId.size() >= 1 && data.datasetId.size() <= 80
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.storageObjectKey is string
+        && data.storageObjectKey.size() >= 1
+        && data.storageObjectKey.size() <= 260
+        && data.storageObjectKey.matches('^marketplace/deliverables/.*')
+        && !data.storageObjectKey.matches('.*\\.\\..*')
+        && data.status in ['Active', 'Archived']
+        && (!('partLabel' in data) || (data.partLabel is string && data.partLabel.size() <= 80))
+        && (!('extension' in data) || (data.extension is string && data.extension.size() <= 16))
+        && (!('contentType' in data) || (data.contentType is string && data.contentType.size() <= 80))
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 1099511627776))
+        && (!('checksumSha256' in data) || (data.checksumSha256 is string && data.checksumSha256.size() <= 128))
+        && (!('storageProvider' in data) || (data.storageProvider is string && data.storageProvider.size() <= 40))
+        && (!('storageBucket' in data) || (data.storageBucket is string && data.storageBucket.size() <= 120))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64));
+    }
+
+    match /marketplace_deliverables/{deliverableId} {
+      allow get, list: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && isValidMarketplaceDeliverable(request.resource.data)
+        && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == uid());
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidMarketplaceDeliverable(request.resource.data)
+        && changedKeysExclude(['createdAtIso', 'createdByUid']);
+
+      allow delete: if isSuperAdmin()
+        && resource != null
+        && resource.data.status == 'Archived';
+    }
+
+    match /client_orders/{orderId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /client_payments/{paymentId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /payment_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /dataset_entitlements/{entitlementId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /dataset_download_logs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /refund_requests/{refundId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /payment_reconciliation_records/{recId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    match /payment_audit_logs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 25. Stage 6 — Candidate Finance, PAN Verification, Bank Verification &
+    //     Candidate Payouts (Additive Worker-Write-Only Collections)
+    //     Assumed Data Models & Security Invariants:
+    //     All candidate reads of PAN/bank verification status, payout history,
+    //     and eligibility flow exclusively through authenticated Cloudflare
+    //     Worker sanitizer APIs (`/api/candidate-finance/summary`) so private
+    //     `internalNotes`, sensitive KYC metadata, and other candidates' records
+    //     can never leak via direct client SDK reads.
+    //     All writes across all 6 Stage 6 collections are strictly denied to
+    //     clients (`allow write: if false`) and executed solely by the
+    //     Cloudflare Worker Service Account.
+    //     - `candidate_pan_verifications/{candidateUid}`:
+    //         PAN verification status, masked PAN, provider verification
+    //         metadata, and private `internalNotes`. Direct reads restricted
+    //         strictly to `isAdminOrAbove() || isActiveFinanceStaff()`;
+    //         ordinary staff, candidates, and other users are DENIED.
+    //     - `candidate_bank_verifications/{candidateUid}`:
+    //         Bank verification status, masked account number, IFSC, penny-drop
+    //         provider metadata, and private `internalNotes`. Direct reads
+    //         restricted strictly to `isAdminOrAbove() || isActiveFinanceStaff()`.
+    //     - `kyc_uniqueness_locks/{lockId}`:
+    //         Salted SHA-256 PAN & bank account uniqueness locks preventing
+    //         duplicate identity/account reuse across candidates. Strictly
+    //         Cloudflare Worker Service Account ONLY (`read, write: if false`).
+    //     - `candidate_payout_webhook_events/{eventId}`:
+    //         Atomic provider webhook deduplication store for candidate payouts.
+    //         Strictly Cloudflare Worker Service Account ONLY (`read, write: if false`).
+    //     - `candidate_payout_reconciliations/{recId}`:
+    //         Payout reconciliation ledger records comparing internal withdrawal
+    //         state against provider settlement status. Direct reads restricted
+    //         strictly to `isAdminOrAbove() || isActiveFinanceStaff()`.
+    //     - `candidate_finance_audit_logs/{logId}`:
+    //         Immutable append-only audit trail for PAN/bank verifications,
+    //         sensitive reveals, payout actions, and reconciliations. Direct
+    //         reads restricted strictly to `isAdminOrAbove() || isActiveFinanceStaff()`.
+    // -------------------------------------------------------------------------
+    match /candidate_pan_verifications/{candidateUid} {
+      allow read: if isAdminOrAbove() || isActiveFinanceStaff();
+      allow write: if false;
+    }
+
+    match /candidate_bank_verifications/{candidateUid} {
+      allow read: if isAdminOrAbove() || isActiveFinanceStaff();
+      allow write: if false;
+    }
+
+    match /kyc_uniqueness_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /candidate_payout_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /candidate_payout_reconciliations/{recId} {
+      allow read: if isAdminOrAbove() || isActiveFinanceStaff();
+      allow write: if false;
+    }
+
+    match /candidate_finance_audit_logs/{logId} {
+      allow read: if isAdminOrAbove() || isActiveFinanceStaff();
+      allow write: if false;
     }
 
     // -------------------------------------------------------------------------

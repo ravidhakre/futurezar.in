@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, limit, query } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -9,7 +9,9 @@ import {
   Landmark,
   Loader2,
   Lock,
+  RefreshCw,
   ScrollText,
+  Send,
   ShieldCheck,
   Wallet,
   XCircle,
@@ -27,17 +29,56 @@ import {
   transitionWithdrawalRequest,
   viewCandidatePayoutDetailsAudited,
 } from '../../services/superAdminFinanceService';
+import {
+  fetchAdminCandidateFinanceOverview,
+  initiateWithdrawalPayoutServer,
+  reconcileWithdrawalPayoutServer,
+  retryWithdrawalPayoutServer,
+  revealSensitiveCandidateKycServer,
+} from '../../services/candidateFinanceService';
+import {
+  AdminKycQueueTab,
+  AdminReconciliationAndPolicyTab,
+  AdminServerAuditLogsCard,
+} from './SuperAdminFinanceKycTabs';
 
-const STATUS_OPTIONS = ['ALL', 'Requested', 'Under Review', 'Approved', 'Processing', 'Paid', 'Rejected'];
+const STATUS_OPTIONS = ['ALL', 'Requested', 'Under Review', 'Approved', 'Processing', 'Paid', 'Failed', 'Rejected'];
 const INITIAL_FINANCE_DATA = { walletsRaw: [], withdrawalsRaw: [], transactionsRaw: [], logsRaw: [] };
 
 function paiseToInr(paise) {
   return Math.round(Number(paise || 0)) / 100;
 }
 
-export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
-  const [subTab, setSubTab] = useState('withdrawals');
+export default function SuperAdminFinancePanel({
+  candidates = [],
+  onNotify,
+  initialSubTab = 'withdrawals',
+  initialStatusFilter = 'ALL',
+  filterNonce = 0,
+}) {
+  const [subTab, setSubTab] = useState(initialSubTab || 'withdrawals');
   const [busyId, setBusyId] = useState('');
+  const [serverOverview, setServerOverview] = useState(null);
+  const [wdPage, setWdPage] = useState(1);
+  const [walletSearch, setWalletSearch] = useState('');
+  const [walletPage, setWalletPage] = useState(1);
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab, filterNonce]);
+
+  const loadServerOverview = useCallback(async () => {
+    try {
+      const res = await fetchAdminCandidateFinanceOverview();
+      setServerOverview(res);
+    } catch {
+      // Worker optional in offline/local preview
+    }
+  }, []);
+
+  useEffect(() => {
+    loadServerOverview();
+  }, [loadServerOverview]);
 
   const { data: raw, syncStatus } = useRealtimeBundle(
     () => {
@@ -85,8 +126,12 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
           status: wd.status || 'Requested',
           remarks: wd.remarks || '',
           rejectionReason: wd.rejectionReason || '',
+          payoutFailureReason: wd.payoutFailureReason || '',
+          payoutOutcomeUncertain: Boolean(wd.payoutOutcomeUncertain),
+          retryAllowed: Boolean(wd.retryAllowed),
+          providerPayoutId: wd.providerPayoutId || '',
           paymentReference: wd.paymentReference || '',
-          requestedAtIso: serializeSnapshotTimestamp(wd.requestedAt) || wd.createdAtIso || '',
+          requestedAtIso: serializeSnapshotTimestamp(wd.requestedAt) || wd.requestedAtIso || wd.createdAtIso || '',
         };
       })
       .sort((a, b) => String(b.requestedAtIso || '').localeCompare(String(a.requestedAtIso || '')));
@@ -124,12 +169,19 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
   // Withdrawal Filters (candidate, date, amount, status)
   const [filters, setFilters] = useState({
     candidate: '',
-    status: 'ALL',
+    status: STATUS_OPTIONS.includes(initialStatusFilter) ? initialStatusFilter : 'ALL',
     minAmount: '',
     maxAmount: '',
     fromDate: '',
     toDate: '',
   });
+
+  useEffect(() => {
+    if (initialStatusFilter && STATUS_OPTIONS.includes(initialStatusFilter)) {
+      setFilters((prev) => ({ ...prev, status: initialStatusFilter }));
+      setWdPage(1);
+    }
+  }, [initialStatusFilter, filterNonce]);
 
   // Modals
   const [rejectModal, setRejectModal] = useState(null);
@@ -259,14 +311,76 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
     setModalError('');
     setLoadingPayout(true);
     try {
-      const res = await viewCandidatePayoutDetailsAudited(payoutModal.candidateUid, auditReason);
-      setPayoutDetails(res);
+      try {
+        const serverRes = await revealSensitiveCandidateKycServer(payoutModal.candidateUid, auditReason);
+        setPayoutDetails(serverRes);
+      } catch (serverErr) {
+        if (serverErr?.status === 403 || serverErr?.status === 400) {
+          throw serverErr;
+        }
+        const res = await viewCandidatePayoutDetailsAudited(payoutModal.candidateUid, auditReason);
+        setPayoutDetails(res);
+      }
     } catch (err) {
       setModalError(err?.message || 'Unable to retrieve payout profile.');
     } finally {
       setLoadingPayout(false);
     }
   };
+
+  const handleInitiateProviderPayout = async (wd) => {
+    setBusyId(wd.id);
+    try {
+      const res = await initiateWithdrawalPayoutServer(wd.id);
+      if (onNotify) onNotify(`Provider payout initiated (${res.providerPayoutId || res.idempotencyKey || 'Processing'}).`);
+      loadServerOverview();
+    } catch (err) {
+      if (onNotify) onNotify(err?.message || 'Unable to initiate provider payout.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleReconcilePayout = async (wd) => {
+    setBusyId(wd.id);
+    try {
+      const res = await reconcileWithdrawalPayoutServer(wd.id);
+      if (onNotify) onNotify(`Reconciliation complete — status: ${res.status || 'Synced'}.`);
+      loadServerOverview();
+    } catch (err) {
+      if (onNotify) onNotify(err?.message || 'Unable to reconcile payout status.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleSafeRetryPayout = async (wd) => {
+    setBusyId(wd.id);
+    try {
+      const res = await retryWithdrawalPayoutServer(wd.id);
+      if (onNotify) onNotify(res.message || `Safe payout retry initiated (attempt ${res.attemptNum || ''}).`);
+      loadServerOverview();
+    } catch (err) {
+      if (onNotify) onNotify(err?.message || 'Safe retry blocked or failed.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const WD_PAGE_SIZE = 20;
+  const totalWdPages = Math.max(1, Math.ceil(filteredWithdrawals.length / WD_PAGE_SIZE));
+  const pagedWithdrawals = filteredWithdrawals.slice((wdPage - 1) * WD_PAGE_SIZE, wdPage * WD_PAGE_SIZE);
+
+  const filteredWallets = useMemo(() => {
+    const q = walletSearch.trim().toLowerCase();
+    if (!q) return data.wallets;
+    return data.wallets.filter((w) => {
+      const cand = candidateLookup.get(w.candidateUid);
+      return `${w.candidateUid} ${w.candidateName} ${cand?.fullName || ''} ${cand?.email || ''}`.toLowerCase().includes(q);
+    });
+  }, [data.wallets, walletSearch, candidateLookup]);
+  const totalWalletPages = Math.max(1, Math.ceil(filteredWallets.length / WD_PAGE_SIZE));
+  const pagedWallets = filteredWallets.slice((walletPage - 1) * WD_PAGE_SIZE, walletPage * WD_PAGE_SIZE);
 
   return (
     <div className="space-y-6">
@@ -325,10 +439,13 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2">
         {[
-          { id: 'withdrawals', label: `Withdrawal Requests (${data.withdrawals.length})` },
+          { id: 'withdrawals', label: `Withdrawals & Payouts (${data.withdrawals.length})` },
+          { id: 'pan_kyc', label: `PAN Verification Queue (${serverOverview?.counts?.panPendingReview ?? 0})` },
+          { id: 'bank_kyc', label: `Bank Verification Queue (${serverOverview?.counts?.bankPendingReview ?? 0})` },
           { id: 'wallets', label: `Candidate Wallets (${data.wallets.length})` },
-          { id: 'transactions', label: `Transaction History (${data.transactions.length})` },
-          { id: 'audit', label: `Finance Audit Trail (${data.financeLogs.length})` },
+          { id: 'transactions', label: `Payout & Ledger History (${data.transactions.length})` },
+          { id: 'reconciliation', label: `Reconciliation & Policy (${serverOverview?.counts?.openReconciliations ?? 0})` },
+          { id: 'audit', label: `Audit History (${data.financeLogs.length})` },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -406,14 +523,14 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5EAF0] bg-white">
-                  {filteredWithdrawals.length === 0 ? (
+                  {pagedWithdrawals.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#64748B]">
                         No withdrawal requests match the selected filters.
                       </td>
                     </tr>
                   ) : (
-                    filteredWithdrawals.map((wd) => {
+                    pagedWithdrawals.map((wd) => {
                       const cand = candidateLookup.get(wd.candidateUid);
                       const isBusy = busyId === wd.id;
                       return (
@@ -440,7 +557,11 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
                             <Badge autoStatus>{wd.status}</Badge>
                           </td>
                           <td className="max-w-[180px] truncate px-4 py-3 text-[#64748B]">
-                            {wd.status === 'Rejected' ? wd.rejectionReason : wd.paymentReference || wd.remarks || '—'}
+                            {wd.status === 'Failed'
+                              ? wd.payoutFailureReason || 'Provider payout failed'
+                              : wd.status === 'Rejected'
+                                ? wd.rejectionReason
+                                : wd.paymentReference || wd.remarks || '—'}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
                             <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -483,17 +604,50 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
                               )}
 
                               {wd.status === 'Approved' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleInitiateProviderPayout(wd)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#16324F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#159BD7]"
+                                    title="Initiate automated payout via configured provider adapter"
+                                  >
+                                    <Send className="h-3 w-3" /> Send Payout
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleQuickTransition(wd, 'Processing')}
+                                    className="rounded-lg bg-[#159BD7] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1286ba]"
+                                  >
+                                    Processing
+                                  </button>
+                                </>
+                              )}
+
+                              {['Processing', 'Failed'].includes(wd.status) && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => handleQuickTransition(wd, 'Processing')}
-                                  className="rounded-lg bg-[#159BD7] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1286ba]"
+                                  onClick={() => handleReconcilePayout(wd)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#159BD7]/40 bg-[#EAF7FF] px-2 py-1 text-[11px] font-semibold text-[#159BD7] hover:bg-[#159BD7] hover:text-white"
                                 >
-                                  Processing
+                                  <RefreshCw className="h-3 w-3" /> Reconcile
                                 </button>
                               )}
 
-                              {['Approved', 'Processing'].includes(wd.status) && (
+                              {wd.status === 'Failed' && wd.retryAllowed && !wd.payoutOutcomeUncertain && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleSafeRetryPayout(wd)}
+                                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                                >
+                                  Safe Retry
+                                </button>
+                              )}
+
+                              {['Approved', 'Processing', 'Failed'].includes(wd.status) && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -532,79 +686,148 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
                 </tbody>
               </table>
             </div>
+            {totalWdPages > 1 && (
+              <div className="flex items-center justify-between border-t border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+                <span>Page {wdPage} of {totalWdPages} ({filteredWithdrawals.length} requests)</span>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" disabled={wdPage <= 1} onClick={() => setWdPage((p) => p - 1)}>Prev</Button>
+                  <Button size="sm" variant="outline" disabled={wdPage >= totalWdPages} onClick={() => setWdPage((p) => p + 1)}>Next</Button>
+                </div>
+              </div>
+            )}
           </Card>
         </div>
       )}
 
+      {/* TAB: PAN VERIFICATION QUEUE */}
+      {subTab === 'pan_kyc' && (
+        <AdminKycQueueTab
+          kind="pan"
+          canViewSensitiveKyc={serverOverview?.actorCapabilities?.canViewSensitiveKyc !== false}
+          onOpenSensitiveReveal={(target) => {
+            setPayoutModal(target);
+            setPayoutDetails(null);
+            setModalError('');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* TAB: BANK VERIFICATION QUEUE */}
+      {subTab === 'bank_kyc' && (
+        <AdminKycQueueTab
+          kind="bank"
+          canViewSensitiveKyc={serverOverview?.actorCapabilities?.canViewSensitiveKyc !== false}
+          onOpenSensitiveReveal={(target) => {
+            setPayoutModal(target);
+            setPayoutDetails(null);
+            setModalError('');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* TAB: RECONCILIATION & POLICY */}
+      {subTab === 'reconciliation' && (
+        <AdminReconciliationAndPolicyTab
+          overview={serverOverview}
+          onRefreshOverview={loadServerOverview}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* TAB 2: CANDIDATE WALLETS */}
       {subTab === 'wallets' && (
-        <Card className="overflow-hidden p-0">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
-              <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                <tr>
-                  <th className="px-4 py-3">Candidate</th>
-                  <th className="px-4 py-3">Approved Earnings</th>
-                  <th className="px-4 py-3">Available Balance</th>
-                  <th className="px-4 py-3">On Hold</th>
-                  <th className="px-4 py-3">Total Paid</th>
-                  <th className="px-4 py-3 text-right">Payout Profile</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5EAF0] bg-white">
-                {data.wallets.length === 0 ? (
+        <div className="space-y-4">
+          <Card>
+            <input
+              type="text"
+              placeholder="Search candidate wallet by name, email, or UID..."
+              value={walletSearch}
+              onChange={(e) => {
+                setWalletSearch(e.target.value);
+                setWalletPage(1);
+              }}
+              className="w-full max-w-md rounded-xl border border-[#E5EAF0] px-3 py-2 text-xs text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+            />
+          </Card>
+          <Card className="overflow-hidden p-0">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
+                <thead className="bg-[#F5F8FA] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-sm text-[#64748B]">
-                      No candidate wallet accounts recorded in Firestore yet.
-                    </td>
+                    <th className="px-4 py-3">Candidate</th>
+                    <th className="px-4 py-3">Approved Earnings</th>
+                    <th className="px-4 py-3">Available Balance</th>
+                    <th className="px-4 py-3">On Hold</th>
+                    <th className="px-4 py-3">Total Paid</th>
+                    <th className="px-4 py-3 text-right">Payout Profile</th>
                   </tr>
-                ) : (
-                  data.wallets.map((w) => {
-                    const cand = candidateLookup.get(w.candidateUid);
-                    return (
-                      <tr key={w.id} className="hover:bg-[#F5F8FA]/60">
-                        <td className="px-4 py-3">
-                          <div className="font-bold text-[#16324F]">
-                            {w.candidateName || cand?.fullName || w.candidateUid}
-                          </div>
-                          <div className="text-[11px] text-[#64748B]">{cand?.email || w.candidateId}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#16324F]">
-                          {formatCurrency(w.totalEarningsInr)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-display font-extrabold text-[#159BD7]">
-                          {formatCurrency(w.availableBalanceInr)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-amber-700">
-                          {formatCurrency(w.onHoldBalanceInr)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-emerald-700">
-                          {formatCurrency(w.paidAmountInr)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPayoutModal({
-                                candidateUid: w.candidateUid,
-                                candidateName: w.candidateName || cand?.fullName || w.candidateUid,
-                              });
-                              setPayoutDetails(null);
-                              setModalError('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5EAF0] px-2.5 py-1 text-xs font-semibold text-[#159BD7] hover:bg-[#EAF7FF]"
-                          >
-                            <Landmark className="h-3.5 w-3.5" /> View PAN / Bank
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+                </thead>
+                <tbody className="divide-y divide-[#E5EAF0] bg-white">
+                  {pagedWallets.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-sm text-[#64748B]">
+                        No candidate wallet accounts recorded in Firestore yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedWallets.map((w) => {
+                      const cand = candidateLookup.get(w.candidateUid);
+                      return (
+                        <tr key={w.id} className="hover:bg-[#F5F8FA]/60">
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-[#16324F]">
+                              {w.candidateName || cand?.fullName || w.candidateUid}
+                            </div>
+                            <div className="text-[11px] text-[#64748B]">{cand?.email || w.candidateId}</div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#16324F]">
+                            {formatCurrency(w.totalEarningsInr)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-display font-extrabold text-[#159BD7]">
+                            {formatCurrency(w.availableBalanceInr)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-amber-700">
+                            {formatCurrency(w.onHoldBalanceInr)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-emerald-700">
+                            {formatCurrency(w.paidAmountInr)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayoutModal({
+                                  candidateUid: w.candidateUid,
+                                  candidateName: w.candidateName || cand?.fullName || w.candidateUid,
+                                });
+                                setPayoutDetails(null);
+                                setModalError('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5EAF0] px-2.5 py-1 text-xs font-semibold text-[#159BD7] hover:bg-[#EAF7FF]"
+                            >
+                              <Landmark className="h-3.5 w-3.5" /> View PAN / Bank
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {totalWalletPages > 1 && (
+              <div className="flex items-center justify-between border-t border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+                <span>Page {walletPage} of {totalWalletPages} ({filteredWallets.length} wallets)</span>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" disabled={walletPage <= 1} onClick={() => setWalletPage((p) => p - 1)}>Prev</Button>
+                  <Button size="sm" variant="outline" disabled={walletPage >= totalWalletPages} onClick={() => setWalletPage((p) => p + 1)}>Next</Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* TAB 3: TRANSACTION HISTORY */}
@@ -657,29 +880,32 @@ export default function SuperAdminFinancePanel({ candidates = [], onNotify }) {
 
       {/* TAB 4: FINANCE AUDIT TRAIL */}
       {subTab === 'audit' && (
-        <Card>
-          <div className="flex items-center gap-2">
-            <ScrollText className="h-5 w-5 text-[#159BD7]" />
-            <h2 className="font-display text-lg font-bold text-[#16324F]">Finance &amp; Payout Audit Trail</h2>
-          </div>
-          <div className="mt-4 space-y-2.5">
-            {data.financeLogs.length === 0 ? (
-              <p className="text-xs text-[#64748B]">No finance audit actions recorded yet.</p>
-            ) : (
-              data.financeLogs.map((log) => (
-                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3.5 text-xs sm:flex-row sm:items-center">
-                  <div>
-                    <div className="font-bold text-[#16324F]">{log.action}</div>
-                    <div className="mt-0.5 text-[#64748B]">{log.summary} • Actor: {log.actorEmail}</div>
+        <div className="space-y-6">
+          <AdminServerAuditLogsCard />
+          <Card>
+            <div className="flex items-center gap-2">
+              <ScrollText className="h-5 w-5 text-[#159BD7]" />
+              <h2 className="font-display text-lg font-bold text-[#16324F]">Platform Activity Finance Trail</h2>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              {data.financeLogs.length === 0 ? (
+                <p className="text-xs text-[#64748B]">No finance audit actions recorded yet.</p>
+              ) : (
+                data.financeLogs.map((log) => (
+                  <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3.5 text-xs sm:flex-row sm:items-center">
+                    <div>
+                      <div className="font-bold text-[#16324F]">{log.action}</div>
+                      <div className="mt-0.5 text-[#64748B]">{log.summary} • Actor: {log.actorEmail}</div>
+                    </div>
+                    <span className="shrink-0 text-[#64748B]">
+                      {log.createdAtIso ? new Date(log.createdAtIso).toLocaleString('en-IN') : 'Recorded'}
+                    </span>
                   </div>
-                  <span className="shrink-0 text-[#64748B]">
-                    {log.createdAtIso ? new Date(log.createdAtIso).toLocaleString('en-IN') : 'Recorded'}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* REJECT MODAL */}

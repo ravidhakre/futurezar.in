@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -20,8 +20,14 @@ import { formatCurrency } from '../../../utils/formatters';
 import {
   ACTIVE_WITHDRAWAL_STATUSES,
   MINIMUM_WITHDRAWAL_INR,
-  submitCandidateWithdrawal,
 } from '../../../services/candidatePortalSparkService';
+import {
+  fetchCandidateFinanceSummary,
+  requestCandidateWithdrawalServer,
+} from '../../../services/candidateFinanceService';
+import CandidateKycVerificationCards, {
+  WithdrawalEligibilityBanner,
+} from './CandidateKycVerificationCards';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 export default function CandidateWalletPage({
@@ -41,30 +47,47 @@ export default function CandidateWalletPage({
   const [remarks, setRemarks] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [serverSummary, setServerSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
+  const loadServerSummary = useCallback(async () => {
+    if (!authUid) return;
+    setSummaryLoading(true);
+    try {
+      const res = await fetchCandidateFinanceSummary();
+      setServerSummary(res);
+    } catch {
+      // Worker may not be configured locally; keep real-time Firestore wallet visible cleanly
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, [authUid]);
+
+  useEffect(() => {
+    loadServerSummary();
+  }, [loadServerSummary]);
+
+  const effectiveWithdrawals =
+    serverSummary?.withdrawals?.length > 0 ? serverSummary.withdrawals : withdrawalRequests;
 
   const hasPendingWithdrawal =
     Boolean(hasActiveWithdrawalLock) ||
-    withdrawalRequests.some((w) => ACTIVE_WITHDRAWAL_STATUSES.includes(String(w.status || '')));
+    effectiveWithdrawals.some((w) => ACTIVE_WITHDRAWAL_STATUSES.includes(String(w.status || '')));
 
-  const canSubmitRequest =
-    Boolean(payoutProfile?.bankReady) &&
-    !hasPendingWithdrawal &&
-    Number(metrics.availableWalletBalance || 0) >= MINIMUM_WITHDRAWAL_INR;
+  const serverEligibility = serverSummary?.eligibility || null;
+  const canSubmitRequest = serverEligibility
+    ? Boolean(serverEligibility.eligible)
+    : Boolean(payoutProfile?.bankReady) &&
+      !hasPendingWithdrawal &&
+      Number(metrics.availableWalletBalance || 0) >= MINIMUM_WITHDRAWAL_INR;
 
   const handleSubmitWithdrawal = async (e) => {
     e.preventDefault();
     setFeedback(null);
     setSubmitting(true);
     try {
-      const res = await submitCandidateWithdrawal({
-        uid: authUid,
-        candidateId: profile?.candidateId || authUid?.slice(0, 12),
-        candidateName: profile?.fullName || 'Candidate',
-        amountInr: amountInput,
-        availableBalanceInr: metrics.availableWalletBalance,
-        payoutProfile,
-        existingWithdrawals: withdrawalRequests,
-        hasActiveWithdrawalLock,
+      const res = await requestCandidateWithdrawalServer({
+        amountInr: Number(amountInput),
         remarks,
       });
       setAmountInput('');
@@ -73,6 +96,7 @@ export default function CandidateWalletPage({
         type: 'success',
         text: `Withdrawal request (${res.withdrawalId}) for ${formatCurrency(res.amountInr)} submitted with status "Requested". Authorized Finance / Super Admin will review and process your payout.`,
       });
+      await loadServerSummary();
       if (onRefresh) onRefresh();
     } catch (err) {
       setFeedback({
@@ -93,10 +117,32 @@ export default function CandidateWalletPage({
             {t('walletSubtitle')}
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={onRefresh} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh Wallet
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => {
+            loadServerSummary();
+            if (onRefresh) onRefresh();
+          }}
+          disabled={loading || summaryLoading}
+        >
+          <RefreshCw className={`h-4 w-4 ${loading || summaryLoading ? 'animate-spin' : ''}`} /> Refresh Wallet
         </Button>
       </div>
+
+      {/* Stage 6: Server-Authoritative Withdrawal Eligibility & KYC Verification */}
+      <WithdrawalEligibilityBanner eligibility={serverEligibility} loading={summaryLoading} />
+
+      <CandidateKycVerificationCards
+        profile={profile}
+        panSummary={serverSummary?.pan || null}
+        bankSummary={serverSummary?.bank || null}
+        providerModes={serverSummary?.providerModes || null}
+        onUpdated={() => {
+          loadServerSummary();
+          if (onRefresh) onRefresh();
+        }}
+      />
 
       {/* 6 Required Wallet Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -279,20 +325,20 @@ export default function CandidateWalletPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5EAF0] bg-white">
-                {withdrawalRequests.length === 0 ? (
+                {effectiveWithdrawals.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-3 py-8 text-center text-[#64748B]">
                       No withdrawal requests submitted yet.
                     </td>
                   </tr>
                 ) : (
-                  withdrawalRequests.map((wd) => (
+                  effectiveWithdrawals.map((wd) => (
                     <tr key={wd.id} className="hover:bg-[#F5F8FA]/60">
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] font-semibold text-[#16324F]">
                         {wd.id.slice(0, 14)}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-[#64748B]">
-                        {wd.requestedAt ? new Date(wd.requestedAt).toLocaleString('en-IN') : '—'}
+                        {(wd.requestedAt || wd.requestedAtIso) ? new Date(wd.requestedAt || wd.requestedAtIso).toLocaleString('en-IN') : '—'}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-display font-bold text-[#16324F]">
                         {formatCurrency(wd.amountInr)}
@@ -303,10 +349,15 @@ export default function CandidateWalletPage({
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <Badge autoStatus>{wd.status}</Badge>
                       </td>
-                      <td className="max-w-[200px] truncate px-3 py-2.5 text-[#64748B]" title={wd.rejectionReason || wd.paymentReference || wd.remarks || ''}>
-                        {wd.status === 'Rejected'
-                          ? `Rejected: ${wd.rejectionReason || 'See Finance team'}`
-                          : wd.paymentReference || wd.remarks || '—'}
+                      <td
+                        className="max-w-[200px] truncate px-3 py-2.5 text-[#64748B]"
+                        title={wd.payoutFailureReason || wd.rejectionReason || wd.paymentReference || wd.remarks || ''}
+                      >
+                        {wd.status === 'Failed'
+                          ? `Payout Failed: ${wd.payoutFailureReason || 'Finance team is reconciling'}`
+                          : wd.status === 'Rejected'
+                            ? `Rejected: ${wd.rejectionReason || 'See Finance team'}`
+                            : wd.paymentReference || wd.remarks || '—'}
                       </td>
                     </tr>
                   ))

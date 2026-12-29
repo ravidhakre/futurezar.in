@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,20 +10,26 @@ import {
 } from 'lucide-react';
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect, FormTextarea } from '../common/FormControls';
+import InternationalPhoneInput from '../common/InternationalPhoneInput';
 import {
   GuidedStepHeader,
   PasswordField,
   ReviewSectionCard,
 } from '../auth/GuidedStepHeader';
 import { INDUSTRIES } from '../../data/mock/websiteData';
+import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import {
+  formatCandidatePhoneDisplay,
+  validateInternationalMobile,
+} from '../../utils/phoneValidation';
 import {
   runValidators,
   validateConfirmPassword,
   validateEmail,
-  validateMobile,
-  validatePassword,
   validateRequired,
+  validateStrongPassword,
 } from '../../utils/validation';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { submitCorporateApplication } from '../../services/corporateApplicationService';
 
@@ -41,8 +47,28 @@ const CLIENT_STEPS = [
   { id: 'review', title: 'Review', shortTitle: 'Review' },
 ];
 
+const PRICING_TIER_LABELS = {
+  sample: 'Sample Data Evaluation',
+  pilot: 'Pilot Collection',
+  enterprise: 'Enterprise Program',
+};
+
 export default function CorporateRegistrationForm() {
+  const { t } = useCandidateLanguage();
+  const [searchParams] = useSearchParams();
+  const initialTier = String(searchParams.get('tier') || '').trim().toLowerCase();
+  const initialCategory = String(searchParams.get('category') || '').trim();
+  const initialHours = String(searchParams.get('hours') || '').trim();
+  const initialScopeLine = [
+    PRICING_TIER_LABELS[initialTier] ? `Program: ${PRICING_TIER_LABELS[initialTier]}` : '',
+    initialCategory ? `Dataset Category: ${initialCategory}` : '',
+    initialHours ? `Estimated Volume: ${initialHours}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
   const [step, setStep] = useState(1);
+  const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -51,16 +77,34 @@ export default function CorporateRegistrationForm() {
   const [client, setClient] = useState({
     contactPerson: '',
     businessEmail: '',
-    mobile: '',
+    countryCode: DEFAULT_COUNTRY_ISO2,
+    nationalMobile: '',
     password: '',
     confirmPassword: '',
     companyName: '',
     industry: '',
     companySize: '',
     location: '',
-    projectSummary: '',
+    projectSummary: initialScopeLine,
     terms: false,
   });
+
+  const formattedReviewPhone = (() => {
+    const check = validateInternationalMobile({
+      countryCode: client.countryCode,
+      nationalNumber: client.nationalMobile,
+      t,
+    });
+    if (check.valid) {
+      return formatCandidatePhoneDisplay({
+        dialCode: check.dialCode,
+        nationalMobile: check.nationalNumber,
+        mobileE164: check.e164,
+      });
+    }
+    const c = getCountryByIso2(client.countryCode);
+    return `${c?.dialCode || '+91'} ${client.nationalMobile}`.trim();
+  })();
 
   const updateField = (key, value) => {
     setClient((prev) => ({ ...prev, [key]: value }));
@@ -71,16 +115,102 @@ export default function CorporateRegistrationForm() {
         return next;
       });
     }
+    if (key === 'password') {
+      const pwErr = validateStrongPassword(value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.password || value.length > 0) {
+          if (pwErr) next.password = pwErr;
+          else delete next.password;
+        }
+        if (client.confirmPassword) {
+          const confirmErr = validateConfirmPassword(value, client.confirmPassword, t);
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    } else if (key === 'confirmPassword') {
+      const confirmErr = validateConfirmPassword(client.password, value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.confirmPassword || value.length > 0) {
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleCountryChange = (iso2) => {
+    setClient((prev) => ({ ...prev, countryCode: iso2 }));
+    if (client.nationalMobile.trim()) {
+      const check = validateInternationalMobile({
+        countryCode: iso2,
+        nationalNumber: client.nationalMobile,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    } else if (errors.mobile) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next.mobile;
+        return next;
+      });
+    }
+  };
+
+  const handleNationalMobileChange = (val) => {
+    setClient((prev) => ({ ...prev, nationalMobile: val }));
+    if (touched.mobile || errors.mobile) {
+      const check = validateInternationalMobile({
+        countryCode: client.countryCode,
+        nationalNumber: val,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    }
+  };
+
+  const handleMobileBlur = () => {
+    setTouched((prev) => ({ ...prev, mobile: true }));
+    const check = validateInternationalMobile({
+      countryCode: client.countryCode,
+      nationalNumber: client.nationalMobile,
+      t,
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (check.valid) delete next.mobile;
+      else next.mobile = check.error;
+      return next;
+    });
   };
 
   const validateStep = (targetStep) => {
     if (targetStep === 1) {
+      const phoneCheck = validateInternationalMobile({
+        countryCode: client.countryCode,
+        nationalNumber: client.nationalMobile,
+        t,
+      });
       return runValidators({
         contactPerson: validateRequired(client.contactPerson, 'Contact Person Name'),
-        businessEmail: validateEmail(client.businessEmail),
-        mobile: validateMobile(client.mobile),
-        password: validatePassword(client.password),
-        confirmPassword: validateConfirmPassword(client.password, client.confirmPassword),
+        businessEmail: validateEmail(client.businessEmail, t),
+        mobile: phoneCheck.valid ? '' : phoneCheck.error,
+        password: validateStrongPassword(client.password, t),
+        confirmPassword: validateConfirmPassword(client.password, client.confirmPassword, t),
       });
     }
     if (targetStep === 2) {
@@ -152,9 +282,18 @@ export default function CorporateRegistrationForm() {
       return;
     }
 
+    const phoneCheck = validateInternationalMobile({
+      countryCode: client.countryCode,
+      nationalNumber: client.nationalMobile,
+      t,
+    });
+
     setSubmitting(true);
     try {
-      const result = await submitCorporateApplication(client);
+      const result = await submitCorporateApplication({
+        ...client,
+        mobile: phoneCheck.e164 || client.nationalMobile.trim(),
+      });
       setConfirmation({
         applicationRef: result.applicationRef,
         companyName: client.companyName.trim(),
@@ -240,6 +379,12 @@ export default function CorporateRegistrationForm() {
           </div>
         )}
 
+        {initialScopeLine && (
+          <div className="mb-5 rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/70 px-4 py-3 text-xs text-[#16324F]">
+            <span className="font-bold text-[#0E76A8]">Selected Inquiry Scope:</span> {initialScopeLine}
+          </div>
+        )}
+
         {step === 1 && (
           <div className="space-y-5">
             <div>
@@ -258,16 +403,16 @@ export default function CorporateRegistrationForm() {
                 error={errors.contactPerson}
                 placeholder="Full name"
               />
-              <FormInput
+              <InternationalPhoneInput
                 id="corp-mobile"
                 label="Mobile Number"
-                type="tel"
-                inputMode="numeric"
                 required
-                value={client.mobile}
-                onChange={(e) => updateField('mobile', e.target.value)}
+                countryCode={client.countryCode}
+                nationalNumber={client.nationalMobile}
+                onCountryChange={handleCountryChange}
+                onNumberChange={handleNationalMobileChange}
+                onBlur={handleMobileBlur}
                 error={errors.mobile}
-                placeholder="10-digit mobile number"
               />
               <FormInput
                 id="corp-email"
@@ -285,16 +430,38 @@ export default function CorporateRegistrationForm() {
                 label="Password"
                 value={client.password}
                 onChange={(e) => updateField('password', e.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, password: true }));
+                  const pwErr = validateStrongPassword(client.password, t);
+                  setErrors((prev) => {
+                    const next = { ...prev };
+                    if (pwErr) next.password = pwErr;
+                    else delete next.password;
+                    return next;
+                  });
+                }}
                 error={errors.password}
-                showStrength
+                showChecklist
+                t={t}
               />
               <PasswordField
                 id="corp-confirm-password"
                 label="Confirm Password"
                 value={client.confirmPassword}
                 onChange={(e) => updateField('confirmPassword', e.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, confirmPassword: true }));
+                  const confirmErr = validateConfirmPassword(client.password, client.confirmPassword, t);
+                  setErrors((prev) => {
+                    const next = { ...prev };
+                    if (confirmErr) next.confirmPassword = confirmErr;
+                    else delete next.confirmPassword;
+                    return next;
+                  });
+                }}
                 error={errors.confirmPassword}
                 placeholder="Re-enter password"
+                t={t}
               />
             </div>
           </div>
@@ -387,7 +554,7 @@ export default function CorporateRegistrationForm() {
               onEdit={() => jumpToStep(1)}
               items={[
                 { label: 'Contact Person', value: client.contactPerson },
-                { label: 'Mobile Number', value: client.mobile },
+                { label: 'Mobile Number', value: formattedReviewPhone },
                 { label: 'Business Email', value: client.businessEmail, fullWidth: true },
               ]}
             />

@@ -22,6 +22,7 @@ import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
 import { normalizeRole } from './roleRouting';
+import { evaluatePasswordRules, validateStrongPassword } from '../utils/validation';
 
 function assertAuthReady() {
   if (!isFirebaseConfigured || !auth) {
@@ -551,21 +552,21 @@ export async function reauthenticateCurrentUser(currentPassword) {
 }
 
 export function evaluatePasswordStrength(password = '') {
-  const value = String(password || '');
+  const evaluated = evaluatePasswordRules(password);
   const checks = {
-    minLength: value.length >= 8,
-    uppercase: /[A-Z]/.test(value),
-    lowercase: /[a-z]/.test(value),
-    number: /\d/.test(value),
-    special: /[^A-Za-z0-9]/.test(value),
+    minLength: evaluated.minLength,
+    uppercase: evaluated.hasUppercase,
+    lowercase: evaluated.hasLowercase,
+    number: evaluated.hasNumber,
+    special: evaluated.hasSpecial,
   };
-  const score = Object.values(checks).filter(Boolean).length;
+  const score = evaluated.metCount;
   const label = score <= 2 ? 'Weak' : score === 3 ? 'Fair' : score === 4 ? 'Good' : 'Strong';
   return {
     checks,
     score,
     label,
-    isStrongEnough: checks.minLength && checks.uppercase && checks.lowercase && checks.number,
+    isStrongEnough: evaluated.valid,
   };
 }
 
@@ -578,11 +579,9 @@ export async function changeCurrentUserPassword({ currentPassword, newPassword }
   if (currentPassword === newPassword) {
     throw new Error('New password must be different from your current password.');
   }
-  const strength = evaluatePasswordStrength(newPassword);
-  if (!strength.isStrongEnough) {
-    throw new Error(
-      'New password must be at least 8 characters and include uppercase, lowercase, and a number.'
-    );
+  const passwordError = validateStrongPassword(newPassword);
+  if (passwordError) {
+    throw new Error(passwordError);
   }
   await reauthenticateCurrentUser(currentPassword);
   await updatePassword(currentUser, newPassword);

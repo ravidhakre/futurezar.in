@@ -26,11 +26,10 @@ const ROLE_JOURNEYS = {
     icon: Users,
     ctaLabel: 'Register as Vendor',
     ctaTo: '/register?role=vendor',
-    previewTo: '/vendor/dashboard',
     steps: [
       { title: 'Partner Onboarding', desc: 'Submit agency profile, regional coverage, industry expertise, and team capacity.' },
       { title: 'Receive Project Allocations', desc: 'Access multi-worker project scopes aligned to your regional operational hubs.' },
-      { title: 'Manage Shifts & Attendance', desc: 'Assign team members, submit daily attendance logs, and monitor QA metrics.' },
+      { title: 'Manage Your Team', desc: 'Assign team members, coordinate daily workflows, and monitor QA metrics.' },
       { title: 'Milestone Settlement', desc: 'Review project-level delivery summaries and transparent vendor payment statements.' },
     ],
   },
@@ -149,9 +148,11 @@ export default function HowItWorksPage() {
                 <span>Supported by dedicated dashboard analytics and operational support.</span>
               </div>
               <div className="flex flex-wrap gap-3">
-                <Button to={activeJourney.previewTo} variant="outline" size="sm">
-                  Preview Dashboard
-                </Button>
+                {activeJourney.previewTo && (
+                  <Button to={activeJourney.previewTo} variant="outline" size="sm">
+                    Preview Dashboard
+                  </Button>
+                )}
                 <Button to={activeJourney.ctaTo} variant="cta" size="sm">
                   {activeJourney.ctaLabel} <ArrowRight className="h-3.5 w-3.5" />
                 </Button>

@@ -180,3 +180,16 @@ When Phase 2.5 is ready for implementation, we will request:
 2. Confirmation of Calendly plan tier (for Webhook v2 support) and Sales Consultation Event Type name/duration.
 3. Execution of `wrangler secret put` commands on your Cloudflare Worker account (secrets stay strictly in your Cloudflare dashboard, never in repo code).
 4. Confirmation of whether to enable **FutureZar branded multilingual reminders** (disabling duplicate Calendly reminder emails) or keep Calendly's native reminders.
+
+---
+
+## 7. Stage 4 Local Implementation Status (Verified Locally — Pending Live Secrets & Deployment)
+- **Implemented Locally:**
+  - `workers/futurezar-api/src/calendlyService.js` + routes in `index.js`: `GET /api/meetings/config`, `GET /api/meetings`, `POST /api/meetings/:meetingId/cancel`, `POST /api/meetings/calendly-webhook`, `GET /api/admin/meetings`, `GET /api/admin/meetings/health`, `PATCH /api/admin/meetings/:meetingId`, and `scheduled()` reminder runner (`runScheduledMeetingReminders`).
+  - `src/pages/corporate/ClientMarketplaceModules.jsx` (`ClientMeetingsSection`): lazy-loads `https://assets.calendly.com/assets/external/widget.js` on demand with prefilled verified name/email and HMAC-signed `trackingToken` (`utmContent`), with honest `contact@thefuturezar.ai` fallback when unconfigured.
+  - `src/pages/superadmin/MarketplaceOperationsPanel.jsx` (`Meetings & Calendly` tab): displays non-secret readiness badges, saves non-secret `system_config/calendly_settings`, and lists synced meetings with UTC + client IANA timezone.
+  - Firestore collections & strict rules (Section 23 in `firestore.rules`): `client_meetings` (direct SDK read Admin-only; clients read sanitized records via Worker), `calendly_webhook_events` (`read, write: if false`), plus composite indexes in `firestore.indexes.json`.
+- **Not Yet Active (Requires Owner External Setup & Manual Deployment):**
+  - Setting Worker secrets (`CALENDLY_AUTH_MODE`, `CALENDLY_PAT` or OAuth credentials, `CALENDLY_WEBHOOK_SIGNING_KEY`, `CALENDLY_STATE_SIGNING_SECRET`) via `wrangler secret put`.
+  - Creating the live Calendly Webhook Subscription pointing to `https://<worker-host>/api/meetings/calendly-webhook` (requires Calendly Standard+ plan).
+  - Enabling `[triggers] crons = ["*/15 * * * *"]` and `CALENDLY_CRON_ENABLED = "true"` in `workers/futurezar-api/wrangler.toml` (reminders remain honestly reported as inactive until configured and deployed).

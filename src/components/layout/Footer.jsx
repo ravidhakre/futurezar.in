@@ -1,13 +1,34 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Globe, Linkedin, Mail, MapPin, Twitter, Youtube } from 'lucide-react';
+import { Facebook, Globe, Instagram, Linkedin, Mail, MapPin, Youtube } from 'lucide-react';
 import Logo from '../common/Logo';
+import {
+  PUBLIC_SITE_CONFIG,
+  resolveConfiguredSocialUrl,
+} from '../../config/publicSiteConfig';
+
+function XBrandIcon({ className = 'h-4 w-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+    </svg>
+  );
+}
+
+const SOCIAL_ICON_MAP = {
+  instagram: Instagram,
+  x: XBrandIcon,
+  youtube: Youtube,
+  facebook: Facebook,
+  linkedin: Linkedin,
+};
 
 const COMPANY_LINKS = [
   { label: 'About Us', to: '/about' },
   { label: 'Our Solutions', to: '/solutions' },
   { label: 'Industries', to: '/industries' },
   { label: 'How It Works', to: '/how-it-works' },
+  { label: 'Pricing', to: '/pricing' },
 ];
 
 const OPPORTUNITY_LINKS = [
@@ -44,21 +65,21 @@ export default function Footer() {
               <div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 shrink-0 text-[#159BD7]" />
                 <a
-                  href="https://www.futurezar.ai"
+                  href={PUBLIC_SITE_CONFIG.websiteUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="transition-colors hover:text-[#159BD7]"
                 >
-                  https://www.futurezar.ai
+                  {PUBLIC_SITE_CONFIG.websiteUrl}
                 </a>
               </div>
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-[#159BD7]" />
                 <a
-                  href="mailto:contact@futurezar.ai"
+                  href={`mailto:${PUBLIC_SITE_CONFIG.contactEmail}`}
                   className="transition-colors hover:text-[#159BD7]"
                 >
-                  contact@futurezar.ai
+                  {PUBLIC_SITE_CONFIG.contactEmail}
                 </a>
               </div>
               <div className="flex items-start gap-2">
@@ -115,23 +136,35 @@ export default function Footer() {
 
             <div className="mt-6">
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Follow FutureZar</p>
-              <div className="mt-3 flex items-center gap-2.5">
-                {[
-                  { label: 'LinkedIn', icon: Linkedin, href: '#linkedin' },
-                  { label: 'X / Twitter', icon: Twitter, href: '#twitter' },
-                  { label: 'YouTube', icon: Youtube, href: '#youtube' },
-                ].map((social) => {
-                  const Icon = social.icon;
+              <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                {PUBLIC_SITE_CONFIG.socialPlatforms.map((social) => {
+                  const Icon = SOCIAL_ICON_MAP[social.id] || Globe;
+                  const safeUrl = resolveConfiguredSocialUrl(social.url);
+                  if (safeUrl) {
+                    return (
+                      <a
+                        key={social.id}
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={social.label}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-200 transition-colors hover:border-[#159BD7] hover:bg-[#159BD7] hover:text-white"
+                      >
+                        <Icon className="h-4 w-4" />
+                      </a>
+                    );
+                  }
                   return (
-                    <a
-                      key={social.label}
-                      href={social.href}
-                      onClick={(e) => e.preventDefault()}
-                      aria-label={social.label}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 transition-colors hover:border-[#159BD7] hover:bg-[#159BD7] hover:text-white"
+                    <span
+                      key={social.id}
+                      role="img"
+                      aria-label={`${social.label} (official link coming soon)`}
+                      aria-disabled="true"
+                      title={`${social.label} — official link coming soon`}
+                      className="flex h-9 w-9 cursor-not-allowed items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-slate-400/75"
                     >
                       <Icon className="h-4 w-4" />
-                    </a>
+                    </span>
                   );
                 })}
               </div>
@@ -149,7 +182,6 @@ export default function Footer() {
               {[
                 { label: 'Candidate Portal', to: '/candidate/dashboard' },
                 { label: 'HR Portal', to: '/hr/dashboard' },
-                { label: 'Vendor Portal', to: '/vendor/dashboard' },
                 { label: 'Corporate Portal', to: '/corporate/dashboard' },
                 { label: 'Management Portal', to: '/management/dashboard' },
               ].map((p) => (

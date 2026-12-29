@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { collection, doc, limit, query } from 'firebase/firestore';
 import {
   Activity,
@@ -7,6 +8,7 @@ import {
   BookOpen,
   Briefcase,
   Building2,
+  Calendar,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -45,11 +47,16 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
+import { filterNavGroupsByRole } from '../../lib/adminRbacMatrix';
 import {
   computeSuperAdminOverviewMetrics,
   sortCandidatesNewestFirst,
 } from '../../services/candidateDirectoryHelper';
 import { formatCandidatePhoneDisplay } from '../../utils/phoneValidation';
+import {
+  AdminPermissionAwareSearchBar,
+  AdminServerOperationalKpis,
+} from './AdminOverviewExtensions';
 // Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
 const StaffManagementPanel = lazy(() =>
   import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
@@ -92,6 +99,10 @@ const VideoQcReviewPanel = lazy(() => import('./VideoQcReviewPanel'));
 const QcTeamManagementPanel = lazy(() => import('./QcTeamManagementPanel'));
 const DatasetLibraryPanel = lazy(() => import('./DatasetLibraryPanel'));
 const CorporateApplicationReviewPanel = lazy(() => import('./CorporateApplicationReviewPanel'));
+const CareersManagementPanel = lazy(() => import('./CareersManagementPanel'));
+const MarketplaceOperationsPanel = lazy(() => import('./MarketplaceOperationsPanel'));
+const PaymentAndEntitlementsPanel = lazy(() => import('./PaymentAndEntitlementsPanel'));
+const AdminUnifiedAuditPanel = lazy(() => import('./AdminUnifiedAuditPanel'));
 
 function PanelLoadingFallback({ label = 'Loading module...' }) {
   return (
@@ -144,6 +155,7 @@ const NAV_GROUPS = [
       { id: 'candidates', label: 'Candidate Management', icon: UserCheck },
       { id: 'hr', label: 'HR Management', icon: Briefcase },
       { id: 'teams', label: 'Team Management', icon: UsersRound },
+      { id: 'careers', label: 'Careers & Recruitment', icon: Briefcase },
     ],
   },
   {
@@ -153,8 +165,11 @@ const NAV_GROUPS = [
     items: [
       { id: 'vendors', label: 'Vendor Management', icon: Building2 },
       { id: 'corporate', label: 'Corporate Clients', icon: ShieldCheck },
-      { id: 'kyc', label: 'KYC Management', icon: ShieldAlert },
-      { id: 'finance', label: 'Finance & Withdrawals', icon: CreditCard },
+      { id: 'marketplace-ops', label: 'Marketplace & Quotes', icon: Database },
+      { id: 'meetings', label: 'Meetings & Calendly', icon: Calendar },
+      { id: 'payments-access', label: 'Orders & Payments', icon: CreditCard },
+      { id: 'finance', label: 'Candidate Finance', icon: CreditCard },
+      { id: 'kyc', label: 'KYC & Verification', icon: ShieldAlert },
       { id: 'support', label: 'Support Management', icon: HelpCircle },
     ],
   },
@@ -163,8 +178,9 @@ const NAV_GROUPS = [
     badge: 'Part 5',
     accent: 'amber',
     items: [
+      { id: 'email-comms', label: 'Email & Communications', icon: Mail },
       { id: 'settings', label: 'Platform Settings', icon: Settings },
-      { id: 'logs', label: 'Activity Logs', icon: ScrollText },
+      { id: 'logs', label: 'Security & Audit Logs', icon: ScrollText },
       { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
     ],
   },
@@ -217,25 +233,96 @@ const INITIAL_TAB_ADMIN_DATA = {
 
 export default function SuperAdminDashboard() {
   useDocumentTitle('Super Admin Command Center');
-  const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('overview');
+  const { user, role } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabFromUrl = searchParams.get('tab') || 'overview';
+  const [activeTab, setActiveTabState] = useState(initialTabFromUrl);
   const [candidateDirectoryTarget, setCandidateDirectoryTarget] = useState({
-    view: 'ALL',
-    assignmentFilter: 'ALL',
+    view: searchParams.get('view') || 'ALL',
+    assignmentFilter: searchParams.get('assign') || 'ALL',
+    nonce: 0,
+  });
+  const [financeTarget, setFinanceTarget] = useState({
+    subTab: searchParams.get('subTab') || 'withdrawals',
+    status: searchParams.get('status') || 'ALL',
     nonce: 0,
   });
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
   const [detailHr, setDetailHr] = useState(null);
 
-  const openCandidatesView = useCallback((view = 'ALL', assignmentFilter = 'ALL') => {
-    setCandidateDirectoryTarget((prev) => ({
-      view,
-      assignmentFilter,
-      nonce: prev.nonce + 1,
-    }));
-    setActiveTab('candidates');
-  }, []);
+  const visibleNavGroups = useMemo(
+    () => filterNavGroupsByRole(NAV_GROUPS, role || 'super_admin'),
+    [role]
+  );
+
+  // Preserve drill-down tab & filter state across browser back/forward navigation
+  const setActiveTab = useCallback(
+    (nextTab, extraParams = {}) => {
+      setActiveTabState(nextTab);
+      const next = new URLSearchParams();
+      if (nextTab && nextTab !== 'overview') next.set('tab', nextTab);
+      for (const [k, v] of Object.entries(extraParams)) {
+        if (v && v !== 'ALL') next.set(k, String(v));
+      }
+      setSearchParams(next, { replace: false });
+    },
+    [setSearchParams]
+  );
+
+  useEffect(() => {
+    const urlTab = searchParams.get('tab') || 'overview';
+    if (urlTab !== activeTab) setActiveTabState(urlTab);
+    const urlView = searchParams.get('view');
+    const urlAssign = searchParams.get('assign');
+    if (urlTab === 'candidates' && (urlView || urlAssign)) {
+      setCandidateDirectoryTarget((prev) => ({
+        view: urlView || 'ALL',
+        assignmentFilter: urlAssign || 'ALL',
+        nonce: prev.nonce + 1,
+      }));
+    }
+    const urlSubTab = searchParams.get('subTab');
+    const urlStatus = searchParams.get('status');
+    if ((urlTab === 'finance' || urlTab === 'kyc') && (urlSubTab || urlStatus)) {
+      setFinanceTarget((prev) => ({
+        subTab: urlSubTab || (urlTab === 'kyc' ? 'pan_kyc' : 'withdrawals'),
+        status: urlStatus || 'ALL',
+        nonce: prev.nonce + 1,
+      }));
+    }
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openCandidatesView = useCallback(
+    (view = 'ALL', assignmentFilter = 'ALL') => {
+      setCandidateDirectoryTarget((prev) => ({
+        view,
+        assignmentFilter,
+        nonce: prev.nonce + 1,
+      }));
+      setActiveTab('candidates', { view, assign: assignmentFilter });
+    },
+    [setActiveTab]
+  );
+
+  const handleOperationalDrillDown = useCallback(
+    (target = {}) => {
+      if (!target?.tab) return;
+      if (target.tab === 'candidates') {
+        openCandidatesView(target.view || 'ALL', target.assign || 'ALL');
+        return;
+      }
+      if (target.tab === 'finance' || target.tab === 'kyc') {
+        const sub = target.subTab || (target.tab === 'kyc' ? 'pan_kyc' : 'withdrawals');
+        const st = target.status || 'ALL';
+        setFinanceTarget((prev) => ({ subTab: sub, status: st, nonce: prev.nonce + 1 }));
+        setActiveTab(target.tab, { subTab: sub, status: st });
+        return;
+      }
+      setActiveTab(target.tab, target.subTab ? { subTab: target.subTab } : {});
+    },
+    [openCandidatesView, setActiveTab]
+  );
 
   const notify = useCallback((msg) => {
     const text = typeof msg === 'string' ? msg : msg?.text || '';
@@ -377,7 +464,9 @@ export default function SuperAdminDashboard() {
       .filter((s) => ['hr', 'hr_executive', 'hr_manager'].includes(s.staffRole))
       .map((hr) => {
         const uid = hr.uid || hr.id;
-        const assigned = workspace.candidates.filter((c) => c.assignedHrUid === uid);
+        const assigned = workspace.candidates.filter(
+          (c) => c.assignedStaffUid === uid || c.assignedHrUid === uid
+        );
         const screened = assigned.filter((c) => Boolean(c.screeningNotes)).length;
         const openTasks = workspace.tasks.filter(
           (t) => t.assigneeUid === uid && !['Approved', 'Rejected'].includes(t.status)
@@ -400,9 +489,9 @@ export default function SuperAdminDashboard() {
         subtitle: 'ROOT SUPER ADMIN',
         email: user?.email || '',
       }}
-      navGroups={NAV_GROUPS}
+      navGroups={visibleNavGroups}
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={(tabId) => setActiveTab(tabId)}
       profileMenuItems={SUPER_ADMIN_PROFILE_MENU}
       syncStatus={syncStatus}
       notifications={[]}
@@ -431,6 +520,9 @@ export default function SuperAdminDashboard() {
               <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-200/90">
                 Unified control across FutureZar Owned Datasets, Client Project Reports, Workforce, Vendors, and Corporate Approvals.
               </p>
+              <div className="mt-3">
+                <AdminPermissionAwareSearchBar onNavigateTarget={handleOperationalDrillDown} />
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="primary" size="sm" onClick={() => setActiveTab('dataset-projects')}>
@@ -719,6 +811,8 @@ export default function SuperAdminDashboard() {
             />
           </div>
 
+          <AdminServerOperationalKpis onDrillDown={handleOperationalDrillDown} />
+
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
               <div className="flex items-center justify-between">
@@ -974,6 +1068,13 @@ export default function SuperAdminDashboard() {
         </Suspense>
       )}
 
+      {/* 7B. CAREERS & RECRUITMENT MANAGEMENT (STAGE 3 — LAZY-LOADED) */}
+      {activeTab === 'careers' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Careers & Recruitment..." />}>
+          <CareersManagementPanel onNotify={notify} />
+        </Suspense>
+      )}
+
       {/* 8. VENDOR MANAGEMENT */}
       {activeTab === 'vendors' && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Vendor Management..." />}>
@@ -995,34 +1096,42 @@ export default function SuperAdminDashboard() {
         </Suspense>
       )}
 
-      {/* 10. KYC MANAGEMENT */}
-      {activeTab === 'kyc' && (
-        <div className="space-y-4">
-          <div>
-            <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">KYC Management</h1>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              Live Firestore read view of `kyc_submissions`. Private document uploads, malware scan gating, and KYC approval mutations require Firebase Storage + Cloud Functions v2 (Blaze plan) and remain securely fail-closed on Spark.
-            </p>
-          </div>
-          <DataTable
-            columns={[
-              { key: 'id', label: 'Submission ID' },
-              { key: 'candidateId', label: 'Candidate', render: (r) => r.candidateId || r.candidateUid },
-              { key: 'submissionStatus', label: 'Status', render: (r) => <Badge autoStatus>{r.submissionStatus || 'SUBMITTED'}</Badge> },
-              { key: 'reviewReason', label: 'Review Reason', render: (r) => r.reviewReason || '—' },
-            ]}
-            data={workspace.kycSubmissions}
-            searchableKeys={['id', 'candidateId', 'submissionStatus']}
-          />
-        </div>
+      {/* 9B. CLIENT MARKETPLACE, QUOTATIONS & CALENDLY MEETINGS (STAGE 4 — LAZY-LOADED) */}
+      {(activeTab === 'marketplace-ops' || activeTab === 'meetings') && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Marketplace, Quotations & Meetings..." />}>
+          <MarketplaceOperationsPanel onNotify={notify} />
+        </Suspense>
       )}
 
-      {/* 11. FINANCE & WITHDRAWALS */}
+      {/* 9C. CLIENT PAYMENTS, PAID ENTITLEMENTS & B2 DELIVERABLES (STAGE 5 — LAZY-LOADED) */}
+      {activeTab === 'payments-access' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Payments & Dataset Access..." />}>
+          <PaymentAndEntitlementsPanel onNotify={notify} />
+        </Suspense>
+      )}
+
+      {/* 10. KYC & VERIFICATION (UNIFIED STAGE 6 PAN/BANK QUEUES + LEGACY READ VIEW) */}
+      {activeTab === 'kyc' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading KYC & Verification Queues..." />}>
+          <SuperAdminFinancePanel
+            candidates={workspace.candidates}
+            onNotify={notify}
+            initialSubTab={financeTarget.subTab === 'bank_kyc' ? 'bank_kyc' : 'pan_kyc'}
+            initialStatusFilter={financeTarget.status}
+            filterNonce={financeTarget.nonce}
+          />
+        </Suspense>
+      )}
+
+      {/* 11. CANDIDATE FINANCE & WITHDRAWALS */}
       {activeTab === 'finance' && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Finance & Withdrawals..." />}>
           <SuperAdminFinancePanel
             candidates={workspace.candidates}
             onNotify={notify}
+            initialSubTab={financeTarget.subTab}
+            initialStatusFilter={financeTarget.status}
+            filterNonce={financeTarget.nonce}
           />
         </Suspense>
       )}
@@ -1049,34 +1158,18 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      {/* 13. PLATFORM SETTINGS */}
-      {activeTab === 'settings' && (
-        <Suspense fallback={<PanelLoadingFallback label="Loading Platform Settings..." />}>
+      {/* 13. PLATFORM SETTINGS & STAGE 2 EMAIL COMMUNICATIONS */}
+      {(activeTab === 'settings' || activeTab === 'email-comms') && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Platform & Email Settings..." />}>
           <AdminSystemConfigPanel onNotify={notify} />
         </Suspense>
       )}
 
-      {/* 14. ACTIVITY LOGS */}
+      {/* 14. UNIFIED SECURITY & AUDIT LOGS */}
       {activeTab === 'logs' && (
-        <Card>
-          <h1 className="font-display text-base font-bold text-[#16324F] sm:text-lg">Platform &amp; Governance Activity Logs</h1>
-          <p className="mt-0.5 text-xs text-[#64748B]">Immutable append-only activity trail from `platform_activity_logs` and `audit_logs`.</p>
-          <div className="mt-4 space-y-2">
-            {workspace.activityLogs.length === 0 ? (
-              <p className="text-xs text-[#64748B]">No activity log entries recorded yet.</p>
-            ) : (
-              workspace.activityLogs.map((log) => (
-                <div key={log.id} className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/70 p-3 text-xs backdrop-blur-sm sm:flex-row sm:items-center">
-                  <div>
-                    <div className="font-semibold text-[#16324F]">{log.action}</div>
-                    <div className="text-[11px] text-[#64748B]">{log.summary || `${log.targetCollection}/${log.targetId}`} • Actor: {log.actorEmail || log.actorUid}</div>
-                  </div>
-                  <span className="shrink-0 text-[11px] text-[#64748B]">{log.createdAtIso ? new Date(log.createdAtIso).toLocaleString() : 'Recorded'}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
+        <Suspense fallback={<PanelLoadingFallback label="Loading Unified Security & Audit Logs..." />}>
+          <AdminUnifiedAuditPanel fallbackLogs={workspace.activityLogs} />
+        </Suspense>
       )}
 
       {/* 15. REPORTS & ANALYTICS */}

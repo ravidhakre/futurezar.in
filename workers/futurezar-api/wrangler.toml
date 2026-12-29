@@ -6,13 +6,30 @@ workers_dev = true
 [vars]
 ENVIRONMENT = "production"
 FIREBASE_PROJECT_ID = "futurezar-b9ba2"
-ALLOWED_ORIGINS = "https://futurezar.ai,https://futurezarin.vercel.app"
+ALLOWED_ORIGINS = "https://futurezar.ai,https://www.futurezar.ai,https://futurezarin.vercel.app"
 PRESIGN_PUT_TTL_SECONDS = "900"
 PRESIGN_GET_TTL_SECONDS = "300"
 PRESIGN_DOWNLOAD_TTL_SECONDS = "180"
 DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = "10737418240"
 MULTIPART_PART_SIZE_BYTES = "10485760"
 MULTIPART_SESSION_TTL_SECONDS = "14400"
+EMAIL_DEFAULT_LANGUAGE = "en"
+EMAIL_API_TIMEOUT_MS = "8000"
+EMAIL_MAX_RETRIES = "2"
+CAREERS_OTP_TTL_SECONDS = "600"
+CAREERS_OTP_COOLDOWN_SECONDS = "60"
+CAREERS_MAX_RESUME_BYTES = "10485760"
+CAREERS_ADMIN_NOTIFY_EMAIL = "contact@thefuturezar.ai"
+CALENDLY_API_BASE_URL = "https://api.calendly.com"
+CALENDLY_WEBHOOK_TOLERANCE_SECONDS = "300"
+CALENDLY_CRON_ENABLED = "false"
+PAYMENT_GATEWAY_MODE = "sandbox"
+PAYMENT_API_TIMEOUT_MS = "10000"
+PAYMENT_WEBHOOK_TOLERANCE_SECONDS = "300"
+PAYOUT_PROVIDER_MODE = "sandbox"
+PAYOUT_API_TIMEOUT_MS = "10000"
+PAYOUT_WEBHOOK_TOLERANCE_SECONDS = "300"
+KYC_API_TIMEOUT_MS = "10000"
 
 [env.dev.vars]
 ENVIRONMENT = "development"
@@ -24,6 +41,23 @@ PRESIGN_DOWNLOAD_TTL_SECONDS = "180"
 DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = "10737418240"
 MULTIPART_PART_SIZE_BYTES = "10485760"
 MULTIPART_SESSION_TTL_SECONDS = "14400"
+EMAIL_DEFAULT_LANGUAGE = "en"
+EMAIL_API_TIMEOUT_MS = "8000"
+EMAIL_MAX_RETRIES = "2"
+CAREERS_OTP_TTL_SECONDS = "600"
+CAREERS_OTP_COOLDOWN_SECONDS = "60"
+CAREERS_MAX_RESUME_BYTES = "10485760"
+CAREERS_ADMIN_NOTIFY_EMAIL = "contact@thefuturezar.ai"
+CALENDLY_API_BASE_URL = "https://api.calendly.com"
+CALENDLY_WEBHOOK_TOLERANCE_SECONDS = "300"
+CALENDLY_CRON_ENABLED = "false"
+PAYMENT_GATEWAY_MODE = "sandbox"
+PAYMENT_API_TIMEOUT_MS = "10000"
+PAYMENT_WEBHOOK_TOLERANCE_SECONDS = "300"
+PAYOUT_PROVIDER_MODE = "sandbox"
+PAYOUT_API_TIMEOUT_MS = "10000"
+PAYOUT_WEBHOOK_TOLERANCE_SECONDS = "300"
+KYC_API_TIMEOUT_MS = "10000"
 
 # ============================================================================
 # REQUIRED CLOUDFLARE WORKER SECRETS (NEVER commit values; set via wrangler secret put)
@@ -47,3 +81,46 @@ MULTIPART_SESSION_TTL_SECONDS = "14400"
 #   npx wrangler secret put TRANSLATION_PROVIDER         # value: custom_http
 #   npx wrangler secret put TRANSLATION_API_ENDPOINT
 #   npx wrangler secret put TRANSLATION_API_KEY
+#
+# TRANSACTIONAL EMAIL GATEWAY SECRETS (Stage 2 / Phase 6 — Recommended: Resend):
+#   npx wrangler secret put EMAIL_PROVIDER               # value: resend (or postmark | brevo | custom_http)
+#   npx wrangler secret put EMAIL_API_KEY                # (or RESEND_API_KEY for Resend)
+#   npx wrangler secret put EMAIL_API_ENDPOINT           # only required when EMAIL_PROVIDER=custom_http
+#
+# CAREERS OTP HASHING SECRET (Stage 3 / Phase 3 — Recommended 32+ char random string):
+#   npx wrangler secret put CAREERS_OTP_PEPPER
+#
+# CALENDLY INTEGRATION SECRETS (Stage 4 / Phase 2.5 — Optional until Calendly account is ready):
+#   npx wrangler secret put CALENDLY_AUTH_MODE             # value: pat (or oauth)
+#   npx wrangler secret put CALENDLY_PAT                   # Personal Access Token (PAT mode)
+#   npx wrangler secret put CALENDLY_WEBHOOK_SIGNING_KEY   # Webhook v2 HMAC-SHA256 signing key (Standard+ plan)
+#   npx wrangler secret put CALENDLY_STATE_SIGNING_SECRET  # 32+ char random secret signing anti-IDOR trackingToken
+#   (Optional OAuth mode: CALENDLY_CLIENT_ID, CALENDLY_CLIENT_SECRET, CALENDLY_REDIRECT_URI, CALENDLY_TOKEN_ENCRYPTION_KEY)
+#
+# OPTIONAL CLOUDFLARE CRON FOR AUTOMATED 24H / 1H MEETING REMINDERS (Inactive until uncommented & deployed):
+# [triggers]
+# crons = ["*/15 * * * *"]
+#
+# STAGE 5 PAYMENT GATEWAY SECRETS (Provider-Agnostic: razorpay | cashfree | payu | custom_http):
+#   npx wrangler secret put PAYMENT_PROVIDER               # razorpay | cashfree | payu | custom_http
+#   npx wrangler secret put PAYMENT_GATEWAY_KEY_ID         # Public Key ID / Client ID / Merchant Key
+#   npx wrangler secret put PAYMENT_GATEWAY_KEY_SECRET     # Private Key Secret / Client Secret / Merchant Salt
+#   npx wrangler secret put PAYMENT_WEBHOOK_SECRET         # Webhook HMAC Signing Secret
+#   npx wrangler secret put PAYMENT_GATEWAY_API_BASE_URL   # Only required when PAYMENT_PROVIDER=custom_http
+#
+# STAGE 6 CANDIDATE KYC & PAYOUT PROVIDER SECRETS (Optional; Manual Review fallback if unset):
+#   npx wrangler secret put KYC_HASH_PEPPER                # 32+ char random secret for PAN/Bank uniqueness hashing
+#   npx wrangler secret put PAN_VERIFICATION_PROVIDER      # cashfree_verification | surepass | signzy | custom_http
+#   npx wrangler secret put PAN_VERIFICATION_API_KEY
+#   npx wrangler secret put PAN_VERIFICATION_API_SECRET
+#   npx wrangler secret put PAN_VERIFICATION_API_BASE_URL  # Optional override / required for custom_http
+#   npx wrangler secret put BANK_VERIFICATION_PROVIDER     # razorpayx_fav | cashfree_verification | surepass | custom_http
+#   npx wrangler secret put BANK_VERIFICATION_API_KEY
+#   npx wrangler secret put BANK_VERIFICATION_API_SECRET
+#   npx wrangler secret put BANK_VERIFICATION_API_BASE_URL # Optional override / required for custom_http
+#   npx wrangler secret put PAYOUT_PROVIDER                # razorpayx | cashfree_payouts | payu_payouts | custom_http
+#   npx wrangler secret put PAYOUT_PROVIDER_KEY_ID
+#   npx wrangler secret put PAYOUT_PROVIDER_KEY_SECRET
+#   npx wrangler secret put PAYOUT_SOURCE_ACCOUNT_NUMBER   # Required for RazorpayX payouts
+#   npx wrangler secret put PAYOUT_WEBHOOK_SECRET          # Payout webhook HMAC signing secret
+#   npx wrangler secret put PAYOUT_PROVIDER_API_BASE_URL   # Only required when PAYOUT_PROVIDER=custom_http

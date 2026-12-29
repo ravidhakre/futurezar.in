@@ -65,6 +65,41 @@ import {
   resolveTranslationProviderConfig,
   translateTaskFieldsWithProvider,
 } from './translationService.js';
+import {
+  PUBLIC_SUPPORT_EMAIL,
+  sanitizeField as sanitizeEmailField,
+} from './emailTemplates.js';
+import {
+  authorizeEmailSendRequest,
+  buildEmailStatusPayload,
+  checkEmailRateLimit,
+  dispatchTransactionalEmail,
+  getEmailProviderConfig,
+  loadEmailSystemSettings,
+  validateRecipientEmail,
+} from './emailService.js';
+import {
+  handleCareersAdminRoutes,
+  handleCareersPublicRoutes,
+} from './careersService.js';
+import {
+  handleMarketplaceAdminRoutes,
+  handleMarketplaceClientRoutes,
+} from './marketplaceService.js';
+import {
+  handleCalendlyWebhookRequest,
+  handleMeetingsRoutes,
+  runScheduledMeetingReminders,
+} from './calendlyService.js';
+import {
+  handlePaymentWebhookRequest,
+  handleStage5PaymentsAndEntitlementsRoutes,
+} from './paymentsAndEntitlementsService.js';
+import {
+  handleCandidatePayoutWebhookRequest,
+  handleStage6CandidateFinanceRoutes,
+} from './candidateFinanceService.js';
+import { handleStage7AdminCommandCenterRoutes } from './adminCommandCenterService.js';
 
 const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -310,7 +345,7 @@ function buildCorsHeaders(request, env = {}) {
 
   return {
     'Access-Control-Allow-Origin': matchedOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -626,6 +661,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
           })
         : undefined;
     const ready = b2Cfg.configured && fbCfg.configured && policy.ok;
+    const emailCfg = getEmailProviderConfig(env);
     return jsonResponse(
       {
         ok: true,
@@ -642,6 +678,8 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         ...(b2Capabilities ? { b2Capabilities } : {}),
         firebaseConfigured: fbCfg.configured,
         firebaseAuthVerificationReady: true,
+        emailConfigured: emailCfg.configured,
+        emailProvider: emailCfg.provider,
         configured: ready,
         multipartSupported: true,
         defaultPartSizeBytes: preferredPartSizeBytes,
@@ -684,6 +722,265 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
   }
 
+  // ==========================================================================
+  // A1C. POST /api/email/contact-inquiry — Public Contact Form Gateway (Rate-Limited, Locked Recipients)
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/email/contact-inquiry') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, delivered: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    // Silent honeypot trap for basic automated form spam
+    if (String(body.website || '').trim()) {
+      return jsonResponse(
+        { ok: true, delivered: false, status: 'ACCEPTED', message: 'Inquiry received.' },
+        200,
+        request,
+        env
+      );
+    }
+
+    const fullName = sanitizeEmailField(body.fullName, 120);
+    const mobile = sanitizeEmailField(body.mobile, 32);
+    const organization = sanitizeEmailField(body.organization, 160);
+    const inquiryType = sanitizeEmailField(body.inquiryType, 120);
+    const messageText = sanitizeEmailField(body.message, 1500);
+    const language = sanitizeEmailField(body.language || 'en', 10);
+    const emailCheck = validateRecipientEmail(body.email);
+
+    if (!fullName || !emailCheck.valid || !inquiryType || messageText.length < 10) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'INVALID_INQUIRY_PAYLOAD',
+          message: 'Please provide your full name, a valid email address, an inquiry category, and a brief message (at least 10 characters).',
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const nowContact = deps.now instanceof Date ? deps.now : new Date();
+    const clientIp =
+      request.headers.get('CF-Connecting-IP') ||
+      request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+
+    const ipLimit = await checkEmailRateLimit({
+      firestore: firestoreForHealth,
+      scopeKey: `contact_ip:${clientIp}`,
+      maxRequests: 5,
+      windowSeconds: 900,
+      now: nowContact,
+    });
+    if (!ipLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: ipLimit.retryAfterSeconds,
+          message: 'Too many inquiries submitted recently. Please wait a few minutes and try again.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    const emailLimit = await checkEmailRateLimit({
+      firestore: firestoreForHealth,
+      scopeKey: `contact_email:${emailCheck.email}`,
+      maxRequests: 3,
+      windowSeconds: 900,
+      now: nowContact,
+    });
+    if (!emailLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: emailLimit.retryAfterSeconds,
+          message: 'Too many inquiries submitted from this email address recently. Please wait a few minutes.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    const inquiryRef = sanitizeEmailField(
+      body.inquiryRef || `FZ-CNT-${nowContact.getTime().toString(36).toUpperCase()}`,
+      64
+    );
+    const idempotencyBase = sanitizeEmailField(body.idempotencyKey || inquiryRef, 96);
+
+    // 1. Dispatch internal alert strictly to contact@thefuturezar.ai (never caller-supplied recipient!)
+    const adminNotifyRes = await dispatchTransactionalEmail({
+      env,
+      firestore: firestoreForHealth,
+      fetchImpl: deps.fetchImpl || fetch,
+      sleepImpl: deps.sleepImpl,
+      now: nowContact,
+      templateKey: 'admin_inquiry_notification',
+      to: PUBLIC_SUPPORT_EMAIL,
+      language: 'en',
+      senderAlias: 'no-reply',
+      variables: {
+        fullName,
+        inquirerEmail: emailCheck.email,
+        mobile: mobile || 'Not provided',
+        organization: organization || 'Not specified',
+        inquiryType,
+        inquiryRef,
+        messageSummary: messageText,
+      },
+      idempotencyKey: `${idempotencyBase}:admin`,
+      workflowRef: inquiryRef,
+      actorUid: 'public_contact',
+      actorRole: 'public',
+    });
+
+    if (!adminNotifyRes.delivered) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          inquiryRef,
+          status: adminNotifyRes.status,
+          message:
+            adminNotifyRes.status === 'EMAIL_PROVIDER_NOT_CONFIGURED'
+              ? `Automated email dispatch is not yet configured. Please contact us directly at ${PUBLIC_SUPPORT_EMAIL}.`
+              : adminNotifyRes.message,
+        },
+        adminNotifyRes.httpStatus || 503,
+        request,
+        env
+      );
+    }
+
+    // 2. Dispatch acknowledgement strictly to the validated inquirer email
+    const ackRes = await dispatchTransactionalEmail({
+      env,
+      firestore: firestoreForHealth,
+      fetchImpl: deps.fetchImpl || fetch,
+      sleepImpl: deps.sleepImpl,
+      now: nowContact,
+      templateKey: 'contact_inquiry_acknowledgement',
+      to: emailCheck.email,
+      language,
+      senderAlias: 'contact',
+      variables: {
+        fullName,
+        inquiryType,
+        inquiryRef,
+      },
+      idempotencyKey: `${idempotencyBase}:ack`,
+      workflowRef: inquiryRef,
+      actorUid: 'public_contact',
+      actorRole: 'public',
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        delivered: true,
+        inquiryRef,
+        status: 'SENT',
+        adminNotified: true,
+        acknowledgementSent: Boolean(ackRes.delivered),
+        message: 'Your inquiry has been submitted and a confirmation email has been sent.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // A1D. Stage 3 Public Careers & OTP Routes (`/api/careers/*`, rate-limited & OTP-gated)
+  // ==========================================================================
+  if (pathname.startsWith('/api/careers')) {
+    const nowCareers = deps.now instanceof Date ? deps.now : new Date();
+    const careersPublicResponse = await handleCareersPublicRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      firestore: firestoreForHealth,
+      b2Cfg,
+      deps,
+      now: nowCareers,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (careersPublicResponse) return careersPublicResponse;
+  }
+
+  // ==========================================================================
+  // A1E. Stage 4 Calendly Webhook v2 Receiver (HMAC-SHA256 Signed, No Firebase JWT)
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/meetings/calendly-webhook') {
+    const nowCalendly = deps.now instanceof Date ? deps.now : new Date();
+    return handleCalendlyWebhookRequest({
+      request,
+      env,
+      firestore: firestoreForHealth,
+      deps,
+      now: nowCalendly,
+      jsonResponse,
+    });
+  }
+
+  // ==========================================================================
+  // A1F. Stage 5 Payment Provider Webhook Receiver (Cryptographically Signed, No Firebase JWT)
+  // ==========================================================================
+  const paymentWhMatch = method === 'POST' ? pathname.match(/^\/api\/payments\/webhook\/([a-z0-9_]{3,32})$/) : null;
+  if (paymentWhMatch) {
+    const nowPayWh = deps.now instanceof Date ? deps.now : new Date();
+    return handlePaymentWebhookRequest({
+      provider: paymentWhMatch[1],
+      request,
+      env,
+      firestore: firestoreForHealth,
+      deps,
+      now: nowPayWh,
+      jsonResponse,
+    });
+  }
+
+  // ==========================================================================
+  // A1G. Stage 6 Candidate Payout Provider Webhook Receiver (Cryptographically Signed, No Firebase JWT)
+  // ==========================================================================
+  const payoutWhMatch =
+    method === 'POST'
+      ? pathname.match(/^\/api\/candidate-finance\/payout-webhook\/([a-z0-9_]{3,32})$/)
+      : null;
+  if (payoutWhMatch) {
+    const nowPayoutWh = deps.now instanceof Date ? deps.now : new Date();
+    return handleCandidatePayoutWebhookRequest({
+      provider: payoutWhMatch[1],
+      request,
+      env,
+      firestore: firestoreForHealth,
+      deps,
+      now: nowPayoutWh,
+      jsonResponse,
+    });
+  }
+
   // All remaining endpoints require Firebase ID token authentication + verified email
   let caller;
   try {
@@ -701,12 +998,14 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
   }
 
-  if (!caller.emailVerified) {
+  // Allow freshly registered unverified accounts ONLY for their own onboarding self-confirmation email
+  const isSelfConfirmationEmailRoute = method === 'POST' && pathname === '/api/email/send';
+  if (!caller.emailVerified && !isSelfConfirmationEmailRoute) {
     return jsonResponse(
       {
         ok: false,
         status: 'EMAIL_NOT_VERIFIED',
-        message: 'Verified email address is required before using FutureZar video and QC APIs.',
+        message: 'Verified email address is required before using FutureZar APIs.',
       },
       403,
       request,
@@ -4281,6 +4580,344 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
   }
 
+  // ==========================================================================
+  // M1. GET /api/email/status — Admin/Super Admin Non-Secret Email Gateway Status
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/email/status') {
+    const isAdmin = caller.role === 'super_admin' || caller.role === 'admin';
+    if (!isAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Admin or Super Admin access required.' },
+        403,
+        request,
+        env
+      );
+    }
+    const settings = await loadEmailSystemSettings(firestore);
+    return jsonResponse(buildEmailStatusPayload(env, settings), 200, request, env);
+  }
+
+  // ==========================================================================
+  // M2. GET /api/email/logs — Admin/Super Admin Structured Delivery Logs
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/email/logs') {
+    const isAdmin = caller.role === 'super_admin' || caller.role === 'admin';
+    if (!isAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Admin or Super Admin access required.' },
+        403,
+        request,
+        env
+      );
+    }
+    const limitParam = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 50)));
+    const statusFilter = String(url.searchParams.get('status') || '').trim().toUpperCase();
+    const templateFilter = String(url.searchParams.get('templateKey') || '').trim();
+
+    let rawLogs = [];
+    if (typeof firestore.listDocs === 'function') {
+      try {
+        rawLogs = await firestore.listDocs('email_dispatch_logs', { pageSize: 200 });
+      } catch {
+        rawLogs = [];
+      }
+    }
+
+    const filtered = rawLogs
+      .filter((item) => {
+        if (statusFilter && String(item.status || '').toUpperCase() !== statusFilter) return false;
+        if (templateFilter && String(item.templateKey || '') !== templateFilter) return false;
+        return true;
+      })
+      .sort((a, b) => String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || '')))
+      .slice(0, limitParam)
+      .map((item) => ({
+        id: item.id,
+        templateKey: item.templateKey || '',
+        language: item.language || 'en',
+        senderAlias: item.senderAlias || '',
+        senderEmail: item.senderEmail || '',
+        recipientMasked: item.recipientMasked || '***',
+        workflowRef: item.workflowRef || '',
+        provider: item.provider || 'none',
+        providerMessageId: item.providerMessageId || '',
+        status: item.status || 'UNKNOWN',
+        attemptCount: Number(item.attemptCount || 0),
+        retryable: Boolean(item.retryable),
+        failureReason: item.failureReason || '',
+        actorRole: item.actorRole || '',
+        createdAtIso: item.createdAtIso || '',
+      }));
+
+    return jsonResponse(
+      { ok: true, count: filtered.length, logs: filtered },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // M3. POST /api/email/send — Authenticated Centralized Transactional Dispatch
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/email/send') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, delivered: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    const templateKey = String(body.templateKey || '').trim();
+    const toEmail = String(body.to || '').trim().toLowerCase();
+    const language = String(body.language || '').trim();
+    const variables = body.variables && typeof body.variables === 'object' ? body.variables : {};
+    const idempotencyKey = String(body.idempotencyKey || '').trim();
+    const workflowRef = String(body.workflowRef || '').trim();
+
+    // Load active staff profile if needed for finance staff authorization
+    let staffProfile = null;
+    if (!caller.role || !['super_admin', 'admin'].includes(caller.role)) {
+      staffProfile = await firestore.getDoc('staff_profiles', caller.uid).catch(() => null);
+    }
+
+    // Unverified callers may ONLY request self-confirmation onboarding emails to their own email
+    if (
+      !caller.emailVerified &&
+      ![
+        'candidate_registration_confirmation',
+        'vendor_registration_confirmation',
+        'corporate_registration_confirmation',
+      ].includes(templateKey)
+    ) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'EMAIL_NOT_VERIFIED',
+          message: 'Verified email address is required before sending this notification.',
+        },
+        403,
+        request,
+        env
+      );
+    }
+
+    const authz = authorizeEmailSendRequest({
+      caller,
+      staffProfile,
+      templateKey,
+      toEmail,
+    });
+    if (!authz.allowed) {
+      return jsonResponse(
+        { ok: false, delivered: false, status: authz.status, message: authz.message },
+        authz.httpStatus || 403,
+        request,
+        env
+      );
+    }
+
+    // Strict per-UID rate limiting (Admin 60/15m, Finance 30/15m, Self 5/15m)
+    const isAdminCaller = caller.role === 'super_admin' || caller.role === 'admin';
+    const isFinanceCaller =
+      caller.role === 'finance_executive' ||
+      (staffProfile?.status === 'ACTIVE' && staffProfile?.staffRole === 'finance_executive');
+    const rateLimitMax = isAdminCaller ? 60 : isFinanceCaller ? 30 : 5;
+    const rateLimit = await checkEmailRateLimit({
+      firestore,
+      scopeKey: `send_uid:${caller.uid}`,
+      maxRequests: rateLimitMax,
+      windowSeconds: 900,
+      now,
+    });
+    if (!rateLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+          message: 'Email rate limit reached. Please wait a few minutes before sending again.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    // Sender identity is strictly locked to the template's authoritative sender alias (prevents spoofing)
+    const dispatchRes = await dispatchTransactionalEmail({
+      env,
+      firestore,
+      fetchImpl: deps.fetchImpl || fetch,
+      sleepImpl: deps.sleepImpl,
+      now,
+      templateKey,
+      to: toEmail,
+      language,
+      senderAlias: null,
+      variables,
+      idempotencyKey,
+      workflowRef,
+      actorUid: caller.uid,
+      actorRole: caller.role || staffProfile?.staffRole || 'user',
+    });
+
+    return jsonResponse(dispatchRes, dispatchRes.httpStatus || (dispatchRes.ok ? 200 : 500), request, env);
+  }
+
+  // ==========================================================================
+  // N. Stage 3 Admin / Super Admin Careers Management Routes (`/api/admin/careers/*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/careers')) {
+    const careersAdminResponse = await handleCareersAdminRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      b2Cfg,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (careersAdminResponse) return careersAdminResponse;
+  }
+
+  // ==========================================================================
+  // O. Stage 4 Client Marketplace, Samples, Inquiries & Quotations Routes
+  // ==========================================================================
+  if (pathname.startsWith('/api/marketplace')) {
+    const mktClientRes = await handleMarketplaceClientRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      b2Cfg,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (mktClientRes) return mktClientRes;
+  }
+
+  if (pathname.startsWith('/api/admin/marketplace')) {
+    const mktAdminRes = await handleMarketplaceAdminRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      b2Cfg,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (mktAdminRes) return mktAdminRes;
+  }
+
+  // ==========================================================================
+  // P. Stage 4 Client & Admin Calendly Meetings Routes
+  // ==========================================================================
+  if (pathname.startsWith('/api/meetings') || pathname.startsWith('/api/admin/meetings')) {
+    const meetingsRes = await handleMeetingsRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (meetingsRes) return meetingsRes;
+  }
+
+  // ==========================================================================
+  // Q. Stage 5 Orders, Verified Payments, Paid Entitlements & Secure B2 Downloads
+  // ==========================================================================
+  if (
+    pathname.startsWith('/api/payments') ||
+    pathname.startsWith('/api/entitlements') ||
+    pathname.startsWith('/api/admin/payments')
+  ) {
+    const stage5Res = await handleStage5PaymentsAndEntitlementsRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      b2Cfg,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (stage5Res) return stage5Res;
+  }
+
+  // ==========================================================================
+  // R. Stage 6 Candidate Finance, PAN/Bank Verification & Payouts Routes
+  // ==========================================================================
+  if (
+    pathname.startsWith('/api/candidate-finance') ||
+    pathname.startsWith('/api/admin/candidate-finance')
+  ) {
+    const stage6Res = await handleStage6CandidateFinanceRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      deps,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (stage6Res) return stage6Res;
+  }
+
+  // ==========================================================================
+  // S. Stage 7 Unified Admin Command Center (RBAC, KPIs, Search & Audit Aggregator)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/command-center')) {
+    const stage7Res = await handleStage7AdminCommandCenterRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      now,
+      jsonResponse,
+    });
+    if (stage7Res) return stage7Res;
+  }
+
   return jsonResponse(
     { ok: false, status: 'NOT_FOUND', message: `Unsupported route: ${method} ${pathname}` },
     404,
@@ -4304,6 +4941,16 @@ export default {
         request,
         env
       );
+    }
+  },
+
+  async scheduled(_controller, env) {
+    try {
+      const firestore = createFirestoreRestClient({ env });
+      if (!firestore.configured) return;
+      await runScheduledMeetingReminders({ env, firestore, now: new Date() });
+    } catch {
+      // Never throw unhandled errors in Worker scheduled triggers
     }
   },
 };

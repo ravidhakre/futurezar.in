@@ -79,8 +79,11 @@
 ### 2.5 Email System & Contributor Verification (Phase 6 & Phase 7)
 | Collection | Document ID | Key Fields | Access |
 |---|---|---|---|
-| `email_templates/{templateKey}` | e.g., `customer_quotation` | `templateKey`, `senderAlias` (`no-reply`\|`contact`\|`finance`), `subjectsByLang`, `htmlByLang`, `textByLang`, `isActive`, `updatedByUid`, `updatedAt` | Super Admin Read/Write; Worker Read |
-| `email_dispatch_logs/{logId}` | Auto ID | `templateKey`, `senderEmail`, `recipientEmail`, `language`, `providerMessageId`, `status` (`SENT`\|`FAILED`), `errorSummary`, `createdAt` | Super Admin Read; **Worker-only Create** |
+| `system_config/email_settings` | `email_settings` | **Stage 2 Active Locally (Non-Secret):** `enabled`, `defaultLanguage` (`en`\|`hi`), `disabledTemplates[]`, `disabledSenders[]`, `updatedAtIso`, `updatedByEmail` (uses existing `system_config/{configId}` Super Admin write / Admin read rule; NEVER stores API secrets) | Admin Read; Super Admin Write; Worker Read |
+| `email_dispatch_logs/{logId}` | `eml_{ts}_{rand}` | **Stage 2 Active Locally:** `templateKey`, `language`, `senderAlias`, `senderEmail`, `recipientMasked`, `workflowRef`, `idempotencyKey`, `provider`, `providerMessageId`, `status` (`SENT`\|`FAILED`\|`EMAIL_PROVIDER_NOT_CONFIGURED`\|`DISABLED_BY_ADMIN`), `attemptCount`, `retryable`, `failureReason` (sanitized), `actorUid`, `actorRole`, `createdAtIso` | **Worker-only Write & Admin API Read (`GET /api/email/logs`)** |
+| `email_idempotency/{keyHash}` | `idem_{sha256}` | **Stage 2 Active Locally:** `status`, `provider`, `messageId`, `templateKey`, `recipientMasked`, `sentAtIso` | **Worker ONLY** (duplicate send guard) |
+| `email_rate_limits/{bucketId}` | `rl_{sha256}` | **Stage 2 Active Locally:** `count`, `windowBucket`, `windowSeconds`, `expiresAtIso`, `updatedAtIso` | **Worker ONLY** (fixed-window rate limit counter) |
+| `email_templates/{templateKey}` *(future CMS override)* | e.g., `customer_quotation` | Planned future Admin CMS custom copy overrides (currently code-managed in `workers/futurezar-api/src/emailTemplates.js`) | Super Admin Read/Write; Worker Read |
 | `verification_attempts/{attemptId}` | Auto ID | `candidateUid`, `verificationType` (`PAN`\|`BANK`), `attemptNumber` (`1..5`), `provider`, `outcome` (`VERIFIED`\|`FAILED`\|`PROVIDER_ERROR`), `countedAgainstLimit` (`boolean`), `paidRetryOrderId`, `maskedTarget`, `errorCode`, `createdAt` | Candidate Read own (masked); Finance/Super Admin Read; **Worker-only Create** |
 | `candidate_verification_state/{uid}` | Firebase Auth UID | `panStatus` (`UNVERIFIED`\|`VERIFIED`\|`LOCKED_LIMIT`), `panUsedAttempts` (`0..5`), `panPaidRetryCredits`, `panVerifiedAt`, `bankStatus` (`UNVERIFIED`\|`VERIFIED`\|`LOCKED_LIMIT`), `bankUsedAttempts` (`0..5`), `bankVerifiedAt`, `financeEscalationRequired` | Owner Read own; Finance/Super Admin Read; **Worker-only Write** |
 | `candidate_profile_audit/{logId}` | Auto ID | `candidateUid`, `changedFields[]`, `actorUid`, `actorRole`, `createdAt` | Owner Read own; Admin Read; Immutable Create |
@@ -99,3 +102,106 @@
 - `career_jobs`: `(status ASC, createdAt DESC)`
 - `career_applications`: `(jobId ASC, status ASC, createdAt DESC)`
 - `verification_attempts`: `(candidateUid ASC, verificationType ASC, createdAt DESC)`
+
+---
+
+## 5. Stage 3 — Careers & Recruitment Collections (Implemented Locally)
+
+| Collection | Access Pattern | Purpose & Security Invariants |
+|---|---|---|
+| `career_jobs` | Public `get`/`list` ONLY where `status == 'Published'`; Admin/Super Admin CRUD; Delete ONLY `Draft` with `applicationCount == 0` | Internal job openings (`title`, `slug`, `department`, `employmentType`, `location`, `workMode`, `vacancies`, `description`, `responsibilities[]`, `qualifications[]`, `skills[]`, `experienceRequirement`, `salaryRange`, `deadline`, `resumeRequired`, `applicantFieldConfig`, `customQuestions[]`, `status`, `applicationCount`, `publishedAt`). Never stores admin personal emails on public-readable docs. |
+| `career_applications` | Admin/Super Admin read ONLY; ALL client writes `false` (Worker Service Account only) | Verified applicant submissions (`applicationRef`, `jobId`, `fullName`, `email`, `emailHash`, `emailVerified`, E.164 phone fields, profile fields, `customAnswers`, private B2 `resume` metadata without permanent URLs, `status`, `internalNotes[]`, `statusHistory[]`, `notificationStatus`). |
+| `career_application_otps` | Client `read, write: if false` (Worker only) | Salted SHA-256 OTP hashes, salt, attempts, expiry, resend cooldown pointers, and single-use `verificationTokenHash`. Zero plaintext OTPs ever persisted. |
+| `career_resume_upload_sessions` | Client `read, write: if false` (Worker only) | Short-lived private B2 upload slots bound to `(otpSessionId, email, jobId)` with `PENDING` → `CLAIMED` / `CLEANED_UP` lifecycle. |
+| `career_application_locks` | Client `read, write: if false` (Worker only) | Deterministic lock docs (`{jobId}_{emailHash}`) created with `exists: false` precondition to prevent duplicate applications per job & email. |
+| `career_application_audit_logs` | Admin/Super Admin read ONLY; immutable (`write: if false`) | Append-only audit log for job changes, submissions, status updates, CSV exports, abandoned resume cleanups, and every Admin resume preview/download URL issuance (never logs signed URLs or OTPs). |
+
+### Stage 3 Composite Indexes Added (`firestore.indexes.json`)
+- `career_jobs`: `(status ASC, publishedAt DESC)`
+- `career_jobs`: `(status ASC, department ASC, publishedAt DESC)`
+- `career_jobs`: `(status ASC, location ASC, publishedAt DESC)`
+- `career_applications`: `(jobId ASC, submittedAt DESC)`
+- `career_applications`: `(status ASC, submittedAt DESC)`
+- `career_applications`: `(jobId ASC, status ASC, submittedAt DESC)`
+- `career_application_audit_logs`: `(jobId ASC, createdAtIso DESC)`
+
+### Recommended Applicant Data Retention Policy (Operational Guidance — Not Auto-Enforced)
+- **No Unapproved Auto-Deletion:** FutureZar does **not** automatically delete submitted `career_applications` or linked private B2 resumes until the company approves and publishes a formal recruitment privacy & retention policy.
+- **Recommended Operational Baseline (Subject to Legal Review):**
+  - Abandoned/unclaimed temporary resume upload sessions (`career_resume_upload_sessions` with `status == 'PENDING'` past expiry): eligible for immediate safe cleanup via Admin `POST /api/admin/careers/cleanup-abandoned`.
+  - Expired/consumed OTP records (`career_application_otps`): contain no plaintext OTPs and may be purged periodically after 30 days once a retention job is approved.
+  - Non-selected / rejected applications & resumes: recommended review window of 12–24 months (or earlier upon verified applicant erasure request), retaining anonymized aggregate metrics if required by approved policy.
+  - Hired / selected applicant records: retain per applicable employment & HR record-keeping requirements.
+- *Disclaimer: This is an operational engineering recommendation, not legal advice or a compliance certification.*
+
+---
+
+## 6. Stage 4 — Client Marketplace, Quotations & Calendly Collections (Implemented Locally)
+
+| Collection | Access Pattern | Purpose & Security Invariants |
+|---|---|---|
+| `marketplace_categories` | Approved Active Client read `Active` only; Admin/Super Admin CRUD | Dynamic marketplace categories (`name`, `slug`, `description`, `subcategories[]`, `displayOrder`, `status`). |
+| `marketplace_datasets` | Approved Active Client read `Published` only; Admin/Super Admin CRUD; Super Admin delete Draft only | Dataset listings (`title`, `slug`, `categoryId/Name`, `subcategory`, descriptions, `intendedUseCases[]`, `industry`, `dataType`, `languages[]`, `geographicCoverage`, `availableSampleSize`, `datasetFormat`, `qualityInfo`, `customizationAvailable`, `typicalEngagement`, `pricingMode`, `indicativePriceLabel`, `sampleAvailable`, `status`). |
+| `marketplace_samples` | Approved Active Client read `Published` only; Admin/Super Admin CRUD | Sample metadata linked to datasets; Firestore rules strictly enforce `storageObjectKey` prefix `^marketplace/samples/.*` (blocking `datasets/` production videos & `..` traversal). Never stores permanent signed URLs. |
+| `client_inquiries` | Direct Firestore read Admin/Super Admin only; Clients read sanitized view via Worker (`GET /api/marketplace/inquiries`); ALL direct writes `false` | 9-status inquiry workflow (`New` → `Closed`), verified client profile data, private `internalNotes[]` (never exposed to clients), `timeline[]`. |
+| `client_quotations` | Approved Active Client read own non-Draft only; Admin/Super Admin read all; ALL direct writes `false` | Versioned commercial quotations (`quotationRef`, `versionNumber`, line items, discount, optional configured tax, milestones, validity, `clientDecision` with `paymentProcessed: false`, `datasetAccessGranted: false`). |
+| `client_quotation_versions` | Approved Active Client read own only; Admin/Super Admin read all; ALL direct writes `false` | Immutable historical snapshots (`{quotationId}_v{n}`) persisted every time a quotation version is sent. |
+| `client_meetings` | Direct Firestore read Admin/Super Admin only (protects `adminNotes`); Clients read sanitized view via Worker (`GET /api/meetings`); ALL direct writes `false` | Calendly-synced meetings (`cal_{inviteeUuid}`) storing UTC ISO-8601 `startTimeUtc`/`endTimeUtc`, IANA `clientTimezone`, `joinUrl`/`rescheduleUrl`/`cancelUrl`, reschedule links (`previousMeetingId`/`rescheduledToMeetingId`), `eventHistory[]`. |
+| `calendly_webhook_events` | Client `read, write: if false` (Worker only) | Atomic deduplication records (`calwh_{hash}`) preventing duplicate webhook processing. |
+| `marketplace_audit_logs` | Admin/Super Admin read only; immutable (`write: if false`) | Append-only audit trail for dataset changes, sample previews, inquiry updates, quotation sends/revisions/responses, and Calendly webhook events. |
+
+### Stage 4 Composite Indexes Added (`firestore.indexes.json`)
+- `marketplace_datasets`: `(status ASC, publishedAt DESC)` and `(status ASC, categoryId ASC, publishedAt DESC)`
+- `marketplace_samples`: `(status ASC, datasetId ASC, updatedAt DESC)`
+- `client_inquiries`: `(clientUid ASC, updatedAt DESC)` and `(status ASC, updatedAt DESC)`
+- `client_quotations`: `(clientUid ASC, updatedAt DESC)`
+- `client_quotation_versions`: `(quotationId ASC, versionNumber DESC)`
+- `client_meetings`: `(clientUid ASC, startTimeUtc DESC)` and `(status ASC, startTimeUtc DESC)`
+
+---
+
+## 7. Stage 5 — Payments, Refunds, Paid Entitlements & Private Deliverables Collections (Implemented Locally)
+
+| Collection | Access Pattern | Purpose & Security Invariants |
+|---|---|---|
+| `marketplace_deliverables` | Admin/Super Admin read ONLY; ALL direct client writes `false` (Worker only) | Private B2 deliverable package metadata (`datasetId`, `title`, `versionLabel`, `fileName`, `mimeType`, `sizeBytes`, `checksumSha256`, `storageObjectKey`, `partIndex`/`totalParts`, `status`). Firestore rules strictly enforce `storageObjectKey` prefix `^marketplace/deliverables/.*` and block `..` traversal & `datasets/`/`marketplace/samples/` leaks. Never readable directly by clients. |
+| `client_orders` | Admin/Super Admin direct read ONLY; Clients read sanitized view via Worker (`GET /api/payments/orders`); ALL direct writes `false` | Authoritative orders created strictly from immutable Accepted Stage 4 quotation snapshots (`quotationId`, `quotationVersionNumber`, `snapshotId`, `datasetIds[]`, `amountMinor`, `currency`, `paymentStatus`, `provider`, `providerOrderId`, `entitlementIds[]`). Deterministic lock blocks duplicate orders per quotation version. |
+| `client_payments` | Admin/Super Admin direct read ONLY; Clients read sanitized view via Worker (`GET /api/payments/history`); ALL direct writes `false` | Payment attempts & verified payment records across canonical 10-state machine (`Created`, `Pending`, `Authorized`, `Captured`, `Failed`, `Cancelled`, `RefundPending`, `PartiallyRefunded`, `Refunded`, `Expired`), storing masked gateway metadata (`providerPaymentId`, `verifiedAtIso`, `verificationSource`). |
+| `payment_webhook_events` | Client `read, write: if false` (Worker only) | Atomic deduplication records (`pwh_{provider}_{hash}`) created with `exists: false` precondition to block webhook replay attacks. |
+| `dataset_entitlements` | Admin/Super Admin direct read ONLY; Clients read sanitized view via Worker (`GET /api/entitlements`); ALL direct writes `false` | Paid dataset access grants (`clientUid`, `orderId`, `paymentId`, `datasetId`, `datasetVersion`, `status`: `PendingPayment` \| `Active` \| `Expired` \| `Revoked` \| `Refunded` \| `Suspended`, `downloadLimit`, `downloadCount`, `expiresAtIso`, `activatedAtIso`). Supports single or multi-dataset orders. |
+| `dataset_download_logs` | Admin/Super Admin direct read ONLY; Clients read own sanitized history via Worker (`GET /api/entitlements/download-history`); immutable (`write: if false`) | Append-only download authorization audit log (`eventType: 'AUTHORIZATION_ISSUED'`, `downloadCompletionVerified: false`, `entitlementId`, `deliverableId`, `datasetId`, `clientUid`, `ipHash`, `userAgent`, `expiresAtIso` — never persists signed URLs). |
+| `refund_requests` | Admin/Super Admin direct read ONLY; Clients submit & view own via Worker; ALL direct writes `false` | Refund lifecycle records (`orderId`, `paymentId`, `clientUid`, `amountMinor`, `currency`, `reason`, `status`: `Requested` \| `UnderReview` \| `Approved` \| `Processing` \| `Refunded` \| `Rejected`, `providerRefundId`, `adminNotes` stripped from client view). |
+| `payment_reconciliation_records` | Admin/Super Admin direct read ONLY; ALL direct writes `false` | Automated & manual discrepancy records (`AMOUNT_MISMATCH`, `CURRENCY_MISMATCH`, `UNKNOWN_ORDER`, `DUPLICATE_CAPTURE`, `MANUAL_SYNC`) blocking unauthorized entitlement activation until reconciled. |
+| `payment_audit_logs` | Admin/Super Admin direct read ONLY; immutable (`write: if false`) | Append-only financial & entitlement governance trail (order creation, verification, webhook processing, entitlement grant/revoke/extend, refund transitions, reconciliation). |
+
+### Stage 5 Composite Indexes Added (`firestore.indexes.json`)
+- `marketplace_deliverables`: `(datasetId ASC, status ASC, updatedAt DESC)`
+- `client_orders`: `(clientUid ASC, createdAt DESC)` and `(paymentStatus ASC, updatedAt DESC)`
+- `client_payments`: `(clientUid ASC, createdAt DESC)` and `(orderId ASC, createdAt DESC)`
+- `dataset_entitlements`: `(clientUid ASC, status ASC, updatedAt DESC)` and `(orderId ASC, createdAt DESC)`
+- `dataset_download_logs`: `(clientUid ASC, issuedAtIso DESC)`
+- `refund_requests`: `(status ASC, createdAt DESC)`
+
+---
+
+## 8. Stage 6 — Candidate Finance, PAN/Bank KYC & Payout Collections (Implemented Locally)
+
+### Preserved Existing Collections Reused
+- `wallet_accounts/{candidateUid}`, `wallet_transactions/{txId}`, `withdrawal_requests/{withdrawalId}` (added `'Failed'` status to Super Admin update list), `withdrawal_locks/{candidateUid}`, `candidate_payout_profiles/{candidateUid}`, `work_reports/{reportId}`, `system_config/candidate_finance_policy`.
+
+### Additive Stage 6 Collections (Section 25 in `firestore.rules`)
+| Collection | Access Pattern | Purpose & Security Invariants |
+|---|---|---|
+| `candidate_pan_verifications/{candidateUid}` | Admin/Super Admin/Active Finance direct read ONLY; ALL client writes `false` (Worker only) | 7-state PAN verification record (`NotSubmitted`..`VerificationFailed`), masked PAN (`ABXXXXXX4F`), holder name, provider mode (`MANUAL_REVIEW` \| `PROVIDER_API`), review history, private `internalNotes`. Never stores plaintext PAN (kept strictly in restricted `candidate_payout_profiles/{uid}`). |
+| `candidate_bank_verifications/{candidateUid}` | Admin/Super Admin/Active Finance direct read ONLY; ALL client writes `false` (Worker only) | 7-state Bank verification record, masked account (`XXXX XXXX 9012`), IFSC, bank/branch name, provider mode, review history, private `internalNotes`. Never stores full account number. |
+| `kyc_uniqueness_locks/{lockId}` | Client `read, write: if false` (Worker only) | Deterministic salted SHA-256 locks (`pan_{hash}`, `bank_{hash}`) preventing duplicate PAN/bank registrations across multiple candidate accounts without exposing plaintext. |
+| `candidate_payout_webhook_events/{eventId}` | Client `read, write: if false` (Worker only) | Atomic deduplication records (`pwh_{provider}_{hash}`) created with `exists: false` precondition to block payout webhook replays. |
+| `candidate_payout_reconciliations/{recId}` | Admin/Super Admin/Active Finance read ONLY; ALL client writes `false` (Worker only) | Tracks `UNCERTAIN_INITIATION_TIMEOUT`, `PAYOUT_FAILED`, `AMOUNT_MISMATCH`, and `UNKNOWN_WITHDRAWAL_WEBHOOK` discrepancies. |
+| `candidate_finance_audit_logs/{logId}` | Admin/Super Admin/Active Finance read ONLY; immutable (`write: if false`) | Append-only redacted audit trail for PAN/bank submissions & reviews, sensitive KYC reveals, withdrawal requests/transitions, payout initiations/reconciliations/retries (automatically scrubs any accidental PAN or 9–18 digit account strings). |
+
+### Stage 6 Composite Indexes Added (`firestore.indexes.json`)
+- `candidate_pan_verifications`: `(status ASC, submittedAtIso DESC)`
+- `candidate_bank_verifications`: `(status ASC, submittedAtIso DESC)`
+- `candidate_payout_reconciliations`: `(status ASC, createdAtIso DESC)`
+- `candidate_finance_audit_logs`: `(candidateUid ASC, createdAtIso DESC)`
+- `withdrawal_requests`: `(candidateUid ASC, status ASC)` and `(status ASC, requestedAtIso DESC)`

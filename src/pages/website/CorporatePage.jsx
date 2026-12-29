@@ -4,6 +4,7 @@ import Button from '../../components/common/Button';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { INDUSTRIES } from '../../data/mock/websiteData';
 import { runValidators, validateEmail, validateMobile, validateRequired } from '../../utils/validation';
+import { PUBLIC_CONTACT_EMAIL } from '../../config/publicSiteConfig';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 export default function CorporatePage() {
@@ -229,7 +230,13 @@ export default function CorporatePage() {
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                    <span className="text-xs text-[#64748B]">Enterprise inquiries are also welcomed directly at corporate@futurezar.ai.</span>
+                    <span className="text-xs text-[#64748B]">
+                      Enterprise inquiries are also welcomed directly at{' '}
+                      <a href={`mailto:${PUBLIC_CONTACT_EMAIL}`} className="font-semibold text-[#159BD7] hover:underline">
+                        {PUBLIC_CONTACT_EMAIL}
+                      </a>
+                      .
+                    </span>
                     <Button type="submit" variant="cta" size="lg">
                       Submit Project Requirement <ArrowRight className="h-4 w-4" />
                     </Button>

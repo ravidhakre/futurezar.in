@@ -245,10 +245,20 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
       };
     },
 
-    async setDoc(collectionName, docId, data) {
+    async setDoc(collectionName, docId, data, precondition = null) {
       const headers = await authHeaders();
+      const qs = new URLSearchParams();
+      if (precondition?.exists === false) {
+        qs.set('currentDocument.exists', 'false');
+      } else if (precondition?.exists === true) {
+        qs.set('currentDocument.exists', 'true');
+      }
+      if (precondition?.updateTime) {
+        qs.set('currentDocument.updateTime', String(precondition.updateTime));
+      }
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const resp = await fetchImpl(
-        `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+        `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}${suffix}`,
         {
           method: 'PATCH',
           headers,
@@ -256,16 +266,90 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
         }
       );
       if (!resp.ok) {
+        const errPayload = await resp.json().catch(() => ({}));
+        const grpcStatus = String(errPayload?.error?.status || '').toUpperCase();
+        if (
+          resp.status === 409 ||
+          resp.status === 412 ||
+          grpcStatus === 'ALREADY_EXISTS' ||
+          grpcStatus === 'FAILED_PRECONDITION' ||
+          grpcStatus === 'ABORTED'
+        ) {
+          throw Object.assign(
+            new Error(grpcStatus || 'ALREADY_EXISTS'),
+            { status: 409, httpStatus: 409, code: 'FIRESTORE_PRECONDITION_CONFLICT', grpcStatus }
+          );
+        }
         throw new Error(`Firestore SET ${collectionName}/${docId} failed (HTTP ${resp.status}).`);
       }
       return true;
     },
 
-    async listDocs(collectionName, { pageSize = 200 } = {}) {
+    async patchDoc(collectionName, docId, patch = {}, precondition = null) {
+      const headers = await authHeaders();
+      const fieldPaths = Object.keys(patch || {}).filter((k) => k !== '_updateTime' && patch[k] !== undefined);
+      const qs = new URLSearchParams();
+      for (const fp of fieldPaths) {
+        qs.append('updateMask.fieldPaths', fp);
+      }
+      if (precondition?.updateTime) {
+        qs.set('currentDocument.updateTime', String(precondition.updateTime));
+      } else if (precondition?.exists === true) {
+        qs.set('currentDocument.exists', 'true');
+      } else if (precondition?.exists === false) {
+        qs.set('currentDocument.exists', 'false');
+      }
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      const resp = await fetchImpl(
+        `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}${suffix}`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ fields: toFirestoreFields(patch) }),
+        }
+      );
+      if (!resp.ok) {
+        const errPayload = await resp.json().catch(() => ({}));
+        const grpcStatus = String(errPayload?.error?.status || '').toUpperCase();
+        if (
+          resp.status === 409 ||
+          resp.status === 412 ||
+          grpcStatus === 'FAILED_PRECONDITION' ||
+          grpcStatus === 'ALREADY_EXISTS' ||
+          grpcStatus === 'ABORTED'
+        ) {
+          throw Object.assign(
+            new Error(grpcStatus || 'PRECONDITION_FAILED'),
+            { status: 409, httpStatus: 409, code: 'FIRESTORE_PRECONDITION_CONFLICT', grpcStatus }
+          );
+        }
+        throw new Error(`Firestore PATCH ${collectionName}/${docId} failed (HTTP ${resp.status}).`);
+      }
+      return true;
+    },
+
+    async deleteDoc(collectionName, docId) {
+      const headers = await authHeaders();
+      const resp = await fetchImpl(
+        `${baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+        {
+          method: 'DELETE',
+          headers,
+        }
+      );
+      if (resp.status === 404 || resp.ok) {
+        return true;
+      }
+      throw new Error(`Firestore DELETE ${collectionName}/${docId} failed (HTTP ${resp.status}).`);
+    },
+
+    async listDocs(collectionName, { pageSize = 200, pageToken = '' } = {}) {
       const headers = await authHeaders();
       const safeLimit = Math.max(1, Math.min(500, Math.round(Number(pageSize) || 200)));
+      const qs = new URLSearchParams({ pageSize: String(safeLimit) });
+      if (pageToken) qs.set('pageToken', String(pageToken));
       const resp = await fetchImpl(
-        `${baseUrl}/${encodeURIComponent(collectionName)}?pageSize=${safeLimit}`,
+        `${baseUrl}/${encodeURIComponent(collectionName)}?${qs.toString()}`,
         { method: 'GET', headers }
       );
       if (resp.status === 404) return [];
@@ -274,7 +358,7 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
       }
       const raw = await resp.json().catch(() => ({}));
       const docs = Array.isArray(raw.documents) ? raw.documents : [];
-      return docs.map((d) => {
+      const mapped = docs.map((d) => {
         const parts = String(d.name || '').split('/');
         const id = parts[parts.length - 1] || '';
         return {
@@ -283,6 +367,130 @@ export function createFirestoreRestClient({ env = {}, fetchImpl = fetch } = {}) 
           ...(d.updateTime ? { _updateTime: d.updateTime } : {}),
         };
       });
+      if (raw.nextPageToken) {
+        Object.defineProperty(mapped, '_nextPageToken', { value: raw.nextPageToken, enumerable: false });
+      }
+      return mapped;
+    },
+
+    /**
+     * Paginates across Firestore `nextPageToken` up to `maxPages` and reports explicit
+     * `truncated` metadata so callers NEVER silently present capped counts as complete totals.
+     */
+    async listAllDocs(collectionName, { pageSize = 500, maxPages = 10 } = {}) {
+      const all = [];
+      let token = '';
+      let pagesRead = 0;
+      let truncated = false;
+      const safeMaxPages = Math.max(1, Math.min(25, Math.round(Number(maxPages) || 10)));
+      while (pagesRead < safeMaxPages) {
+        const page = await this.listDocs(collectionName, { pageSize, pageToken: token });
+        all.push(...page);
+        pagesRead += 1;
+        token = page._nextPageToken || '';
+        if (!token) break;
+        if (pagesRead >= safeMaxPages) {
+          truncated = true;
+        }
+      }
+      return { docs: all, truncated, pagesRead };
+    },
+
+    /**
+     * Executes a Firestore REST v1 structured query (`:runQuery`) with optional filters & limit.
+     * Supports `EQUAL`, `IN`, `GREATER_THAN_OR_EQUAL`, `LESS_THAN_OR_EQUAL`.
+     */
+    async queryCollection(collectionName, { filters = [], limit = 200 } = {}) {
+      const safeLimit = Math.max(1, Math.min(2000, Math.round(Number(limit) || 200)));
+      if (!Array.isArray(filters) || filters.length === 0) {
+        const pagesNeeded = Math.ceil(safeLimit / 500);
+        const { docs } = await this.listAllDocs(collectionName, {
+          pageSize: Math.min(500, safeLimit),
+          maxPages: pagesNeeded,
+        });
+        return docs.slice(0, safeLimit);
+      }
+
+      const headers = await authHeaders();
+      const fieldFilters = filters.map((f) => ({
+        fieldFilter: {
+          field: { fieldPath: String(f.field) },
+          op: String(f.op || 'EQUAL'),
+          value: toFirestoreValue(f.value),
+        },
+      }));
+      const where =
+        fieldFilters.length === 1
+          ? fieldFilters[0]
+          : { compositeFilter: { op: 'AND', filters: fieldFilters } };
+
+      const resp = await fetchImpl(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: collectionName }],
+            where,
+            limit: safeLimit,
+          },
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Firestore QUERY ${collectionName} failed (HTTP ${resp.status}).`);
+      }
+      const rows = await resp.json().catch(() => []);
+      if (!Array.isArray(rows)) return [];
+      return rows
+        .filter((row) => row && row.document)
+        .map((row) => {
+          const d = row.document;
+          const parts = String(d.name || '').split('/');
+          const id = parts[parts.length - 1] || '';
+          return {
+            id,
+            ...fromFirestoreFields(d.fields || {}),
+            ...(d.updateTime ? { _updateTime: d.updateTime } : {}),
+          };
+        });
+    },
+
+    /**
+     * Executes a server-side Firestore REST v1 COUNT aggregation query (`:runAggregationQuery`)
+     * without downloading document bodies — exact at arbitrary collection scale.
+     */
+    async countCollection(collectionName, { filters = [] } = {}) {
+      const headers = await authHeaders();
+      const structuredQuery = { from: [{ collectionId: collectionName }] };
+      if (Array.isArray(filters) && filters.length > 0) {
+        const fieldFilters = filters.map((f) => ({
+          fieldFilter: {
+            field: { fieldPath: String(f.field) },
+            op: String(f.op || 'EQUAL'),
+            value: toFirestoreValue(f.value),
+          },
+        }));
+        structuredQuery.where =
+          fieldFilters.length === 1
+            ? fieldFilters[0]
+            : { compositeFilter: { op: 'AND', filters: fieldFilters } };
+      }
+
+      const resp = await fetchImpl(`${baseUrl}:runAggregationQuery`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          structuredAggregationQuery: {
+            structuredQuery,
+            aggregations: [{ alias: 'totalCount', count: {} }],
+          },
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Firestore COUNT ${collectionName} failed (HTTP ${resp.status}).`);
+      }
+      const rows = await resp.json().catch(() => []);
+      const countVal = rows?.[0]?.result?.aggregateFields?.totalCount?.integerValue;
+      return Number(countVal || 0);
     },
 
     /**

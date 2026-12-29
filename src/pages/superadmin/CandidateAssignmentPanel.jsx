@@ -59,6 +59,9 @@ export default function CandidateAssignmentPanel({
   const [directoryView, setDirectoryView] = useState(initialView);
   const [assignmentFilter, setAssignmentFilter] = useState(initialAssignFilter);
   const [search, setSearch] = useState('');
+  const [unassignedPage, setUnassignedPage] = useState(1);
+  const [assignedPage, setAssignedPage] = useState(1);
+  const PAGE_SIZE = 25;
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [detailCandidate, setDetailCandidate] = useState(null);
   const [payoutDetails, setPayoutDetails] = useState(null);
@@ -73,7 +76,14 @@ export default function CandidateAssignmentPanel({
   useEffect(() => {
     setDirectoryView(initialView || 'ALL');
     setAssignmentFilter(initialAssignFilter || 'ALL');
+    setUnassignedPage(1);
+    setAssignedPage(1);
   }, [initialView, initialAssignFilter, filterNonce]);
+
+  useEffect(() => {
+    setUnassignedPage(1);
+    setAssignedPage(1);
+  }, [directoryView, assignmentFilter, search]);
 
   const activeStaff = useMemo(
     () => staff.filter((s) => s.status === 'ACTIVE'),
@@ -111,6 +121,17 @@ export default function CandidateAssignmentPanel({
   const assignedCandidates = useMemo(
     () => filteredCandidates.filter((c) => Boolean(getPrimaryStaffUid(c))),
     [filteredCandidates]
+  );
+
+  const totalUnassignedPages = Math.max(1, Math.ceil(unassignedCandidates.length / PAGE_SIZE));
+  const pagedUnassigned = unassignedCandidates.slice(
+    (unassignedPage - 1) * PAGE_SIZE,
+    unassignedPage * PAGE_SIZE
+  );
+  const totalAssignedPages = Math.max(1, Math.ceil(assignedCandidates.length / PAGE_SIZE));
+  const pagedAssigned = assignedCandidates.slice(
+    (assignedPage - 1) * PAGE_SIZE,
+    assignedPage * PAGE_SIZE
   );
 
   const openDetailModal = (cand) => {
@@ -357,14 +378,14 @@ export default function CandidateAssignmentPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5EAF0] bg-white">
-              {unassignedCandidates.length === 0 ? (
+              {pagedUnassigned.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#64748B]">
                     All candidates are currently assigned.
                   </td>
                 </tr>
               ) : (
-                unassignedCandidates.map((c) => (
+                pagedUnassigned.map((c) => (
                   <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
                     <td className="px-4 py-3">
                       <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
@@ -405,6 +426,15 @@ export default function CandidateAssignmentPanel({
             </tbody>
           </table>
         </div>
+        {totalUnassignedPages > 1 && (
+          <div className="flex items-center justify-between border-t border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+            <span>Page {unassignedPage} of {totalUnassignedPages} ({unassignedCandidates.length} unassigned)</span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" disabled={unassignedPage <= 1} onClick={() => setUnassignedPage((p) => p - 1)}>Prev</Button>
+              <Button size="sm" variant="outline" disabled={unassignedPage >= totalUnassignedPages} onClick={() => setUnassignedPage((p) => p + 1)}>Next</Button>
+            </div>
+          </div>
+        )}
       </Card>
       )}
 
@@ -436,14 +466,14 @@ export default function CandidateAssignmentPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5EAF0] bg-white">
-              {assignedCandidates.length === 0 ? (
+              {pagedAssigned.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#64748B]">
                     No assigned candidates yet. Click Assign on any unassigned candidate above.
                   </td>
                 </tr>
               ) : (
-                assignedCandidates.map((c) => (
+                pagedAssigned.map((c) => (
                   <tr key={c.id} className="hover:bg-[#EAF7FF]/25">
                     <td className="px-4 py-3">
                       <div className="font-bold text-[#16324F]">{c.fullName || 'Candidate'}</div>
@@ -500,6 +530,15 @@ export default function CandidateAssignmentPanel({
             </tbody>
           </table>
         </div>
+        {totalAssignedPages > 1 && (
+          <div className="flex items-center justify-between border-t border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+            <span>Page {assignedPage} of {totalAssignedPages} ({assignedCandidates.length} assigned)</span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" disabled={assignedPage <= 1} onClick={() => setAssignedPage((p) => p - 1)}>Prev</Button>
+              <Button size="sm" variant="outline" disabled={assignedPage >= totalAssignedPages} onClick={() => setAssignedPage((p) => p + 1)}>Next</Button>
+            </div>
+          </div>
+        )}
       </Card>
       )}
 

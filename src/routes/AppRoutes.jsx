@@ -12,7 +12,9 @@ const AboutPage = lazy(() => import('../pages/website/AboutPage'));
 const SolutionsPage = lazy(() => import('../pages/website/SolutionsPage'));
 const IndustriesPage = lazy(() => import('../pages/website/IndustriesPage'));
 const HowItWorksPage = lazy(() => import('../pages/website/HowItWorksPage'));
+const PricingPage = lazy(() => import('../pages/website/PricingPage'));
 const CareersPage = lazy(() => import('../pages/website/CareersPage'));
+const CareerJobDetailPage = lazy(() => import('../pages/website/CareerJobDetailPage'));
 const ContactPage = lazy(() => import('../pages/website/ContactPage'));
 const CorporatePage = lazy(() => import('../pages/website/CorporatePage'));
 const BecomeVendorPage = lazy(() => import('../pages/website/BecomeVendorPage'));
@@ -86,7 +88,9 @@ export default function AppRoutes() {
         <Route path="/solutions" element={<SolutionsPage />} />
         <Route path="/industries" element={<IndustriesPage />} />
         <Route path="/how-it-works" element={<HowItWorksPage />} />
+        <Route path="/pricing" element={<PricingPage />} />
         <Route path="/careers" element={<CareersPage />} />
+        <Route path="/careers/:slug" element={<CareerJobDetailPage />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/corporate" element={<CorporatePage />} />
         <Route path="/become-a-vendor" element={<BecomeVendorPage />} />

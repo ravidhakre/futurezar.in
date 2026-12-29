@@ -832,6 +832,151 @@ export async function abortB2MultipartUpload({
   throw new Error(`Backblaze B2 multipart abort failed with HTTP ${resp.status}.`);
 }
 
+/**
+ * Performs a signed bounded Range GET (`bytes=0-{byteCount-1}`) against a private Backblaze B2 object
+ * to verify object existence, authoritative total byte size, content-type, ETag, AND leading magic bytes
+ * without ever pulling a full file into Worker memory.
+ */
+export async function readB2ObjectHeaderBytes({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  byteCount = 16,
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const safeBytes = Math.max(1, Math.min(64, Math.round(Number(byteCount) || 16)));
+  const signedGet = await generateB2PresignedUrl({
+    method: 'GET',
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    expiresInSeconds: 60,
+    now,
+  });
+
+  const resp = await fetchImpl(signedGet.url, {
+    method: 'GET',
+    headers: { Range: `bytes=0-${safeBytes - 1}` },
+    cf: { cacheTtl: 0, cacheEverything: false },
+  });
+
+  if (resp.status === 404) {
+    return {
+      exists: false,
+      status: 404,
+      sizeBytes: 0,
+      contentType: '',
+      etag: '',
+      headerBytes: new Uint8Array(0),
+    };
+  }
+
+  if (resp.status === 416) {
+    try {
+      await resp.body?.cancel?.();
+    } catch {
+      // Ignore stream cancel errors
+    }
+    const contentRange = String(resp.headers?.get?.('content-range') || '').trim();
+    const rangeMatch = contentRange.match(/\/(\d+)$/);
+    const totalSizeBytes = rangeMatch ? Number(rangeMatch[1]) : 0;
+    return {
+      exists: true,
+      status: 200,
+      sizeBytes: Number.isFinite(totalSizeBytes) ? totalSizeBytes : 0,
+      contentType: String(resp.headers?.get?.('content-type') || '').trim().toLowerCase(),
+      etag: String(resp.headers?.get?.('etag') || '').replace(/"/g, '').trim(),
+      headerBytes: new Uint8Array(0),
+    };
+  }
+
+  if (resp.status === 206 || resp.status === 200) {
+    const buf = typeof resp.arrayBuffer === 'function' ? await resp.arrayBuffer() : new ArrayBuffer(0);
+    const headerBytes = new Uint8Array(buf).slice(0, safeBytes);
+    const contentRange = String(resp.headers?.get?.('content-range') || '').trim();
+    const rangeMatch = contentRange.match(/\/(\d+)$/);
+    const totalSizeBytes = rangeMatch
+      ? Number(rangeMatch[1])
+      : resp.status === 200
+        ? Number(resp.headers?.get?.('content-length') || headerBytes.length)
+        : headerBytes.length;
+
+    return {
+      exists: true,
+      status: 200,
+      sizeBytes: Number.isFinite(totalSizeBytes) ? totalSizeBytes : headerBytes.length,
+      contentType: String(resp.headers?.get?.('content-type') || '').trim().toLowerCase(),
+      etag: String(resp.headers?.get?.('etag') || '').replace(/"/g, '').trim(),
+      headerBytes,
+    };
+  }
+
+  const bodyText = typeof resp.text === 'function' ? await resp.text() : '';
+  const parsed = parseSanitizedB2XmlError(bodyText);
+  if (String(parsed.b2Code).toUpperCase() === 'NOSUCHKEY') {
+    return {
+      exists: false,
+      status: 404,
+      sizeBytes: 0,
+      contentType: '',
+      etag: '',
+      headerBytes: new Uint8Array(0),
+    };
+  }
+
+  const mapped = mapB2DiagnosticError(resp.status, parsed.b2Code, parsed.safeMsg);
+  throw Object.assign(new Error(mapped.message), {
+    code: mapped.code,
+    httpStatus: 502,
+    b2HttpStatus: resp.status,
+    b2ErrorCode: parsed.b2Code || `HTTP_${resp.status}`,
+  });
+}
+
+/**
+ * Deletes a single private Backblaze B2 object via S3 SigV4 (`DELETE /{bucket}/{key}`).
+ * Used strictly for cleaning up abandoned/unclaimed temporary career resume uploads.
+ */
+export async function deleteB2Object({
+  endpoint,
+  region,
+  bucket,
+  keyId,
+  applicationKey,
+  objectKey,
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const { url, headers } = await signB2ServerRequest({
+    method: 'DELETE',
+    endpoint,
+    region,
+    bucket,
+    keyId,
+    applicationKey,
+    objectKey,
+    body: '',
+    now,
+  });
+
+  const resp = await fetchImpl(url, {
+    method: 'DELETE',
+    headers,
+    cf: { cacheTtl: 0, cacheEverything: false },
+  });
+  if (resp.status === 404 || resp.ok) {
+    return { ok: true, deleted: true, status: resp.status };
+  }
+  throw new Error(`Backblaze B2 object delete failed with HTTP ${resp.status}.`);
+}
+
 const B2_REQUIRED_CAPABILITIES = Object.freeze(['writeFiles', 'readFiles', 'listFiles', 'deleteFiles']);
 let b2CapabilityCache = null;
 

@@ -1,15 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   Building2,
+  Calendar,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  CreditCard,
+  Database,
+  Download,
   FileBarChart2,
+  FileCheck2,
   FilePlus2,
+  FileSearch,
   FolderKanban,
   HelpCircle,
   LayoutDashboard,
+  Loader2,
+  Lock,
+  MessageSquare,
   Receipt,
   Settings,
   ShieldCheck,
@@ -40,18 +50,62 @@ import {
   fetchCorporatePortalDataSpark,
   submitCorporateProjectBriefSpark,
 } from '../../services/corporatePortalSparkService';
+import { PUBLIC_CONTACT_EMAIL } from '../../config/publicSiteConfig';
+
+const ClientMarketplaceSection = lazy(() =>
+  import('./ClientMarketplaceModules').then((m) => ({ default: m.ClientMarketplaceSection }))
+);
+const ClientSampleLibrarySection = lazy(() =>
+  import('./ClientMarketplaceModules').then((m) => ({ default: m.ClientSampleLibrarySection }))
+);
+const ClientInquiriesSection = lazy(() =>
+  import('./ClientMarketplaceModules').then((m) => ({ default: m.ClientInquiriesSection }))
+);
+const ClientQuotationsSection = lazy(() =>
+  import('./ClientMarketplaceModules').then((m) => ({ default: m.ClientQuotationsSection }))
+);
+const ClientMeetingsSection = lazy(() =>
+  import('./ClientMarketplaceModules').then((m) => ({ default: m.ClientMeetingsSection }))
+);
+const ClientOrdersAndPaymentsSection = lazy(() =>
+  import('./ClientPaymentsAndDownloadsModules').then((m) => ({ default: m.ClientOrdersAndPaymentsSection }))
+);
+const ClientDatasetDownloadsSection = lazy(() =>
+  import('./ClientPaymentsAndDownloadsModules').then((m) => ({ default: m.ClientDatasetDownloadsSection }))
+);
 
 const NAV_GROUPS = [
   {
+    title: 'DATA MARKETPLACE',
+    accent: 'sky',
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'company', label: 'Company Profile', icon: Building2 },
+      { id: 'marketplace', label: 'Marketplace', icon: Database },
+      { id: 'samples', label: 'Sample Library', icon: FileSearch },
+      { id: 'inquiries', label: 'My Inquiries', icon: MessageSquare },
+      { id: 'quotations', label: 'Quotations', icon: FileCheck2 },
+      { id: 'orders', label: 'Orders & Payments', icon: CreditCard },
+      { id: 'downloads', label: 'Dataset Downloads', icon: Download },
+      { id: 'meetings', label: 'Meetings', icon: Calendar },
+    ],
+  },
+  {
+    title: 'MANAGED PROJECTS',
+    accent: 'navy',
+    items: [
       { id: 'submit-project', label: 'Submit New Project', icon: FilePlus2 },
-      { id: 'projects', label: 'My Projects', icon: FolderKanban, badge: '6' },
+      { id: 'projects', label: 'My Projects', icon: FolderKanban },
       { id: 'workforce', label: 'Workforce Overview', icon: Users },
       { id: 'reports', label: 'Project Reports', icon: FileBarChart2 },
       { id: 'quality', label: 'Quality Reports', icon: ShieldCheck },
       { id: 'invoices', label: 'Invoices', icon: Receipt },
+    ],
+  },
+  {
+    title: 'ORGANIZATION',
+    accent: 'slate',
+    items: [
+      { id: 'company', label: 'Organization Profile', icon: Building2 },
       { id: 'support', label: 'Support', icon: HelpCircle },
       { id: 'settings', label: 'Settings', icon: Settings },
     ],
@@ -69,11 +123,34 @@ const KPI_ICONS = {
 export default function CorporateDashboard() {
   useDocumentTitle('Corporate Client Portal');
   const { user, role } = useAuth();
+  const [searchParams] = useSearchParams();
   const isCorporateLive = Boolean(user && ['corporate', 'admin', 'super_admin'].includes(role || ''));
-  const [activeTab, setActiveTab] = useState('overview');
+  const isAdminPreview = ['admin', 'super_admin'].includes(role || '');
+
+  const initialTabFromQuery = searchParams.get('tab') || (searchParams.get('tier') ? 'inquiries' : 'overview');
+  const [activeTab, setActiveTab] = useState(initialTabFromQuery);
   const [chartRange, setChartRange] = useState('6M');
   const [projects, setProjects] = useState(import.meta.env.DEV ? corporateProjects : []);
   const [liveCorpProfile, setLiveCorpProfile] = useState(import.meta.env.DEV ? corporateProfile : null);
+  const [approvalBlockedReason, setApprovalBlockedReason] = useState('');
+  const [sampleDatasetFilter, setSampleDatasetFilter] = useState('');
+  const [inquiryPrefill, setInquiryPrefill] = useState(() => {
+    const tier = searchParams.get('tier');
+    const category = searchParams.get('category');
+    const hours = searchParams.get('hours');
+    if (!tier && !category && !hours) return null;
+    const typeMap = {
+      sample: 'Specific Dataset',
+      pilot: 'Pilot Collection',
+      enterprise: 'Enterprise Program',
+    };
+    return {
+      inquiryType: typeMap[String(tier || '').toLowerCase()] || 'Custom Dataset',
+      categoryName: category || '',
+      recordingHoursOrQuantity: hours || '',
+    };
+  });
+  const [meetingContext, setMeetingContext] = useState(null);
 
   useEffect(() => {
     if (!isCorporateLive || !user?.uid) return;
@@ -82,6 +159,13 @@ export default function CorporateDashboard() {
       .then((res) => {
         if (!active || !res?.ok) return;
         if (res.profile) {
+          const st = String(res.profile.status || '').toUpperCase();
+          const acct = String(res.profile.accountStatus || '').toUpperCase();
+          if (!isAdminPreview && ((st && st !== 'APPROVED') || (acct && acct !== 'ACTIVE'))) {
+            setApprovalBlockedReason(`Account status: ${st || 'PENDING'} / ${acct || 'INACTIVE'}`);
+          } else {
+            setApprovalBlockedReason('');
+          }
           setLiveCorpProfile({
             id: res.profile.id || user?.uid?.slice(0, 10) || 'CRP',
             companyName: res.profile.companyName || 'Corporate Client',
@@ -272,11 +356,14 @@ export default function CorporateDashboard() {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button variant="cta" size="sm" onClick={() => setActiveTab('submit-project')}>
-                  <FilePlus2 className="h-3.5 w-3.5" /> Submit New Project
+                <Button variant="cta" size="sm" onClick={() => setActiveTab('marketplace')}>
+                  <Database className="h-3.5 w-3.5" /> Browse Marketplace
                 </Button>
-                <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('reports')}>
-                  View QA Reports
+                <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('meetings')}>
+                  <Calendar className="h-3.5 w-3.5" /> Book Consultation
+                </Button>
+                <Button variant="outlineLight" size="sm" onClick={() => setActiveTab('submit-project')}>
+                  <FilePlus2 className="h-3.5 w-3.5" /> Submit Project
                 </Button>
               </div>
             </div>
@@ -383,6 +470,80 @@ export default function CorporateDashboard() {
             />
           </div>
         </div>
+      )}
+
+      {/* STAGE 4 & 5 — CLIENT MARKETPLACE, SAMPLES, INQUIRIES, QUOTATIONS, ORDERS, DOWNLOADS & MEETINGS */}
+      {['marketplace', 'samples', 'inquiries', 'quotations', 'orders', 'downloads', 'meetings'].includes(activeTab) && (
+        approvalBlockedReason ? (
+          <Card className="mx-auto max-w-xl py-10 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+              <Lock className="h-6 w-6" />
+            </div>
+            <h2 className="mt-4 font-display text-lg font-bold text-[#16324F]">
+              Corporate Approval Required
+            </h2>
+            <p className="mt-2 text-xs text-[#64748B]">
+              Protected Dataset Marketplace, Sample Library, Quotation, and Consultation modules require an approved and active Corporate Client account ({approvalBlockedReason}).
+            </p>
+            <Button to="/corporate/status" variant="primary" size="sm" className="mt-5">
+              Check Approval Status
+            </Button>
+          </Card>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Loading Client Marketplace module...</span>
+              </div>
+            }
+          >
+            {activeTab === 'marketplace' && (
+              <ClientMarketplaceSection
+                onRequestQuote={(prefill) => {
+                  setInquiryPrefill(prefill);
+                  setActiveTab('inquiries');
+                }}
+                onViewSamples={(dsId) => {
+                  setSampleDatasetFilter(dsId || '');
+                  setActiveTab('samples');
+                }}
+              />
+            )}
+            {activeTab === 'samples' && (
+              <ClientSampleLibrarySection
+                initialDatasetId={sampleDatasetFilter}
+                onRequestQuote={(prefill) => {
+                  setInquiryPrefill(prefill);
+                  setActiveTab('inquiries');
+                }}
+              />
+            )}
+            {activeTab === 'inquiries' && (
+              <ClientInquiriesSection
+                prefill={inquiryPrefill}
+                onClearPrefill={() => setInquiryPrefill(null)}
+                onBookConsultation={(ctx) => {
+                  setMeetingContext(ctx);
+                  setActiveTab('meetings');
+                }}
+              />
+            )}
+            {activeTab === 'quotations' && (
+              <ClientQuotationsSection
+                onBookConsultation={(ctx) => {
+                  setMeetingContext(ctx);
+                  setActiveTab('meetings');
+                }}
+              />
+            )}
+            {activeTab === 'orders' && (
+              <ClientOrdersAndPaymentsSection onOpenDownloads={() => setActiveTab('downloads')} />
+            )}
+            {activeTab === 'downloads' && <ClientDatasetDownloadsSection />}
+            {activeTab === 'meetings' && <ClientMeetingsSection initialContext={meetingContext} />}
+          </Suspense>
+        )
       )}
 
       {activeTab === 'submit-project' && (
@@ -647,7 +808,7 @@ export default function CorporateDashboard() {
           </h2>
           <p className="mt-2 text-sm text-[#64748B]">
             {activeTab === 'support'
-              ? 'Your dedicated FutureZar Enterprise Account team is available via corporate@futurezar.ai for SOP revisions, batch expansions, and custom NDA reviews.'
+              ? `Your dedicated FutureZar Enterprise Account team is available via ${PUBLIC_CONTACT_EMAIL} for dataset scoping, SOP revisions, custom quotations, and NDA reviews.`
               : 'Automated weekly QA digest emails and billing contact recipients are managed through your FutureZar Enterprise Operations coordinator.'}
           </p>
         </Card>

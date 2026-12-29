@@ -21,6 +21,7 @@ import { Card } from '../../../components/common/Card';
 import Badge from '../../../components/common/Badge';
 import Button from '../../../components/common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../../../components/common/FormControls';
+import { PasswordField } from '../../../components/auth/GuidedStepHeader';
 import SearchableLanguageSelect from '../../../components/common/SearchableLanguageSelect';
 import InternationalPhoneInput from '../../../components/common/InternationalPhoneInput';
 import { INDIAN_STATES, INDUSTRIES } from '../../../data/mock/websiteData';
@@ -44,10 +45,14 @@ import {
 } from '../../../services/candidatePortalSparkService';
 import {
   changeCurrentUserPassword,
-  evaluatePasswordStrength,
   mapAuthError,
   sendPasswordReset,
 } from '../../../lib/firebaseAuth';
+import {
+  validateConfirmPassword,
+  validatePin,
+  validateStrongPassword,
+} from '../../../utils/validation';
 import { useAuth } from '../../../context/AuthContext';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 import {
@@ -185,12 +190,13 @@ export default function CandidateSimplifiedProfile({
     newPassword: '',
     confirmPassword: '',
   });
-  const [showPw, setShowPw] = useState({ current: false, next: false, confirm: false });
+  const [pwFieldErrors, setPwFieldErrors] = useState({});
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
   const [changingPw, setChangingPw] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [securityFeedback, setSecurityFeedback] = useState(null);
 
-  const pwStrength = evaluatePasswordStrength(pwForm.newPassword);
+  const isIndiaProfile = (personalForm.countryCode || DEFAULT_COUNTRY_ISO2) === 'IN';
 
   const handleSavePersonal = async (e) => {
     e.preventDefault();
@@ -210,6 +216,28 @@ export default function CandidateSimplifiedProfile({
       setPersonalFeedback({ type: 'error', text: phoneCheck.error });
       return;
     }
+    const trimmedState = String(personalForm.state || '').trim();
+    const trimmedPin = String(personalForm.pinCode || '').trim();
+    if (!trimmedState) {
+      setPersonalFeedback({
+        type: 'error',
+        text: isIndiaProfile ? 'Please select your state.' : 'Please enter your state or region.',
+      });
+      return;
+    }
+    if (isIndiaProfile) {
+      const pinErr = validatePin(trimmedPin, t);
+      if (pinErr) {
+        setPersonalFeedback({ type: 'error', text: pinErr });
+        return;
+      }
+    } else if (!trimmedPin || !/^[A-Za-z0-9\s-]{3,12}$/.test(trimmedPin)) {
+      setPersonalFeedback({
+        type: 'error',
+        text: 'Please enter a valid postal code (3–12 letters or digits).',
+      });
+      return;
+    }
     if (
       personalForm.preferredIndustry === INDUSTRY_OTHER_VALUE &&
       !String(personalForm.customIndustry || '').trim()
@@ -227,9 +255,9 @@ export default function CandidateSimplifiedProfile({
       nationalMobile: phoneCheck.nationalNumber,
       mobileE164: phoneCheck.e164,
       mobile: phoneCheck.e164,
-      state: personalForm.state,
-      city: personalForm.city,
-      pinCode: personalForm.pinCode,
+      state: trimmedState,
+      city: String(personalForm.city || '').trim(),
+      pinCode: trimmedPin,
       education: personalForm.education,
       workPreference: personalForm.workPreference,
       preferredIndustry: personalForm.preferredIndustry,
@@ -334,8 +362,11 @@ export default function CandidateSimplifiedProfile({
       setSecurityFeedback({ type: 'error', text: 'Enter your current password.' });
       return;
     }
-    if (pwForm.newPassword !== pwForm.confirmPassword) {
-      setSecurityFeedback({ type: 'error', text: 'New password and confirm password do not match.' });
+    const newPwErr = validateStrongPassword(pwForm.newPassword, t);
+    const confirmPwErr = validateConfirmPassword(pwForm.newPassword, pwForm.confirmPassword, t);
+    setPwFieldErrors({ newPassword: newPwErr, confirmPassword: confirmPwErr });
+    if (newPwErr || confirmPwErr) {
+      setSecurityFeedback({ type: 'error', text: newPwErr || confirmPwErr });
       return;
     }
     setChangingPw(true);
@@ -345,6 +376,7 @@ export default function CandidateSimplifiedProfile({
         newPassword: pwForm.newPassword,
       });
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPwFieldErrors({});
       setSecurityFeedback({
         type: 'success',
         text: 'Your password has been updated securely via Firebase Authentication.',
@@ -511,7 +543,11 @@ export default function CandidateSimplifiedProfile({
                     countryCode={personalForm.countryCode}
                     nationalNumber={personalForm.nationalMobile}
                     onCountryChange={(iso2) =>
-                      setPersonalForm((prev) => ({ ...prev, countryCode: iso2 }))
+                      setPersonalForm((prev) => ({
+                        ...prev,
+                        countryCode: iso2,
+                        state: prev.countryCode !== iso2 ? '' : prev.state,
+                      }))
                     }
                     onNumberChange={(val) =>
                       setPersonalForm((prev) => ({ ...prev, nationalMobile: val }))
@@ -525,13 +561,23 @@ export default function CandidateSimplifiedProfile({
                   disabled
                 />
               )}
-              <FormSelect
-                label="State"
-                options={INDIAN_STATES}
-                value={personalForm.state}
-                disabled={!editingPersonal}
-                onChange={(e) => setPersonalForm({ ...personalForm, state: e.target.value })}
-              />
+              {isIndiaProfile ? (
+                <FormSelect
+                  label="State"
+                  options={INDIAN_STATES}
+                  value={personalForm.state}
+                  disabled={!editingPersonal}
+                  onChange={(e) => setPersonalForm({ ...personalForm, state: e.target.value })}
+                />
+              ) : (
+                <FormInput
+                  label="State / Region"
+                  value={personalForm.state}
+                  disabled={!editingPersonal}
+                  placeholder="Enter state, province, or region"
+                  onChange={(e) => setPersonalForm({ ...personalForm, state: e.target.value })}
+                />
+              )}
               <FormInput
                 label="City"
                 value={personalForm.city}
@@ -539,12 +585,19 @@ export default function CandidateSimplifiedProfile({
                 onChange={(e) => setPersonalForm({ ...personalForm, city: e.target.value })}
               />
               <FormInput
-                label="PIN Code"
-                maxLength={6}
+                label={isIndiaProfile ? 'PIN Code' : 'Postal / ZIP Code'}
+                inputMode={isIndiaProfile ? 'numeric' : 'text'}
+                maxLength={isIndiaProfile ? 6 : 12}
                 value={personalForm.pinCode}
                 disabled={!editingPersonal}
+                placeholder={isIndiaProfile ? '6-digit PIN code' : '3–12 character postal code'}
                 onChange={(e) =>
-                  setPersonalForm({ ...personalForm, pinCode: e.target.value.replace(/\D/g, '') })
+                  setPersonalForm({
+                    ...personalForm,
+                    pinCode: isIndiaProfile
+                      ? e.target.value.replace(/\D/g, '').slice(0, 6)
+                      : e.target.value.slice(0, 12),
+                  })
                 }
               />
               <FormSelect
@@ -960,51 +1013,79 @@ export default function CandidateSimplifiedProfile({
             </div>
           )}
 
-          <form onSubmit={handleChangePassword} className="mt-4 space-y-4">
-            {[
-              { id: 'cand-cur-pw', key: 'currentPassword', toggleKey: 'current', label: 'Current Password', ac: 'current-password' },
-              { id: 'cand-new-pw', key: 'newPassword', toggleKey: 'next', label: 'New Password', ac: 'new-password' },
-              { id: 'cand-cnf-pw', key: 'confirmPassword', toggleKey: 'confirm', label: 'Confirm New Password', ac: 'new-password' },
-            ].map((field) => (
-              <div key={field.id}>
-                <label htmlFor={field.id} className="mb-1 block text-xs font-semibold text-[#16324F]">
-                  {field.label}
-                </label>
-                <div className="relative">
-                  <input
-                    id={field.id}
-                    type={showPw[field.toggleKey] ? 'text' : 'password'}
-                    autoComplete={field.ac}
-                    value={pwForm[field.key]}
-                    onChange={(e) => setPwForm({ ...pwForm, [field.key]: e.target.value })}
-                    className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2.5 pr-10 text-sm text-[#16324F] focus:border-[#159BD7] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPw((prev) => ({ ...prev, [field.toggleKey]: !prev[field.toggleKey] }))}
-                    aria-label={showPw[field.toggleKey] ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#16324F]"
-                  >
-                    {showPw[field.toggleKey] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
+          <form onSubmit={handleChangePassword} noValidate className="mt-4 space-y-4">
+            <div>
+              <label htmlFor="cand-cur-pw" className="mb-1 block text-xs font-semibold text-[#16324F]">
+                Current Password
+              </label>
+              <div className="relative">
+                <input
+                  id="cand-cur-pw"
+                  type={showCurrentPw ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={pwForm.currentPassword}
+                  onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                  className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3.5 py-2.5 pr-10 text-sm text-[#16324F] focus:border-[#159BD7] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPw((prev) => !prev)}
+                  aria-label={showCurrentPw ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#16324F]"
+                >
+                  {showCurrentPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
-            ))}
+            </div>
 
-            {pwForm.newPassword && (
-              <div className="rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#64748B]">Password Strength</span>
-                  <span className="font-bold text-[#16324F]">{pwStrength.label}</span>
-                </div>
-                <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-200">
-                  <div
-                    className="h-full rounded-full bg-[#159BD7] transition-all"
-                    style={{ width: `${(pwStrength.score / 5) * 100}%` }}
-                  />
-                </div>
-              </div>
-            )}
+            <PasswordField
+              id="cand-new-pw"
+              label="New Password"
+              value={pwForm.newPassword}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPwForm((prev) => ({ ...prev, newPassword: val }));
+                setPwFieldErrors((prev) => ({
+                  ...prev,
+                  newPassword: validateStrongPassword(val, t),
+                  ...(pwForm.confirmPassword
+                    ? { confirmPassword: validateConfirmPassword(val, pwForm.confirmPassword, t) }
+                    : {}),
+                }));
+              }}
+              onBlur={() =>
+                setPwFieldErrors((prev) => ({
+                  ...prev,
+                  newPassword: validateStrongPassword(pwForm.newPassword, t),
+                }))
+              }
+              error={pwFieldErrors.newPassword}
+              showChecklist
+              t={t}
+            />
+
+            <PasswordField
+              id="cand-cnf-pw"
+              label="Confirm New Password"
+              value={pwForm.confirmPassword}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPwForm((prev) => ({ ...prev, confirmPassword: val }));
+                setPwFieldErrors((prev) => ({
+                  ...prev,
+                  confirmPassword: validateConfirmPassword(pwForm.newPassword, val, t),
+                }));
+              }}
+              onBlur={() =>
+                setPwFieldErrors((prev) => ({
+                  ...prev,
+                  confirmPassword: validateConfirmPassword(pwForm.newPassword, pwForm.confirmPassword, t),
+                }))
+              }
+              error={pwFieldErrors.confirmPassword}
+              placeholder="Re-enter new password"
+              t={t}
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button

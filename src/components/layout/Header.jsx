@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { label: 'Solutions', to: '/solutions', hasDropdown: true },
   { label: 'Industries', to: '/industries' },
   { label: 'How It Works', to: '/how-it-works' },
+  { label: 'Pricing', to: '/pricing' },
   { label: 'Careers', to: '/careers' },
   { label: 'Contact', to: '/contact' },
 ];

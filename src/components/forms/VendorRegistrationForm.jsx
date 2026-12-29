@@ -10,20 +10,26 @@ import {
 } from 'lucide-react';
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
+import InternationalPhoneInput from '../common/InternationalPhoneInput';
 import {
   GuidedStepHeader,
   PasswordField,
   ReviewSectionCard,
 } from '../auth/GuidedStepHeader';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
+import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import {
+  formatCandidatePhoneDisplay,
+  validateInternationalMobile,
+} from '../../utils/phoneValidation';
 import {
   runValidators,
   validateConfirmPassword,
   validateEmail,
-  validateMobile,
-  validatePassword,
   validateRequired,
+  validateStrongPassword,
 } from '../../utils/validation';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { submitVendorApplication } from '../../services/vendorApplicationService';
 
@@ -49,7 +55,9 @@ const VENDOR_STEPS = [
 ];
 
 export default function VendorRegistrationForm() {
+  const { t } = useCandidateLanguage();
   const [step, setStep] = useState(1);
+  const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -58,7 +66,8 @@ export default function VendorRegistrationForm() {
   const [vendor, setVendor] = useState({
     ownerName: '',
     email: '',
-    mobile: '',
+    countryCode: DEFAULT_COUNTRY_ISO2,
+    nationalMobile: '',
     password: '',
     confirmPassword: '',
     businessName: '',
@@ -71,6 +80,25 @@ export default function VendorRegistrationForm() {
     terms: false,
   });
 
+  const isIndiaVendor = (vendor.countryCode || DEFAULT_COUNTRY_ISO2) === 'IN';
+
+  const formattedReviewPhone = (() => {
+    const check = validateInternationalMobile({
+      countryCode: vendor.countryCode,
+      nationalNumber: vendor.nationalMobile,
+      t,
+    });
+    if (check.valid) {
+      return formatCandidatePhoneDisplay({
+        dialCode: check.dialCode,
+        nationalMobile: check.nationalNumber,
+        mobileE164: check.e164,
+      });
+    }
+    const c = getCountryByIso2(vendor.countryCode);
+    return `${c?.dialCode || '+91'} ${vendor.nationalMobile}`.trim();
+  })();
+
   const updateField = (key, value) => {
     setVendor((prev) => ({ ...prev, [key]: value }));
     if (errors[key]) {
@@ -80,23 +108,113 @@ export default function VendorRegistrationForm() {
         return next;
       });
     }
+    if (key === 'password') {
+      const pwErr = validateStrongPassword(value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.password || value.length > 0) {
+          if (pwErr) next.password = pwErr;
+          else delete next.password;
+        }
+        if (vendor.confirmPassword) {
+          const confirmErr = validateConfirmPassword(value, vendor.confirmPassword, t);
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    } else if (key === 'confirmPassword') {
+      const confirmErr = validateConfirmPassword(vendor.password, value, t);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (touched.confirmPassword || value.length > 0) {
+          if (confirmErr) next.confirmPassword = confirmErr;
+          else delete next.confirmPassword;
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleCountryChange = (iso2) => {
+    setVendor((prev) => ({
+      ...prev,
+      countryCode: iso2,
+      state: prev.countryCode !== iso2 ? '' : prev.state,
+    }));
+    if (vendor.nationalMobile.trim()) {
+      const check = validateInternationalMobile({
+        countryCode: iso2,
+        nationalNumber: vendor.nationalMobile,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    } else if (errors.mobile) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next.mobile;
+        return next;
+      });
+    }
+  };
+
+  const handleNationalMobileChange = (val) => {
+    setVendor((prev) => ({ ...prev, nationalMobile: val }));
+    if (touched.mobile || errors.mobile) {
+      const check = validateInternationalMobile({
+        countryCode: vendor.countryCode,
+        nationalNumber: val,
+        t,
+      });
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (check.valid) delete next.mobile;
+        else next.mobile = check.error;
+        return next;
+      });
+    }
+  };
+
+  const handleMobileBlur = () => {
+    setTouched((prev) => ({ ...prev, mobile: true }));
+    const check = validateInternationalMobile({
+      countryCode: vendor.countryCode,
+      nationalNumber: vendor.nationalMobile,
+      t,
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (check.valid) delete next.mobile;
+      else next.mobile = check.error;
+      return next;
+    });
   };
 
   const validateStep = (targetStep) => {
     if (targetStep === 1) {
+      const phoneCheck = validateInternationalMobile({
+        countryCode: vendor.countryCode,
+        nationalNumber: vendor.nationalMobile,
+        t,
+      });
       return runValidators({
         ownerName: validateRequired(vendor.ownerName, 'Contact Person / Owner Name'),
-        email: validateEmail(vendor.email),
-        mobile: validateMobile(vendor.mobile),
-        password: validatePassword(vendor.password),
-        confirmPassword: validateConfirmPassword(vendor.password, vendor.confirmPassword),
+        email: validateEmail(vendor.email, t),
+        mobile: phoneCheck.valid ? '' : phoneCheck.error,
+        password: validateStrongPassword(vendor.password, t),
+        confirmPassword: validateConfirmPassword(vendor.password, vendor.confirmPassword, t),
       });
     }
     if (targetStep === 2) {
       return runValidators({
         businessName: validateRequired(vendor.businessName, 'Business / Agency Name'),
         businessType: validateRequired(vendor.businessType, 'Business Type'),
-        state: validateRequired(vendor.state, 'State'),
+        state: validateRequired(vendor.state, isIndiaVendor ? 'State' : 'State / Region'),
         city: validateRequired(vendor.city, 'City'),
       });
     }
@@ -157,9 +275,18 @@ export default function VendorRegistrationForm() {
       return;
     }
 
+    const phoneCheck = validateInternationalMobile({
+      countryCode: vendor.countryCode,
+      nationalNumber: vendor.nationalMobile,
+      t,
+    });
+
     setSubmitting(true);
     try {
-      const result = await submitVendorApplication(vendor);
+      const result = await submitVendorApplication({
+        ...vendor,
+        mobile: phoneCheck.e164 || vendor.nationalMobile.trim(),
+      });
       setConfirmation({
         applicationRef: result.applicationRef,
         businessName: vendor.businessName.trim(),
@@ -213,7 +340,7 @@ export default function VendorRegistrationForm() {
               <span className="text-[#64748B]">Official Confirmation Email</span>
               <span className="font-semibold text-[#16324F]">
                 {confirmation.emailResult.delivered
-                  ? 'Sent from admin@futurezar.ai'
+                  ? 'Sent by FutureZar Operations'
                   : 'Queued (Pending email provider setup)'}
               </span>
             </div>
@@ -274,16 +401,16 @@ export default function VendorRegistrationForm() {
                 error={errors.ownerName}
                 placeholder="Proprietor / Director name"
               />
-              <FormInput
+              <InternationalPhoneInput
                 id="vend-mobile"
                 label="Mobile Number"
-                type="tel"
-                inputMode="numeric"
                 required
-                value={vendor.mobile}
-                onChange={(e) => updateField('mobile', e.target.value)}
+                countryCode={vendor.countryCode}
+                nationalNumber={vendor.nationalMobile}
+                onCountryChange={handleCountryChange}
+                onNumberChange={handleNationalMobileChange}
+                onBlur={handleMobileBlur}
                 error={errors.mobile}
-                placeholder="10-digit mobile number"
               />
               <FormInput
                 id="vend-email"
@@ -301,16 +428,38 @@ export default function VendorRegistrationForm() {
                 label="Password"
                 value={vendor.password}
                 onChange={(e) => updateField('password', e.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, password: true }));
+                  const pwErr = validateStrongPassword(vendor.password, t);
+                  setErrors((prev) => {
+                    const next = { ...prev };
+                    if (pwErr) next.password = pwErr;
+                    else delete next.password;
+                    return next;
+                  });
+                }}
                 error={errors.password}
-                showStrength
+                showChecklist
+                t={t}
               />
               <PasswordField
                 id="vend-confirm-password"
                 label="Confirm Password"
                 value={vendor.confirmPassword}
                 onChange={(e) => updateField('confirmPassword', e.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, confirmPassword: true }));
+                  const confirmErr = validateConfirmPassword(vendor.password, vendor.confirmPassword, t);
+                  setErrors((prev) => {
+                    const next = { ...prev };
+                    if (confirmErr) next.confirmPassword = confirmErr;
+                    else delete next.confirmPassword;
+                    return next;
+                  });
+                }}
                 error={errors.confirmPassword}
                 placeholder="Re-enter password"
+                t={t}
               />
             </div>
           </div>
@@ -352,16 +501,28 @@ export default function VendorRegistrationForm() {
                 onChange={(e) => updateField('gstNumber', e.target.value.toUpperCase())}
                 placeholder="15-character GSTIN (optional)"
               />
-              <FormSelect
-                id="vend-state"
-                label="State"
-                required
-                placeholder="Select state"
-                options={INDIAN_STATES}
-                value={vendor.state}
-                onChange={(e) => updateField('state', e.target.value)}
-                error={errors.state}
-              />
+              {isIndiaVendor ? (
+                <FormSelect
+                  id="vend-state"
+                  label="State"
+                  required
+                  placeholder="Select state"
+                  options={INDIAN_STATES}
+                  value={vendor.state}
+                  onChange={(e) => updateField('state', e.target.value)}
+                  error={errors.state}
+                />
+              ) : (
+                <FormInput
+                  id="vend-state"
+                  label="State / Region"
+                  required
+                  value={vendor.state}
+                  onChange={(e) => updateField('state', e.target.value)}
+                  error={errors.state}
+                  placeholder="State, province, or region"
+                />
+              )}
               <FormInput
                 id="vend-city"
                 label="City"
@@ -422,7 +583,7 @@ export default function VendorRegistrationForm() {
               onEdit={() => jumpToStep(1)}
               items={[
                 { label: 'Contact Person / Owner', value: vendor.ownerName },
-                { label: 'Mobile Number', value: vendor.mobile },
+                { label: 'Mobile Number', value: formattedReviewPhone },
                 { label: 'Business Email', value: vendor.email, fullWidth: true },
               ]}
             />

@@ -11,15 +11,20 @@ import Button from '../../components/common/Button';
 import { PasswordField } from '../../components/auth/GuidedStepHeader';
 import {
   confirmPasswordResetWithCode,
-  evaluatePasswordStrength,
   mapAuthError,
   verifyPasswordResetActionCode,
 } from '../../lib/firebaseAuth';
+import {
+  validateConfirmPassword,
+  validateStrongPassword,
+} from '../../utils/validation';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 export default function ResetPasswordPage() {
   useDocumentTitle('Set New Password — FutureZar');
   const navigate = useNavigate();
+  const { dir, t } = useCandidateLanguage();
   const [searchParams] = useSearchParams();
   const oobCode = searchParams.get('oobCode');
   const mode = searchParams.get('mode');
@@ -27,11 +32,10 @@ export default function ResetPasswordPage() {
   const [stage, setStage] = useState(oobCode ? 'verifying' : 'invalid'); // verifying | form | success | invalid
   const [targetEmail, setTargetEmail] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
-  const strength = evaluatePasswordStrength(newPassword);
 
   useEffect(() => {
     if (!oobCode || (mode && mode !== 'resetPassword')) {
@@ -65,14 +69,11 @@ export default function ResetPasswordPage() {
     e.preventDefault();
     setErrorMessage('');
 
-    if (!strength.isStrongEnough) {
-      setErrorMessage(
-        'Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number.'
-      );
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setErrorMessage('New password and confirmation do not match.');
+    const pwErr = validateStrongPassword(newPassword, t);
+    const confirmErr = validateConfirmPassword(newPassword, confirmPassword, t);
+    setFieldErrors({ newPassword: pwErr, confirmPassword: confirmErr });
+    if (pwErr || confirmErr) {
+      setErrorMessage(pwErr || confirmErr);
       return;
     }
 
@@ -81,6 +82,7 @@ export default function ResetPasswordPage() {
       await confirmPasswordResetWithCode({ oobCode, newPassword });
       setNewPassword('');
       setConfirmPassword('');
+      setFieldErrors({});
       setStage('success');
     } catch (err) {
       setErrorMessage(mapAuthError(err));
@@ -90,7 +92,7 @@ export default function ResetPasswordPage() {
   };
 
   return (
-    <div className="mx-auto max-w-md">
+    <div dir={dir} className="mx-auto max-w-md">
       <div className="fz-auth-glass-card rounded-3xl p-6 sm:p-8">
         {stage === 'verifying' && (
           <div className="py-8 text-center">
@@ -174,20 +176,51 @@ export default function ResetPasswordPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
               <PasswordField
                 id="reset-new-pw"
                 label="New Password"
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                showStrength
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewPassword(val);
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    newPassword: validateStrongPassword(val, t),
+                    ...(confirmPassword ? { confirmPassword: validateConfirmPassword(val, confirmPassword, t) } : {}),
+                  }));
+                }}
+                onBlur={() =>
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    newPassword: validateStrongPassword(newPassword, t),
+                  }))
+                }
+                error={fieldErrors.newPassword}
+                showChecklist
+                t={t}
               />
               <PasswordField
                 id="reset-confirm-pw"
                 label="Confirm New Password"
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setConfirmPassword(val);
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    confirmPassword: validateConfirmPassword(newPassword, val, t),
+                  }));
+                }}
+                onBlur={() =>
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    confirmPassword: validateConfirmPassword(newPassword, confirmPassword, t),
+                  }))
+                }
+                error={fieldErrors.confirmPassword}
                 placeholder="Re-enter new password"
+                t={t}
               />
               <Button type="submit" variant="cta" size="lg" className="w-full" disabled={submitting}>
                 {submitting ? (

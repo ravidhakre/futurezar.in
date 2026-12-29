@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
-import { Building2, CheckCircle2, Clock, Globe, Mail, MapPin, Send } from 'lucide-react';
+import { Building2, CheckCircle2, Clock, Globe, Loader2, Mail, MapPin, Send } from 'lucide-react';
 import Button from '../../components/common/Button';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import { runValidators, validateEmail, validateMobile, validateRequired } from '../../utils/validation';
+import { PUBLIC_CONTACT_EMAIL } from '../../config/publicSiteConfig';
+import { submitPublicContactInquiry } from '../../services/emailGatewayService';
+import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 const INQUIRY_TYPES = [
@@ -14,6 +17,7 @@ const INQUIRY_TYPES = [
 
 export default function ContactPage() {
   useDocumentTitle('Contact Us');
+  const { language } = useCandidateLanguage();
   const [form, setForm] = useState({
     fullName: '',
     email: '',
@@ -21,11 +25,13 @@ export default function ContactPage() {
     organization: '',
     inquiryType: '',
     message: '',
+    website: '', // honeypot field
   });
   const [errors, setErrors] = useState({});
-  const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitOutcome, setSubmitOutcome] = useState(null);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const errs = runValidators({
       fullName: validateRequired(form.fullName, 'Full Name'),
@@ -35,8 +41,28 @@ export default function ContactPage() {
       message: validateRequired(form.message, 'Message'),
     });
     setErrors(errs);
-    if (Object.keys(errs).length === 0) {
-      setSubmitted(true);
+    if (Object.keys(errs).length > 0) return;
+
+    setSubmitting(true);
+    try {
+      const res = await submitPublicContactInquiry({
+        fullName: form.fullName.trim(),
+        email: form.email.trim(),
+        mobile: form.mobile.trim(),
+        organization: form.organization.trim(),
+        inquiryType: form.inquiryType,
+        message: form.message.trim(),
+        language: language === 'hi' ? 'hi' : 'en',
+        website: form.website,
+      });
+      setSubmitOutcome({
+        delivered: Boolean(res?.delivered),
+        inquiryRef: res?.inquiryRef || '',
+        status: res?.status || 'UNAVAILABLE',
+        message: res?.message || '',
+      });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -70,10 +96,16 @@ export default function ContactPage() {
                     <Mail className="h-5 w-5" />
                   </div>
                   <div>
-                    <div className="font-semibold text-[#16324F]">Email Desks</div>
-                    <div className="text-[#64748B]">General: contact@futurezar.ai</div>
-                    <div className="text-[#64748B]">Enterprise: corporate@futurezar.ai</div>
-                    <div className="text-[#64748B]">Operations &amp; Vendors: admin@futurezar.ai</div>
+                    <div className="font-semibold text-[#16324F]">Official Contact Email</div>
+                    <a
+                      href={`mailto:${PUBLIC_CONTACT_EMAIL}`}
+                      className="text-[#159BD7] hover:underline"
+                    >
+                      {PUBLIC_CONTACT_EMAIL}
+                    </a>
+                    <div className="mt-0.5 text-xs text-[#64748B]">
+                      General, Enterprise, Partnership &amp; Support Enquiries
+                    </div>
                   </div>
                 </div>
 
@@ -140,27 +172,50 @@ export default function ContactPage() {
           {/* Contact Form */}
           <div className="lg:col-span-7">
             <div className="rounded-3xl border border-[#E5EAF0] bg-white p-6 sm:p-8 shadow-card">
-              {submitted ? (
+              {submitOutcome ? (
                 <div className="py-10 text-center">
                   <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
                     <CheckCircle2 className="h-7 w-7" />
                   </div>
                   <h3 className="mt-4 font-display text-2xl font-bold text-[#16324F]">
-                    Online Inquiry Dispatch Pending Activation
+                    {submitOutcome.delivered
+                      ? 'Inquiry Submitted Successfully'
+                      : 'Online Inquiry Dispatch Pending Activation'}
                   </h3>
-                  <p className="mx-auto mt-2 max-w-md text-sm text-[#64748B]">
-                    Thank you, <strong>{form.fullName}</strong>. Your inquiry under <strong>{form.inquiryType}</strong> passed validation, but automated email delivery is currently pending activation. Please email our team directly at{' '}
-                    <a href="mailto:contact@futurezar.ai" className="font-semibold text-[#159BD7] underline">
-                      contact@futurezar.ai
-                    </a>{' '}
-                    for an immediate response.
+                  {submitOutcome.inquiryRef && (
+                    <div className="mt-2 inline-flex rounded-full border border-[#159BD7]/25 bg-[#EAF7FF] px-3 py-1 font-mono text-xs font-bold text-[#0E76A8]">
+                      Ref: {submitOutcome.inquiryRef}
+                    </div>
+                  )}
+                  <p className="mx-auto mt-3 max-w-md text-sm text-[#64748B]">
+                    {submitOutcome.delivered ? (
+                      <>
+                        Thank you, <strong>{form.fullName}</strong>. Your inquiry under <strong>{form.inquiryType}</strong> has been sent to our team and a confirmation email has been dispatched to your inbox.
+                      </>
+                    ) : (
+                      <>
+                        Thank you, <strong>{form.fullName}</strong>. {submitOutcome.message || 'Automated email delivery is currently pending activation.'} Please email our team directly at{' '}
+                        <a href={`mailto:${PUBLIC_CONTACT_EMAIL}`} className="font-semibold text-[#159BD7] underline">
+                          {PUBLIC_CONTACT_EMAIL}
+                        </a>{' '}
+                        for an immediate response.
+                      </>
+                    )}
                   </p>
                   <Button
                     variant="primary"
                     className="mt-6"
                     onClick={() => {
-                      setSubmitted(false);
-                      setForm({ fullName: '', email: '', mobile: '', organization: '', inquiryType: '', message: '' });
+                      setSubmitOutcome(null);
+                      setForm({
+                        fullName: '',
+                        email: '',
+                        mobile: '',
+                        organization: '',
+                        inquiryType: '',
+                        message: '',
+                        website: '',
+                      });
                     }}
                   >
                     Return to Contact Form
@@ -174,6 +229,16 @@ export default function ContactPage() {
                   </p>
 
                   <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+                    <input
+                      type="text"
+                      name="website"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      aria-hidden="true"
+                      value={form.website}
+                      onChange={(e) => setForm({ ...form, website: e.target.value })}
+                      className="hidden"
+                    />
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <FormInput
                         label="Full Name"
@@ -232,8 +297,16 @@ export default function ContactPage() {
                     />
 
                     <div className="pt-2">
-                      <Button type="submit" variant="cta" size="lg" className="w-full sm:w-auto">
-                        <Send className="h-4 w-4" /> Submit Demo Enquiry
+                      <Button type="submit" variant="cta" size="lg" className="w-full sm:w-auto" disabled={submitting}>
+                        {submitting ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" /> Sending Inquiry...
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-4 w-4" /> Submit Inquiry
+                          </>
+                        )}
                       </Button>
                     </div>
                   </form>

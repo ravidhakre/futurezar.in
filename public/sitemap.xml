@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://www.futurezar.ai/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
+  <url><loc>https://www.futurezar.ai/solutions</loc><changefreq>monthly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.futurezar.ai/pricing</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.futurezar.ai/careers</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.futurezar.ai/industries</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://www.futurezar.ai/how-it-works</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://www.futurezar.ai/corporate</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://www.futurezar.ai/become-a-vendor</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://www.futurezar.ai/about</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://www.futurezar.ai/contact</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://www.futurezar.ai/faqs</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://www.futurezar.ai/data-protection</loc><changefreq>yearly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://www.futurezar.ai/privacy-policy</loc><changefreq>yearly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://www.futurezar.ai/terms-and-conditions</loc><changefreq>yearly</changefreq><priority>0.5</priority></url>
+</urlset>
