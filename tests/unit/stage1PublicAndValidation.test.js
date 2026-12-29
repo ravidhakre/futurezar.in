@@ -15,6 +15,8 @@ import {
   PUBLIC_SOCIAL_PLATFORMS,
   resolveConfiguredSocialUrl,
 } from '../../src/config/publicSiteConfig';
+import { COUNTRIES } from '../../src/data/countries';
+import { getStatesForCountry } from '../../src/data/countryStates';
 import {
   PRICING_DATASET_CATEGORIES,
   PRICING_HOUR_BANDS,
@@ -216,5 +218,27 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     expect(howItWorksSrc).toContain('Manage Your Team');
     expect(howItWorksSrc).not.toContain('Manage Shifts & Attendance');
     expect(howItWorksSrc).not.toContain('/vendor/dashboard');
+  });
+
+  it('provides country-dependent state lists for all 45 countries and wires Country + State selection in Candidate & Vendor registration', () => {
+    expect(COUNTRIES.length).toBeGreaterThanOrEqual(45);
+    for (const c of COUNTRIES) {
+      const states = getStatesForCountry(c.iso2);
+      expect(states.length, `Missing states list for ${c.iso2} (${c.name})`).toBeGreaterThanOrEqual(4);
+    }
+    expect(getStatesForCountry('IN')).toContain('Maharashtra');
+    expect(getStatesForCountry('US')).toContain('California');
+    expect(getStatesForCountry('AE')).toContain('Dubai');
+    expect(getStatesForCountry('GB')).toContain('Scotland');
+    expect(getStatesForCountry('CA')).toContain('Ontario');
+
+    const candSrc = readSrc('src/components/forms/CandidateRegistrationForm.jsx');
+    const vendSrc = readSrc('src/components/forms/VendorRegistrationForm.jsx');
+    for (const src of [candSrc, vendSrc]) {
+      expect(src).toContain('locationCountryCode');
+      expect(src).toContain('locationCountryOverridden');
+      expect(src).toContain('getStatesForCountry');
+      expect(src).toContain('handleLocationCountryChange');
+    }
   });
 });

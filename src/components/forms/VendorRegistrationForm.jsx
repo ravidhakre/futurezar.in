@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -11,13 +11,15 @@ import {
 import Button from '../common/Button';
 import { FormCheckbox, FormInput, FormSelect } from '../common/FormControls';
 import InternationalPhoneInput from '../common/InternationalPhoneInput';
+import SearchableSelect from '../common/SearchableSelect';
 import {
   GuidedStepHeader,
   PasswordField,
   ReviewSectionCard,
 } from '../auth/GuidedStepHeader';
-import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
-import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { INDUSTRIES } from '../../data/mock/websiteData';
+import { COUNTRIES, DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { getStatesForCountry } from '../../data/countryStates';
 import {
   formatCandidatePhoneDisplay,
   validateInternationalMobile,
@@ -67,6 +69,7 @@ export default function VendorRegistrationForm() {
     ownerName: '',
     email: '',
     countryCode: DEFAULT_COUNTRY_ISO2,
+    locationCountryCode: DEFAULT_COUNTRY_ISO2,
     nationalMobile: '',
     password: '',
     confirmPassword: '',
@@ -79,8 +82,21 @@ export default function VendorRegistrationForm() {
     industryExperience: '',
     terms: false,
   });
+  const [locationCountryOverridden, setLocationCountryOverridden] = useState(false);
 
-  const isIndiaVendor = (vendor.countryCode || DEFAULT_COUNTRY_ISO2) === 'IN';
+  const selectedLocationCountry = useMemo(
+    () => getCountryByIso2(vendor.locationCountryCode || vendor.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
+    [vendor.locationCountryCode, vendor.countryCode]
+  );
+  const isIndiaVendor = selectedLocationCountry.iso2 === 'IN';
+  const countrySelectOptions = useMemo(
+    () => COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+    []
+  );
+  const availableLocationStates = useMemo(
+    () => getStatesForCountry(selectedLocationCountry.iso2),
+    [selectedLocationCountry.iso2]
+  );
 
   const formattedReviewPhone = (() => {
     const check = validateInternationalMobile({
@@ -137,11 +153,17 @@ export default function VendorRegistrationForm() {
   };
 
   const handleCountryChange = (iso2) => {
-    setVendor((prev) => ({
-      ...prev,
-      countryCode: iso2,
-      state: prev.countryCode !== iso2 ? '' : prev.state,
-    }));
+    setVendor((prev) => {
+      const syncLocation = !locationCountryOverridden;
+      const nextLocationCountry = syncLocation ? iso2 : prev.locationCountryCode;
+      const locationChanged = prev.locationCountryCode !== nextLocationCountry;
+      return {
+        ...prev,
+        countryCode: iso2,
+        locationCountryCode: nextLocationCountry,
+        state: locationChanged ? '' : prev.state,
+      };
+    });
     if (vendor.nationalMobile.trim()) {
       const check = validateInternationalMobile({
         countryCode: iso2,
@@ -161,6 +183,21 @@ export default function VendorRegistrationForm() {
         return next;
       });
     }
+  };
+
+  const handleLocationCountryChange = (iso2) => {
+    setLocationCountryOverridden(true);
+    setVendor((prev) => ({
+      ...prev,
+      locationCountryCode: iso2,
+      state: prev.locationCountryCode !== iso2 ? '' : prev.state,
+    }));
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next.locationCountryCode;
+      delete next.state;
+      return next;
+    });
   };
 
   const handleNationalMobileChange = (val) => {
@@ -285,6 +322,8 @@ export default function VendorRegistrationForm() {
     try {
       const result = await submitVendorApplication({
         ...vendor,
+        country: selectedLocationCountry?.name || 'India',
+        locationCountryCode: selectedLocationCountry?.iso2 || DEFAULT_COUNTRY_ISO2,
         mobile: phoneCheck.e164 || vendor.nationalMobile.trim(),
       });
       setConfirmation({
@@ -501,15 +540,27 @@ export default function VendorRegistrationForm() {
                 onChange={(e) => updateField('gstNumber', e.target.value.toUpperCase())}
                 placeholder="15-character GSTIN (optional)"
               />
-              {isIndiaVendor ? (
-                <FormSelect
+              <SearchableSelect
+                id="vend-location-country"
+                label="Country"
+                required
+                options={countrySelectOptions}
+                value={selectedLocationCountry.iso2}
+                onChange={handleLocationCountryChange}
+                placeholder="Select country"
+                searchPlaceholder="Search country (India, USA, UK, UAE...)"
+                error={errors.locationCountryCode}
+              />
+              {availableLocationStates.length > 0 ? (
+                <SearchableSelect
                   id="vend-state"
-                  label="State"
+                  label={isIndiaVendor ? 'State' : 'State / Region'}
                   required
-                  placeholder="Select state"
-                  options={INDIAN_STATES}
+                  options={availableLocationStates}
                   value={vendor.state}
-                  onChange={(e) => updateField('state', e.target.value)}
+                  onChange={(val) => updateField('state', val)}
+                  placeholder={`Select state / region (${selectedLocationCountry.name})`}
+                  searchPlaceholder={`Search state in ${selectedLocationCountry.name}...`}
                   error={errors.state}
                 />
               ) : (
@@ -527,6 +578,7 @@ export default function VendorRegistrationForm() {
                 id="vend-city"
                 label="City"
                 required
+                className="sm:col-span-2"
                 value={vendor.city}
                 onChange={(e) => updateField('city', e.target.value)}
                 error={errors.city}
@@ -595,7 +647,7 @@ export default function VendorRegistrationForm() {
                 { label: 'Business / Agency Name', value: vendor.businessName },
                 { label: 'Business Type', value: vendor.businessType },
                 { label: 'GST Number', value: vendor.gstNumber || 'Not provided' },
-                { label: 'Location', value: `${vendor.city}, ${vendor.state}` },
+                { label: 'Location', value: `${vendor.city}, ${vendor.state}, ${selectedLocationCountry?.name || 'India'}` },
               ]}
             />
 

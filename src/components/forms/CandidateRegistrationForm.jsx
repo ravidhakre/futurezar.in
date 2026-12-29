@@ -32,7 +32,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
-import { DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { COUNTRIES, DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { getStatesForCountry } from '../../data/countryStates';
 import {
   DEFAULT_PORTAL_LANGUAGE,
   formatLanguageOptionLabel,
@@ -111,6 +112,7 @@ const INITIAL_CANDIDATE = {
   fullName: '',
   email: '',
   countryCode: DEFAULT_COUNTRY_ISO2,
+  locationCountryCode: DEFAULT_COUNTRY_ISO2,
   nationalMobile: '',
   password: '',
   confirmPassword: '',
@@ -143,6 +145,7 @@ export default function CandidateRegistrationForm() {
     ...INITIAL_CANDIDATE,
     preferredLanguage: normalizePortalLanguageCode(language || DEFAULT_PORTAL_LANGUAGE),
   }));
+  const [locationCountryOverridden, setLocationCountryOverridden] = useState(false);
   const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
   const [authError, setAuthError] = useState('');
@@ -174,7 +177,19 @@ export default function CandidateRegistrationForm() {
     () => getCountryByIso2(form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
     [form.countryCode]
   );
-  const isIndiaCountry = form.countryCode === 'IN';
+  const selectedLocationCountry = useMemo(
+    () => getCountryByIso2(form.locationCountryCode || form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
+    [form.locationCountryCode, form.countryCode]
+  );
+  const isIndiaLocation = selectedLocationCountry.iso2 === 'IN';
+  const countrySelectOptions = useMemo(
+    () => COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+    []
+  );
+  const availableLocationStates = useMemo(
+    () => getStatesForCountry(selectedLocationCountry.iso2),
+    [selectedLocationCountry.iso2]
+  );
 
   const { recordingDevice } = form;
   const isSmartphoneCategory = recordingDevice.deviceCategory === 'Smartphone';
@@ -272,11 +287,18 @@ export default function CandidateRegistrationForm() {
   };
 
   const handleCountryChange = (iso2) => {
-    setForm((prev) => ({
-      ...prev,
-      countryCode: iso2,
-      state: prev.countryCode !== iso2 ? '' : prev.state,
-    }));
+    setForm((prev) => {
+      const syncLocation = !locationCountryOverridden;
+      const nextLocationCountry = syncLocation ? iso2 : prev.locationCountryCode;
+      const locationChanged = prev.locationCountryCode !== nextLocationCountry;
+      return {
+        ...prev,
+        countryCode: iso2,
+        locationCountryCode: nextLocationCountry,
+        state: locationChanged ? '' : prev.state,
+        pinCode: locationChanged ? '' : prev.pinCode,
+      };
+    });
     if (form.nationalMobile.trim()) {
       const check = validateInternationalMobile({
         countryCode: iso2,
@@ -292,6 +314,22 @@ export default function CandidateRegistrationForm() {
     } else {
       clearError('mobile');
     }
+  };
+
+  const handleLocationCountryChange = (iso2) => {
+    setLocationCountryOverridden(true);
+    setForm((prev) => {
+      const changed = prev.locationCountryCode !== iso2;
+      return {
+        ...prev,
+        locationCountryCode: iso2,
+        state: changed ? '' : prev.state,
+        pinCode: changed ? '' : prev.pinCode,
+      };
+    });
+    clearError('locationCountryCode');
+    clearError('state');
+    clearError('pinCode');
   };
 
   const handleNationalMobileChange = (val) => {
@@ -521,7 +559,7 @@ export default function CandidateRegistrationForm() {
       });
     }
     if (targetStep === 2) {
-      const postalValidation = isIndiaCountry
+      const postalValidation = isIndiaLocation
         ? validatePin(form.pinCode, t)
         : !form.pinCode.trim()
           ? t('valPinRequired')
@@ -529,6 +567,7 @@ export default function CandidateRegistrationForm() {
             ? ''
             : 'Enter a valid postal code.';
       return runValidators({
+        locationCountryCode: validateRequired(selectedLocationCountry?.iso2, 'Country', t),
         state: validateRequired(form.state, t('regStateLabel'), t),
         city: validateRequired(form.city, t('regCityLabel'), t),
         pinCode: postalValidation,
@@ -654,6 +693,8 @@ export default function CandidateRegistrationForm() {
       t,
     });
     const countryMeta = getCountryByIso2(form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2);
+    const locationCountryMeta =
+      getCountryByIso2(form.locationCountryCode || form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2);
 
     const normalizedDevice =
       recordingDevice.deviceCategory === 'Smartphone'
@@ -685,7 +726,8 @@ export default function CandidateRegistrationForm() {
       email: form.email.trim(),
       // Store country, dialCode, nationalMobile & normalized E.164 separately,
       // plus mobile set to E.164 for full international display & backward compatibility.
-      country: countryMeta?.name || 'India',
+      country: locationCountryMeta?.name || 'India',
+      locationCountryCode: locationCountryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
       countryCode: countryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
       dialCode: phoneCheck.dialCode || countryMeta?.dialCode || '+91',
       nationalMobile: phoneCheck.nationalNumber || form.nationalMobile.trim(),
@@ -938,15 +980,28 @@ export default function CandidateRegistrationForm() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {isIndiaCountry ? (
-                <FormSelect
+              <SearchableSelect
+                id="cand-location-country"
+                label="Country"
+                required
+                options={countrySelectOptions}
+                value={selectedLocationCountry.iso2}
+                onChange={handleLocationCountryChange}
+                placeholder="Select country"
+                searchPlaceholder="Search country (India, USA, UK, UAE...)"
+                error={errors.locationCountryCode}
+              />
+
+              {availableLocationStates.length > 0 ? (
+                <SearchableSelect
                   id="cand-state"
                   label={t('regStateLabel')}
                   required
-                  placeholder={t('regStatePlaceholder')}
-                  options={INDIAN_STATES}
+                  options={availableLocationStates}
                   value={form.state}
-                  onChange={(e) => handleFieldChange('state', e.target.value)}
+                  onChange={(val) => handleFieldChange('state', val)}
+                  placeholder={`Select state / region (${selectedLocationCountry.name})`}
+                  searchPlaceholder={`Search state in ${selectedLocationCountry.name}...`}
                   error={errors.state}
                 />
               ) : (
@@ -958,7 +1013,7 @@ export default function CandidateRegistrationForm() {
                   value={form.state}
                   onChange={(e) => handleFieldChange('state', e.target.value)}
                   error={errors.state}
-                  placeholder={`State / Province (${selectedCountry?.name || 'International'})`}
+                  placeholder={`State / Province (${selectedLocationCountry?.name || 'International'})`}
                 />
               )}
 
@@ -970,28 +1025,27 @@ export default function CandidateRegistrationForm() {
                 value={form.city}
                 onChange={(e) => handleFieldChange('city', e.target.value)}
                 error={errors.city}
-                placeholder={t('regCityPlaceholder')}
+                placeholder={isIndiaLocation ? t('regCityPlaceholder') : 'Enter city'}
               />
 
               <FormInput
                 id="cand-pin"
                 label={t('regPinLabel')}
-                inputMode={isIndiaCountry ? 'numeric' : 'text'}
+                inputMode={isIndiaLocation ? 'numeric' : 'text'}
                 required
-                maxLength={isIndiaCountry ? 6 : 12}
+                maxLength={isIndiaLocation ? 6 : 12}
                 autoComplete="postal-code"
-                className="sm:col-span-2 sm:max-w-xs"
                 value={form.pinCode}
                 onChange={(e) =>
                   handleFieldChange(
                     'pinCode',
-                    isIndiaCountry
+                    isIndiaLocation
                       ? e.target.value.replace(/\D/g, '').slice(0, 6)
                       : e.target.value.slice(0, 12)
                   )
                 }
                 error={errors.pinCode}
-                placeholder={isIndiaCountry ? t('regPinPlaceholder') : 'Postal / ZIP code'}
+                placeholder={isIndiaLocation ? t('regPinPlaceholder') : 'Postal / ZIP code'}
               />
             </div>
           </div>
@@ -1381,7 +1435,10 @@ export default function CandidateRegistrationForm() {
               title={t('regStep2Title')}
               onEdit={() => jumpToStep(2)}
               items={[
-                { label: 'Country', value: `${selectedCountry?.flag || ''} ${selectedCountry?.name || 'India'}` },
+                {
+                  label: 'Country',
+                  value: `${selectedLocationCountry?.flag || ''} ${selectedLocationCountry?.name || 'India'}`,
+                },
                 { label: t('regStateLabel'), value: form.state },
                 { label: t('regCityLabel'), value: form.city },
                 { label: t('regPinLabel'), value: form.pinCode },
