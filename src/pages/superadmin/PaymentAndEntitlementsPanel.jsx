@@ -36,8 +36,11 @@ import {
   uploadAdminDeliverableToPrivateB2,
 } from '../../services/paymentsAndEntitlementsService';
 
-export default function PaymentAndEntitlementsPanel({ onNotify }) {
-  const [subTab, setSubTab] = useState('orders'); // orders | refunds | entitlements | downloads | reconcile | config
+export default function PaymentAndEntitlementsPanel({ onNotify, initialSubTab = 'orders' }) {
+  const [subTab, setSubTab] = useState(initialSubTab || 'orders'); // orders | refunds | entitlements | downloads | reconcile | config
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [loading, setLoading] = useState(false);
 
   const [health, setHealth] = useState(null);

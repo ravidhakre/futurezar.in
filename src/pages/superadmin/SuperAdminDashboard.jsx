@@ -48,6 +48,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import { filterNavGroupsByRole } from '../../lib/adminRbacMatrix';
+import { buildAdminNavGroups } from '../../lib/adminNavigationConfig';
 import {
   computeSuperAdminOverviewMetrics,
   sortCandidatesNewestFirst,
@@ -57,6 +58,11 @@ import {
   AdminPermissionAwareSearchBar,
   AdminServerOperationalKpis,
 } from './AdminOverviewExtensions';
+import {
+  AdminCompliancePartnersHubPanel,
+  AdminPendingApprovalsPanel,
+  AdminSupportHelpDeskPanel,
+} from './AdminRestructuredSubPanels';
 // Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
 const StaffManagementPanel = lazy(() =>
   import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
@@ -113,91 +119,6 @@ function PanelLoadingFallback({ label = 'Loading module...' }) {
   );
 }
 
-const NAV_GROUPS = [
-  {
-    title: 'COMMAND CENTER',
-    accent: 'navy',
-    items: [
-      { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard },
-      { id: 'staff', label: 'Staff Management', icon: Users },
-      { id: 'roles', label: 'Roles & Permissions', icon: KeyRound },
-    ],
-  },
-  {
-    title: 'FUTUREZAR DATASETS',
-    badge: 'Part 1',
-    accent: 'sky',
-    items: [
-      { id: 'dataset-projects', label: 'Dataset Projects & Tasks', icon: Database },
-      { id: 'video-qc', label: 'Video QC Review', icon: Video },
-      { id: 'qc-team', label: 'QC Team Management', icon: UsersRound },
-      { id: 'dataset-library', label: 'Dataset Library', icon: FolderArchive },
-    ],
-  },
-  {
-    title: 'CLIENT PROJECTS',
-    badge: 'Part 2',
-    accent: 'orange',
-    items: [
-      { id: 'report-upload', label: 'Excel Upload Center', icon: FileSpreadsheet },
-      { id: 'upload-history', label: 'Upload History', icon: History },
-      { id: 'unmatched-reports', label: 'Unmatched Reports', icon: AlertTriangle },
-      { id: 'candidate-reports', label: 'Candidate Reports', icon: FileBarChart2 },
-      { id: 'recording-app', label: 'Recording App Settings', icon: Smartphone },
-      { id: 'instructions', label: '22-Language Guides', icon: BookOpen },
-    ],
-  },
-  {
-    title: 'WORKFORCE & TEAMS',
-    badge: 'Part 3',
-    accent: 'emerald',
-    items: [
-      { id: 'candidates', label: 'Candidate Management', icon: UserCheck },
-      { id: 'hr', label: 'HR Management', icon: Briefcase },
-      { id: 'teams', label: 'Team Management', icon: UsersRound },
-      { id: 'careers', label: 'Careers & Recruitment', icon: Briefcase },
-    ],
-  },
-  {
-    title: 'PARTNERS & COMPLIANCE',
-    badge: 'Part 4',
-    accent: 'indigo',
-    items: [
-      { id: 'vendors', label: 'Vendor Management', icon: Building2 },
-      { id: 'corporate', label: 'Corporate Clients', icon: ShieldCheck },
-      { id: 'marketplace-ops', label: 'Marketplace & Quotes', icon: Database },
-      { id: 'meetings', label: 'Meetings & Calendly', icon: Calendar },
-      { id: 'payments-access', label: 'Orders & Payments', icon: CreditCard },
-      { id: 'finance', label: 'Candidate Finance', icon: CreditCard },
-      { id: 'kyc', label: 'KYC & Verification', icon: ShieldAlert },
-      { id: 'support', label: 'Support Management', icon: HelpCircle },
-    ],
-  },
-  {
-    title: 'GOVERNANCE',
-    badge: 'Part 5',
-    accent: 'amber',
-    items: [
-      { id: 'email-comms', label: 'Email & Communications', icon: Mail },
-      { id: 'settings', label: 'Platform Settings', icon: Settings },
-      { id: 'logs', label: 'Security & Audit Logs', icon: ScrollText },
-      { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
-    ],
-  },
-  {
-    title: 'ACCOUNT SETTINGS',
-    badge: 'Part 6',
-    accent: 'slate',
-    items: [
-      { id: 'account-overview', label: 'My Account', icon: User },
-      { id: 'account-profile', label: 'Personal Information', icon: UserCog },
-      { id: 'account-security', label: 'Password & Security', icon: Lock },
-      { id: 'account-activity', label: 'Login Activity', icon: Clock },
-      { id: 'account-management', label: 'Account Management', icon: ShieldAlert },
-    ],
-  },
-];
-
 const SUPER_ADMIN_PROFILE_MENU = [
   { label: 'View Profile', icon: User, tabId: 'account-overview' },
   { label: 'Edit Profile', icon: UserCog, tabId: 'account-profile' },
@@ -250,11 +171,6 @@ export default function SuperAdminDashboard() {
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
   const [detailHr, setDetailHr] = useState(null);
-
-  const visibleNavGroups = useMemo(
-    () => filterNavGroupsByRole(NAV_GROUPS, role || 'super_admin'),
-    [role]
-  );
 
   // Preserve drill-down tab & filter state across browser back/forward navigation
   const setActiveTab = useCallback(
@@ -359,7 +275,7 @@ export default function SuperAdminDashboard() {
   const { data: tabWorkspace } = useRealtimeBundle(
     () => {
       if (!db || !user?.uid) return null;
-      if (activeTab === 'staff') {
+      if (activeTab === 'staff' || activeTab === 'staff-invite') {
         return {
           users: { type: 'collection', query: query(collection(db, 'users'), limit(300)), sort: sortByIsoDesc },
           customRoles: { type: 'collection', query: query(collection(db, 'custom_roles'), limit(100)), sort: sortByIsoDesc },
@@ -376,7 +292,11 @@ export default function SuperAdminDashboard() {
           teams: { type: 'collection', query: query(collection(db, 'teams'), limit(100)), sort: sortByIsoDesc },
         };
       }
-      if (activeTab === 'candidates') {
+      if (
+        activeTab === 'candidates' ||
+        activeTab === 'candidates-pending' ||
+        activeTab === 'candidates-suspended'
+      ) {
         return {
           candidateAssignments: { type: 'collection', query: query(collection(db, 'candidate_assignments'), limit(300)), sort: sortByIsoDesc },
         };
@@ -480,6 +400,20 @@ export default function SuperAdminDashboard() {
       });
   }, [workspace.staff, workspace.candidates, workspace.tasks]);
 
+  const visibleNavGroups = useMemo(() => {
+    const unmatchedCount = (workspace.workReportBatches || []).reduce(
+      (sum, b) => sum + Number(b.unmatchedCount || 0) + Number(b.conflictCount || 0),
+      0
+    );
+    const structuredGroups = buildAdminNavGroups({
+      pendingCandidates: metrics.pendingVerification,
+      pendingKyc: metrics.pendingKyc,
+      pendingSupport: metrics.pendingSupport,
+      unmatchedReports: unmatchedCount,
+    });
+    return filterNavGroupsByRole(structuredGroups, role || 'super_admin');
+  }, [role, metrics.pendingVerification, metrics.pendingKyc, metrics.pendingSupport, workspace.workReportBatches]);
+
   return (
     <DashboardShell
       roleId="super_admin"
@@ -494,6 +428,7 @@ export default function SuperAdminDashboard() {
       onSelectTab={(tabId) => setActiveTab(tabId)}
       profileMenuItems={SUPER_ADMIN_PROFILE_MENU}
       syncStatus={syncStatus}
+      enableCommandNavigation
       notifications={[]}
     >
       {toast && (
@@ -867,8 +802,22 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      {/* 2. STAFF MANAGEMENT */}
-      {activeTab === 'staff' && (
+      {/* 1B. PENDING APPROVALS & ACTION QUEUES HUB */}
+      {activeTab === 'pending-approvals' && (
+        <AdminPendingApprovalsPanel
+          role={role || 'super_admin'}
+          metrics={metrics}
+          unmatchedCount={(workspace.workReportBatches || []).reduce(
+            (sum, b) => sum + Number(b.unmatchedCount || 0) + Number(b.conflictCount || 0),
+            0
+          )}
+          onNavigate={(tabId) => setActiveTab(tabId)}
+          onOpenCandidates={openCandidatesView}
+        />
+      )}
+
+      {/* 2. STAFF MANAGEMENT & STAFF INVITATIONS */}
+      {(activeTab === 'staff' || activeTab === 'staff-invite') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Staff Management..." />}>
           <StaffManagementPanel
             users={workspace.users}
@@ -876,6 +825,7 @@ export default function SuperAdminDashboard() {
             teams={workspace.teams}
             tasks={workspace.tasks}
             customRoles={workspace.customRoles}
+            initialSectionTab={activeTab === 'staff-invite' ? 'invitations' : 'active'}
             onRefresh={loadData}
             onNotify={notify}
           />
@@ -893,8 +843,8 @@ export default function SuperAdminDashboard() {
         </Suspense>
       )}
 
-      {/* 3B. FUTUREZAR DATASETS — LAZY-LOADED PROJECTS & TASKS */}
-      {activeTab === 'dataset-projects' && (
+      {/* 3B. IN-HOUSE & CLIENT DATASET PROJECTS — SEPARATED OWNERSHIP VIEWS */}
+      {(activeTab === 'dataset-projects' || activeTab === 'client-dataset-projects') && (
         <Suspense
           fallback={
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#E5EAF0] bg-white p-10 text-xs font-semibold text-[#64748B]">
@@ -903,7 +853,13 @@ export default function SuperAdminDashboard() {
             </div>
           }
         >
-          <DatasetProjectsTasksPanel candidates={workspace.candidates} onNotify={notify} />
+          <DatasetProjectsTasksPanel
+            candidates={workspace.candidates}
+            initialOwnershipFilter={
+              activeTab === 'client-dataset-projects' ? 'CLIENT_PROJECT' : 'FUTUREZAR_OWNED_DATASET'
+            }
+            onNotify={notify}
+          />
         </Suspense>
       )}
 
@@ -997,16 +953,27 @@ export default function SuperAdminDashboard() {
       )}
 
       {/* 5. CANDIDATE MANAGEMENT & SIMPLIFIED ASSIGNMENT */}
-      {activeTab === 'candidates' && (
+      {(activeTab === 'candidates' ||
+        activeTab === 'candidates-pending' ||
+        activeTab === 'candidates-suspended') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Candidate Management..." />}>
           <CandidateAssignmentPanel
             candidates={workspace.candidates}
             staff={workspace.staff}
             vendors={workspace.vendors}
             candidateAssignments={workspace.candidateAssignments}
-            initialView={candidateDirectoryTarget.view}
+            initialView={
+              activeTab === 'candidates-pending'
+                ? 'PENDING_VERIFICATION'
+                : activeTab === 'candidates-suspended'
+                  ? 'REJECTED_SUSPENDED'
+                  : candidateDirectoryTarget.view
+            }
             initialAssignFilter={candidateDirectoryTarget.assignmentFilter}
-            filterNonce={candidateDirectoryTarget.nonce}
+            filterNonce={
+              candidateDirectoryTarget.nonce +
+              (activeTab === 'candidates-pending' ? 1000 : activeTab === 'candidates-suspended' ? 2000 : 0)
+            }
             onNotify={notify}
           />
         </Suspense>
@@ -1069,16 +1036,22 @@ export default function SuperAdminDashboard() {
       )}
 
       {/* 7B. CAREERS & RECRUITMENT MANAGEMENT (STAGE 3 — LAZY-LOADED) */}
-      {activeTab === 'careers' && (
+      {(activeTab === 'careers' || activeTab === 'careers-applications') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Careers & Recruitment..." />}>
-          <CareersManagementPanel onNotify={notify} />
+          <CareersManagementPanel
+            initialSubTab={activeTab === 'careers-applications' ? 'applications' : 'jobs'}
+            onNotify={notify}
+          />
         </Suspense>
       )}
 
       {/* 8. VENDOR MANAGEMENT */}
-      {activeTab === 'vendors' && (
+      {(activeTab === 'vendors' || activeTab === 'vendors-applications') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Vendor Management..." />}>
-          <SuperAdminVendorManagementPanel onNotify={notify} />
+          <SuperAdminVendorManagementPanel
+            initialView={activeTab === 'vendors-applications' ? 'applications' : 'approved'}
+            onNotify={notify}
+          />
         </Suspense>
       )}
 
@@ -1096,66 +1069,95 @@ export default function SuperAdminDashboard() {
         </Suspense>
       )}
 
-      {/* 9B. CLIENT MARKETPLACE, QUOTATIONS & CALENDLY MEETINGS (STAGE 4 — LAZY-LOADED) */}
-      {(activeTab === 'marketplace-ops' || activeTab === 'meetings') && (
-        <Suspense fallback={<PanelLoadingFallback label="Loading Marketplace, Quotations & Meetings..." />}>
-          <MarketplaceOperationsPanel onNotify={notify} />
+      {/* 9B. CLIENT MARKETPLACE, CUSTOMER ENQUIRIES, QUOTATIONS & CALENDLY MEETINGS */}
+      {(activeTab === 'marketplace-ops' || activeTab === 'customer-enquiries' || activeTab === 'meetings') && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Marketplace, Enquiries & Meetings..." />}>
+          <MarketplaceOperationsPanel
+            initialSubTab={
+              activeTab === 'customer-enquiries'
+                ? 'inquiries'
+                : activeTab === 'meetings'
+                  ? 'meetings'
+                  : 'datasets'
+            }
+            onNotify={notify}
+          />
         </Suspense>
       )}
 
-      {/* 9C. CLIENT PAYMENTS, PAID ENTITLEMENTS & B2 DELIVERABLES (STAGE 5 — LAZY-LOADED) */}
-      {activeTab === 'payments-access' && (
+      {/* 9C. CLIENT PAYMENTS, REFUNDS, PAID ENTITLEMENTS & GATEWAY SETTINGS */}
+      {(activeTab === 'payments-access' ||
+        activeTab === 'payments-refunds' ||
+        activeTab === 'payments-gateway') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Payments & Dataset Access..." />}>
-          <PaymentAndEntitlementsPanel onNotify={notify} />
+          <PaymentAndEntitlementsPanel
+            initialSubTab={
+              activeTab === 'payments-refunds'
+                ? 'refunds'
+                : activeTab === 'payments-gateway'
+                  ? 'config'
+                  : 'orders'
+            }
+            onNotify={notify}
+          />
         </Suspense>
       )}
 
-      {/* 10. KYC & VERIFICATION (UNIFIED STAGE 6 PAN/BANK QUEUES + LEGACY READ VIEW) */}
-      {activeTab === 'kyc' && (
+      {/* 10. KYC & VERIFICATION (PAN KYC + BANK VERIFICATION + COMPLIANCE HUB) */}
+      {(activeTab === 'kyc' || activeTab === 'kyc-bank') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading KYC & Verification Queues..." />}>
           <SuperAdminFinancePanel
             candidates={workspace.candidates}
             onNotify={notify}
-            initialSubTab={financeTarget.subTab === 'bank_kyc' ? 'bank_kyc' : 'pan_kyc'}
+            initialSubTab={
+              activeTab === 'kyc-bank' || financeTarget.subTab === 'bank_kyc' ? 'bank_kyc' : 'pan_kyc'
+            }
             initialStatusFilter={financeTarget.status}
-            filterNonce={financeTarget.nonce}
+            filterNonce={financeTarget.nonce + (activeTab === 'kyc-bank' ? 500 : 0)}
           />
         </Suspense>
       )}
 
-      {/* 11. CANDIDATE FINANCE & WITHDRAWALS */}
-      {activeTab === 'finance' && (
+      {activeTab === 'compliance-hub' && (
+        <AdminCompliancePartnersHubPanel
+          role={role || 'super_admin'}
+          metrics={metrics}
+          kycSubmissions={workspace.kycSubmissions}
+          onNavigate={(tabId) => setActiveTab(tabId)}
+        />
+      )}
+
+      {/* 11. CANDIDATE FINANCE, LEDGER & TAX/RECONCILIATION */}
+      {(activeTab === 'finance' ||
+        activeTab === 'finance-ledger' ||
+        activeTab === 'finance-reconciliation') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Finance & Withdrawals..." />}>
           <SuperAdminFinancePanel
             candidates={workspace.candidates}
             onNotify={notify}
-            initialSubTab={financeTarget.subTab}
+            initialSubTab={
+              activeTab === 'finance-ledger'
+                ? 'transactions'
+                : activeTab === 'finance-reconciliation'
+                  ? 'reconciliation'
+                  : financeTarget.subTab
+            }
             initialStatusFilter={financeTarget.status}
-            filterNonce={financeTarget.nonce}
+            filterNonce={
+              financeTarget.nonce +
+              (activeTab === 'finance-ledger' ? 600 : activeTab === 'finance-reconciliation' ? 700 : 0)
+            }
           />
         </Suspense>
       )}
 
-      {/* 12. SUPPORT MANAGEMENT */}
+      {/* 12. SUPPORT & HELP DESK */}
       {activeTab === 'support' && (
-        <div className="space-y-4">
-          <div>
-            <h1 className="font-display text-lg font-bold text-[#16324F] sm:text-xl">Support Management</h1>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              Live Firestore read view of `support_tickets`. Server-audited ticket replies require Cloud Functions v2 (Blaze plan).
-            </p>
-          </div>
-          <DataTable
-            columns={[
-              { key: 'id', label: 'Ticket ID' },
-              { key: 'requesterEmail', label: 'Requester', render: (r) => r.requesterEmail || r.requesterUid },
-              { key: 'subject', label: 'Subject' },
-              { key: 'status', label: 'Status', render: (r) => <Badge autoStatus>{r.status || 'OPEN'}</Badge> },
-            ]}
-            data={workspace.supportTickets}
-            searchableKeys={['id', 'requesterEmail', 'subject', 'status']}
-          />
-        </div>
+        <AdminSupportHelpDeskPanel
+          supportTickets={workspace.supportTickets}
+          role={role || 'super_admin'}
+          onNavigate={(tabId) => setActiveTab(tabId)}
+        />
       )}
 
       {/* 13. PLATFORM SETTINGS & STAGE 2 EMAIL COMMUNICATIONS */}

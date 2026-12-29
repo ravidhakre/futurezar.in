@@ -32,6 +32,10 @@ describe('FutureZar Super Admin Account & Security Management Checks', () => {
       path.join(root, 'src/pages/superadmin/SuperAdminDashboard.jsx'),
       'utf8'
     );
+    const navConfig = fs.readFileSync(
+      path.join(root, 'src/lib/adminNavigationConfig.js'),
+      'utf8'
+    );
     const routes = fs.readFileSync(path.join(root, 'src/routes/AppRoutes.jsx'), 'utf8');
     const panel = fs.readFileSync(
       path.join(root, 'src/pages/superadmin/SuperAdminAccountPanel.jsx'),
@@ -42,11 +46,11 @@ describe('FutureZar Super Admin Account & Security Management Checks', () => {
       'utf8'
     );
 
-    expect(dash).toContain('My Account');
-    expect(dash).toContain('Personal Information');
-    expect(dash).toContain('Password & Security');
-    expect(dash).toContain('Login Activity');
-    expect(dash).toContain('Account Management');
+    expect(navConfig).toContain('My Account');
+    expect(navConfig).toContain('Personal Information');
+    expect(navConfig).toContain('Password & Security');
+    expect(navConfig).toContain('Login Activity');
+    expect(navConfig).toContain('Account Management');
     expect(dash).toContain('View Profile');
     expect(dash).toContain('Edit Profile');
     expect(dash).toContain('Change Password');

@@ -39,8 +39,11 @@ const INITIAL_VENDOR_ADMIN_DATA = {
   workReportsRaw: [],
 };
 
-export default function SuperAdminVendorManagementPanel({ onNotify }) {
-  const [view, setView] = useState('applications');
+export default function SuperAdminVendorManagementPanel({ onNotify, initialView = 'applications' }) {
+  const [view, setView] = useState(initialView || 'applications');
+  useEffect(() => {
+    if (initialView) setView(initialView);
+  }, [initialView]);
   const [emailStatus, setEmailStatus] = useState(null);
 
   const { data: raw, syncStatus } = useRealtimeBundle(

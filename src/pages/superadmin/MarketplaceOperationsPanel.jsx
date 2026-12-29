@@ -70,8 +70,11 @@ const EMPTY_DATASET = {
   status: 'Draft',
 };
 
-export default function MarketplaceOperationsPanel({ onNotify }) {
-  const [subTab, setSubTab] = useState('datasets'); // datasets | samples | inquiries | quotations | meetings
+export default function MarketplaceOperationsPanel({ onNotify, initialSubTab = 'datasets' }) {
+  const [subTab, setSubTab] = useState(initialSubTab || 'datasets'); // datasets | samples | inquiries | quotations | meetings
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   // Categories & Datasets
   const [categories, setCategories] = useState([]);

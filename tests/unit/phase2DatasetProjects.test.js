@@ -170,13 +170,18 @@ describe('FutureZar Phase 2 — Dataset Projects, Tasks & Assignments Unit Tests
       path.join(root, 'src/pages/superadmin/SuperAdminDashboard.jsx'),
       'utf8'
     );
+    const navConfigSrc = fs.readFileSync(
+      path.join(root, 'src/lib/adminNavigationConfig.js'),
+      'utf8'
+    );
     const candidatePortalSrc = fs.readFileSync(
       path.join(root, 'src/pages/candidate/CandidatePortal.jsx'),
       'utf8'
     );
 
-    expect(superAdminSrc).toContain("title: 'FUTUREZAR DATASETS'");
-    expect(superAdminSrc).toContain("label: 'Dataset Projects & Tasks'");
+    expect(navConfigSrc).toContain("id: 'projects-operations'");
+    expect(navConfigSrc).toContain("id: 'dataset-projects'");
+    expect(navConfigSrc).toContain("id: 'client-dataset-projects'");
     expect(superAdminSrc).toContain("lazy(() => import('./DatasetProjectsTasksPanel'))");
     expect(superAdminSrc).not.toContain("collection(db, 'dataset_projects')");
     expect(superAdminSrc).not.toContain("collection(db, 'dataset_tasks')");

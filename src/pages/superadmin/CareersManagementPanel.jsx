@@ -102,8 +102,11 @@ function statusBadgeVariant(status) {
   }
 }
 
-export default function CareersManagementPanel({ onNotify }) {
-  const [subTab, setSubTab] = useState('jobs'); // jobs | applications
+export default function CareersManagementPanel({ onNotify, initialSubTab = 'jobs' }) {
+  const [subTab, setSubTab] = useState(initialSubTab || 'jobs'); // jobs | applications
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   // Jobs state
   const [jobsLoading, setJobsLoading] = useState(true);

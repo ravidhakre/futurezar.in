@@ -600,8 +600,20 @@ export function StaffInvitationsWorkspace({
   );
 }
 
-export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks = [], customRoles = [], onRefresh, onNotify }) {
-  const [sectionTab, setSectionTab] = useState('active');
+export function StaffManagementPanel({
+  users = [],
+  staff = [],
+  teams = [],
+  tasks = [],
+  customRoles = [],
+  initialSectionTab = 'active',
+  onRefresh,
+  onNotify,
+}) {
+  const [sectionTab, setSectionTab] = useState(initialSectionTab || 'active');
+  useEffect(() => {
+    if (initialSectionTab) setSectionTab(initialSectionTab);
+  }, [initialSectionTab]);
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
   const [busy, setBusy] = useState(false);

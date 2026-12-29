@@ -139,9 +139,16 @@ function createEmptyPresetForm() {
   };
 }
 
-export default function DatasetProjectsTasksPanel({ candidates = [], onNotify }) {
+export default function DatasetProjectsTasksPanel({
+  candidates = [],
+  initialOwnershipFilter = 'ALL',
+  onNotify,
+}) {
   const [subTab, setSubTab] = useState('projects'); // 'projects' | 'tasks' | 'assignments'
-  const [ownershipFilter, setOwnershipFilter] = useState('ALL');
+  const [ownershipFilter, setOwnershipFilter] = useState(initialOwnershipFilter || 'ALL');
+  useEffect(() => {
+    if (initialOwnershipFilter) setOwnershipFilter(initialOwnershipFilter);
+  }, [initialOwnershipFilter]);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [projectFilter, setProjectFilter] = useState('ALL');
   const [search, setSearch] = useState('');
