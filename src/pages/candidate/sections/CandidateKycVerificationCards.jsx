@@ -118,8 +118,12 @@ export default function CandidateKycVerificationCards({
   panSummary,
   bankSummary,
   providerModes,
+  policy,
   onUpdated,
 }) {
+  const tdsRatePercent = Number(policy?.tdsRatePercent ?? 2);
+  const requirePanNameMatch = policy?.requirePanNameMatchForBank !== false;
+  const verifiedPanName = panSummary?.registeredNameAtProvider || panSummary?.holderName || '';
   const [showPanForm, setShowPanForm] = useState(false);
   const [panHolderName, setPanHolderName] = useState(panSummary?.holderName || profile?.fullName || '');
   const [panNumber, setPanNumber] = useState('');
@@ -129,7 +133,7 @@ export default function CandidateKycVerificationCards({
 
   const [showBankForm, setShowBankForm] = useState(false);
   const [bankForm, setBankForm] = useState({
-    accountHolderName: bankSummary?.accountHolderName || profile?.fullName || '',
+    accountHolderName: bankSummary?.accountHolderName || verifiedPanName || profile?.fullName || '',
     bankName: bankSummary?.bankName || '',
     branchName: bankSummary?.branchName || '',
     accountNumber: '',
@@ -143,6 +147,10 @@ export default function CandidateKycVerificationCards({
 
   const panStatus = panSummary?.status || 'NotSubmitted';
   const bankStatus = bankSummary?.status || 'NotSubmitted';
+  const bankApiRequiresPanFirst =
+    providerModes?.bankVerificationMode === 'PROVIDER_API' &&
+    requirePanNameMatch &&
+    panStatus !== 'Verified';
 
   const handlePanSubmit = async (e) => {
     e.preventDefault();
@@ -198,9 +206,14 @@ export default function CandidateKycVerificationCards({
               <FileText className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="font-display text-base font-bold text-[#16324F]">PAN Verification</h3>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="font-display text-base font-bold text-[#16324F]">PAN Verification</h3>
+                <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-[#D96814] border border-orange-200">
+                  Mandatory • {tdsRatePercent}% TDS
+                </span>
+              </div>
               <p className="text-[11px] text-[#64748B]">
-                Mode: {providerModes?.panVerificationMode === 'PROVIDER_API' ? 'Provider API' : 'Manual Review (Authorized Finance)'}
+                Mode: {providerModes?.panVerificationMode === 'PROVIDER_API' ? 'Automated Verification API' : 'Authorized Finance Review (API Ready)'}
               </p>
             </div>
           </div>
@@ -231,12 +244,19 @@ export default function CandidateKycVerificationCards({
                 )}
               </div>
               {panSummary.holderName && <div className="mt-1">Holder: {panSummary.holderName}</div>}
+              {panSummary.registeredNameAtProvider && (
+                <div className="mt-0.5 font-semibold text-emerald-700">
+                  Verified PAN Name: {panSummary.registeredNameAtProvider}
+                </div>
+              )}
               {panSummary.rejectionReason && (
                 <div className="mt-1.5 font-semibold text-rose-700">Reason: {panSummary.rejectionReason}</div>
               )}
             </div>
           ) : (
-            <p>Submit your 10-character PAN for TDS compliance and withdrawal verification. Format check alone never marks PAN as verified.</p>
+            <p>
+              <strong>Mandatory for withdrawals:</strong> Submit your 10-character PAN for statutory <strong>{tdsRatePercent}% TDS deduction</strong> and identity verification. Your bank account name will be verified against your PAN holder name.
+            </p>
           )}
         </div>
 
@@ -292,9 +312,14 @@ export default function CandidateKycVerificationCards({
               <Landmark className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="font-display text-base font-bold text-[#16324F]">Bank Account Verification</h3>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="font-display text-base font-bold text-[#16324F]">Bank Account Verification</h3>
+                <span className="rounded-full bg-[#EAF7FF] px-2 py-0.5 text-[10px] font-bold text-[#0E76A8] border border-[#159BD7]/25">
+                  Matched with PAN Name
+                </span>
+              </div>
               <p className="text-[11px] text-[#64748B]">
-                Mode: {providerModes?.bankVerificationMode === 'PROVIDER_API' ? 'Provider Penny-Drop API' : 'Manual Review (Authorized Finance)'}
+                Mode: {providerModes?.bankVerificationMode === 'PROVIDER_API' ? 'Automated Bank Verification API' : 'Authorized Finance Review (API Ready)'}
               </p>
             </div>
           </div>
@@ -331,18 +356,51 @@ export default function CandidateKycVerificationCards({
                 Holder: {bankSummary.accountHolderName}
                 {bankSummary.branchName ? ` • Branch: ${bankSummary.branchName}` : ''}
               </div>
+              {bankSummary.linkedPanMasked && (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span>Linked PAN: <strong className="font-mono text-[#16324F]">{bankSummary.linkedPanMasked}</strong></span>
+                  {bankSummary.panNameMatched === true && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-bold text-emerald-700 border border-emerald-200">
+                      PAN Name Matched
+                    </span>
+                  )}
+                  {bankSummary.panNameMatched === false && (
+                    <span className="rounded-full bg-rose-50 px-2 py-0.5 font-bold text-rose-700 border border-rose-200">
+                      PAN Name Mismatch
+                    </span>
+                  )}
+                </div>
+              )}
               {bankSummary.rejectionReason && (
                 <div className="mt-1.5 font-semibold text-rose-700">Reason: {bankSummary.rejectionReason}</div>
               )}
             </div>
           ) : (
-            <p>Submit your bank account for verification before requesting withdrawals. Account numbers are masked in normal views.</p>
+            <p>
+              <strong>Mandatory for withdrawals:</strong> Link your personal bank account. Account holder name is verified against your <strong>PAN number &amp; PAN holder name</strong>.
+            </p>
           )}
         </div>
 
+        {bankApiRequiresPanFirst && (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs font-semibold text-amber-900">
+            Complete PAN Verification first — automated bank verification checks your account against your verified PAN name.
+          </div>
+        )}
+
         {bankSummary?.canResubmit !== false && !showBankForm && (
           <div className="mt-3">
-            <Button size="sm" variant="primary" onClick={() => setShowBankForm(true)}>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={bankApiRequiresPanFirst}
+              onClick={() => {
+                if (verifiedPanName && !bankForm.accountHolderName) {
+                  setBankForm((prev) => ({ ...prev, accountHolderName: verifiedPanName }));
+                }
+                setShowBankForm(true);
+              }}
+            >
               <Landmark className="h-4 w-4" />
               {bankStatus === 'NotSubmitted' ? 'Submit Bank Account' : 'Resubmit Bank Account'}
             </Button>

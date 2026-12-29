@@ -124,6 +124,137 @@ export function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
+export function maskApiKey(raw = '') {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return `${clean.slice(0, 1)}****${clean.slice(-1)}`;
+  return `${clean.slice(0, 3)}${'*'.repeat(Math.min(10, Math.max(4, clean.length - 7)))}${clean.slice(-4)}`;
+}
+
+async function deriveKycAesKey(env = {}) {
+  const secretSeed = String(
+    env.KYC_CONFIG_ENCRYPTION_KEY ||
+      env.KYC_HASH_PEPPER ||
+      env.CAREERS_OTP_PEPPER ||
+      env.FIREBASE_SERVICE_ACCOUNT ||
+      env.FIREBASE_PROJECT_ID ||
+      'futurezar-kyc-aes-v1'
+  );
+  const rawHash = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`futurezar-kyc-aes-256-gcm:${secretSeed}`)
+  );
+  return crypto.subtle.importKey('raw', rawHash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function encryptKycSecret(plaintext = '', env = {}) {
+  const value = String(plaintext || '').trim();
+  if (!value) return '';
+  const key = await deriveKycAesKey(env);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(value)
+  );
+  return `v1:${toBase64(iv)}:${toBase64(cipherBuf)}`;
+}
+
+function fromBase64ToBytes(b64 = '') {
+  const binary = atob(String(b64 || ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function decryptKycSecret(ciphertext = '', env = {}) {
+  const raw = String(ciphertext || '').trim();
+  if (!raw) return '';
+  const parts = raw.split(':');
+  if (parts.length !== 3 || parts[0] !== 'v1') return '';
+  try {
+    const key = await deriveKycAesKey(env);
+    const iv = fromBase64ToBytes(parts[1]);
+    const data = fromBase64ToBytes(parts[2]);
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '';
+  }
+}
+
+const NAME_HONORIFICS = new Set(['MR', 'MRS', 'MS', 'MISS', 'DR', 'SHRI', 'SMT', 'KUMARI', 'MD', 'MOHD']);
+
+function normalizePersonNameTokens(raw = '') {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z\s]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t && !NAME_HONORIFICS.has(t));
+}
+
+/**
+ * Compares PAN holder name against Bank account holder name (ignoring honorifics,
+ * punctuation, order variations, and single-letter middle initials).
+ */
+export function comparePanAndBankNames(panName = '', bankName = '') {
+  const panTokens = normalizePersonNameTokens(panName);
+  const bankTokens = normalizePersonNameTokens(bankName);
+  const normalizedPanName = panTokens.join(' ');
+  const normalizedBankName = bankTokens.join(' ');
+  if (panTokens.length === 0 || bankTokens.length === 0) {
+    return { matched: false, score: 0, normalizedPanName, normalizedBankName };
+  }
+  if (normalizedPanName === normalizedBankName) {
+    return { matched: true, score: 100, normalizedPanName, normalizedBankName };
+  }
+
+  const bankSet = new Set(bankTokens);
+  const panSet = new Set(panTokens);
+  let matchedPanCount = 0;
+  for (const pt of panTokens) {
+    if (
+      bankSet.has(pt) ||
+      (pt.length === 1 && bankTokens.some((bt) => bt.startsWith(pt))) ||
+      bankTokens.some((bt) => bt.length === 1 && pt.startsWith(bt))
+    ) {
+      matchedPanCount += 1;
+    }
+  }
+  let matchedBankCount = 0;
+  for (const bt of bankTokens) {
+    if (
+      panSet.has(bt) ||
+      (bt.length === 1 && panTokens.some((pt) => pt.startsWith(bt))) ||
+      panTokens.some((pt) => pt.length === 1 && bt.startsWith(pt))
+    ) {
+      matchedBankCount += 1;
+    }
+  }
+
+  const score = Math.round(
+    ((matchedPanCount / panTokens.length + matchedBankCount / bankTokens.length) / 2) * 100
+  );
+  // Require at least 75% token overlap AND first or last significant token match
+  const significantPan = panTokens.filter((t) => t.length > 1);
+  const significantBank = bankTokens.filter((t) => t.length > 1);
+  const hasCoreMatch =
+    significantPan.length > 0 &&
+    significantBank.length > 0 &&
+    significantPan.some((t) => significantBank.includes(t));
+
+  return {
+    matched: score >= 75 && hasCoreMatch,
+    score,
+    normalizedPanName,
+    normalizedBankName,
+  };
+}
+
 function getHeaderCaseInsensitive(headers, name) {
   if (!headers) return '';
   if (typeof headers.get === 'function') {
@@ -267,12 +398,13 @@ export function getCandidatePayoutConfig(env = {}) {
 // ---------------------------------------------------------------------------
 export async function verifyPanWithProvider({
   env = {},
+  resolvedConfig = null,
   panNumber,
   holderName,
   requestId,
   fetchImpl = fetch,
 }) {
-  const cfg = getKycProviderConfig(env);
+  const cfg = resolvedConfig || getKycProviderConfig(env);
   if (!cfg.pan.configured) {
     return {
       ok: true,
@@ -368,13 +500,16 @@ export async function verifyPanWithProvider({
 // ---------------------------------------------------------------------------
 export async function verifyBankAccountWithProvider({
   env = {},
+  resolvedConfig = null,
   accountHolderName,
   accountNumber,
   ifscCode,
+  panNumber = '',
+  panHolderName = '',
   requestId,
   fetchImpl = fetch,
 }) {
-  const cfg = getKycProviderConfig(env);
+  const cfg = resolvedConfig || getKycProviderConfig(env);
   if (!cfg.bank.configured) {
     return {
       ok: true,
@@ -421,7 +556,14 @@ export async function verifyBankAccountWithProvider({
   } else {
     headers.Authorization = `Bearer ${cfg.bank.apiKey}`;
     if (cfg.bank.apiSecret) headers['X-Api-Secret'] = cfg.bank.apiSecret;
-    body = { accountHolderName, accountNumber, ifscCode, requestId };
+    body = {
+      accountHolderName,
+      accountNumber,
+      ifscCode,
+      ...(panNumber ? { panNumber } : {}),
+      ...(panHolderName ? { panHolderName } : {}),
+      requestId,
+    };
   }
 
   const res = await fetchJsonWithTimeout(

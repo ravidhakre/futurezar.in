@@ -59,6 +59,8 @@ import {
   formatLanguageOptionLabel,
   getPortalLanguageMeta,
 } from '../../../i18n/portalLanguages';
+import { fetchCandidateFinanceSummary } from '../../../services/candidateFinanceService';
+import CandidateKycVerificationCards from './CandidateKycVerificationCards';
 
 export default function CandidateSimplifiedProfile({
   profile,
@@ -75,6 +77,21 @@ export default function CandidateSimplifiedProfile({
   const { language, savingLanguage, t, setLanguage } = useCandidateLanguage();
   const [selectedLangDraft, setSelectedLangDraft] = useState(language);
   const [langFeedback, setLangFeedback] = useState(null);
+  const [kycSummary, setKycSummary] = useState(null);
+
+  const loadKycSummary = React.useCallback(async () => {
+    if (!authUid) return;
+    try {
+      const res = await fetchCandidateFinanceSummary();
+      setKycSummary(res);
+    } catch {
+      // Worker may not be configured locally
+    }
+  }, [authUid]);
+
+  useEffect(() => {
+    loadKycSummary();
+  }, [loadKycSummary]);
 
   useEffect(() => {
     setSelectedLangDraft(language);
@@ -691,294 +708,28 @@ export default function CandidateSimplifiedProfile({
         )}
       </Card>
 
-      {/* 2. PAN DETAILS FOR TDS RECORDS (OPTIONAL, NO VERIFICATION CLAIM) */}
-      <Card>
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-[#FF8A35]">
-              <FileText className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-lg font-bold text-[#16324F]">
-                  PAN Details for TDS Records
-                </h2>
-                <Badge variant="neutral">Optional • Self-Declared</Badge>
-              </div>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Collected solely for statutory TDS / tax record keeping when applicable. No PAN verification is performed here.
-              </p>
-            </div>
+      {/* 2. MANDATORY PAN & BANK VERIFICATION (API-READY, 2% TDS COMPLIANCE) */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#159BD7]/25 bg-[#EAF7FF]/60 px-4 py-3 text-xs text-[#16324F]">
+          <div className="flex items-center gap-2 font-semibold">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[#159BD7]" />
+            <span>
+              <strong>Mandatory Payout KYC:</strong> Verified PAN (for {Number(kycSummary?.policy?.tdsRatePercent ?? 2)}% statutory TDS deduction) and Bank Account verified against your PAN name are required before wallet withdrawals.
+            </span>
           </div>
-          {!editingPan && (
-            <Button size="sm" variant="outline" onClick={() => setEditingPan(true)}>
-              {payoutProfile?.hasPan ? 'Update PAN' : 'Add PAN (Optional)'}
-            </Button>
-          )}
         </div>
-
-        {panFeedback && (
-          <div
-            role="status"
-            className={`mt-4 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold ${
-              panFeedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-rose-200 bg-rose-50 text-rose-700'
-            }`}
-          >
-            {panFeedback.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
-            <span>{panFeedback.text}</span>
-          </div>
-        )}
-
-        {!editingPan ? (
-          <div className="mt-4 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 text-xs">
-            {payoutProfile?.hasPan ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-[#64748B]">Saved PAN (Masked)</div>
-                  <div className="mt-0.5 font-mono text-sm font-bold text-[#16324F]">
-                    {payoutProfile.panMasked}
-                  </div>
-                </div>
-                <span className="rounded-full border border-[#E5EAF0] bg-white px-3 py-1 text-[11px] font-semibold text-[#64748B]">
-                  Recorded for TDS Only (Unverified)
-                </span>
-              </div>
-            ) : (
-              <p className="text-[#64748B]">
-                No PAN number added yet. PAN is optional until required for applicable tax / TDS processing.
-              </p>
-            )}
-          </div>
-        ) : (
-          <form onSubmit={handleSavePan} className="mt-4 space-y-4">
-            <FormInput
-              id="cand-pan-tds"
-              label="PAN Number (10 Characters — Optional)"
-              maxLength={10}
-              value={panInput}
-              onChange={(e) => setPanInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
-              placeholder="e.g., ABCDE1234F (leave blank to clear)"
-            />
-            <div className="rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/60 p-3.5 text-xs text-[#16324F]">
-              <p className="font-semibold">TDS Privacy &amp; Access Notice</p>
-              <p className="mt-1 text-[#64748B] leading-relaxed">
-                Your PAN is collected strictly for statutory TDS / tax reporting records. Access is restricted by Firestore Security Rules to your account and authorized Finance / Super Admin personnel only — never visible to HR, Team Leaders, other candidates, or general employees.
-              </p>
-              <div className="mt-3">
-                <FormCheckbox
-                  id="cand-pan-consent"
-                  checked={panConsent}
-                  onChange={(e) => setPanConsent(e.target.checked)}
-                  label="I voluntarily provide my PAN strictly for FutureZar TDS and tax compliance records."
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setEditingPan(false);
-                  setPanInput('');
-                  setPanConsent(false);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="cta" size="sm" disabled={savingPan}>
-                {savingPan ? 'Saving...' : 'Save PAN Details'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </Card>
-
-      {/* 3. BANK DETAILS FOR PAYMENT TRANSFER */}
-      <Card>
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
-              <Landmark className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-lg font-bold text-[#16324F]">
-                  Bank Details for Payment Transfer
-                </h2>
-                <Badge variant={payoutProfile?.bankReady ? 'sky' : 'neutral'}>
-                  {payoutProfile?.bankReady ? 'Saved (Self-Declared)' : 'Not Added'}
-                </Badge>
-              </div>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Required to submit wallet withdrawal requests. Only the last four digits are displayed after saving.
-              </p>
-            </div>
-          </div>
-          {!editingBank && (
-            <Button size="sm" variant="primary" onClick={() => setEditingBank(true)}>
-              {payoutProfile?.bankReady ? 'Update Bank Details' : 'Add Bank Details'}
-            </Button>
-          )}
-        </div>
-
-        {bankFeedback && (
-          <div
-            role="status"
-            className={`mt-4 flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold ${
-              bankFeedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-rose-200 bg-rose-50 text-rose-700'
-            }`}
-          >
-            {bankFeedback.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
-            <span>{bankFeedback.text}</span>
-          </div>
-        )}
-
-        {!editingBank ? (
-          <div className="mt-4 rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4 text-xs">
-            {payoutProfile?.bankReady ? (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <div className="text-[#64748B]">Account Holder</div>
-                  <div className="mt-0.5 font-bold text-[#16324F]">{payoutProfile.accountHolderName}</div>
-                </div>
-                <div>
-                  <div className="text-[#64748B]">Bank Name</div>
-                  <div className="mt-0.5 font-bold text-[#16324F]">{payoutProfile.bankName}</div>
-                </div>
-                <div>
-                  <div className="text-[#64748B]">Account Number (Masked)</div>
-                  <div className="mt-0.5 font-mono font-bold text-[#16324F]">
-                    {payoutProfile.maskedAccountNumber}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[#64748B]">IFSC / Type</div>
-                  <div className="mt-0.5 font-bold text-[#16324F]">
-                    {payoutProfile.ifscCode} • {payoutProfile.accountType}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-[#64748B]">
-                No bank details saved yet. Add your bank account to request withdrawals from your wallet.
-              </p>
-            )}
-          </div>
-        ) : (
-          <form onSubmit={handleSaveBank} className="mt-4 space-y-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <FormInput
-                id="bank-holder"
-                label="Account Holder Name"
-                required
-                value={bankForm.accountHolderName}
-                onChange={(e) => setBankForm({ ...bankForm, accountHolderName: e.target.value })}
-                error={bankErrors.accountHolderName}
-                placeholder="Full name as per bank passbook"
-              />
-              <FormInput
-                id="bank-name"
-                label="Bank Name"
-                required
-                value={bankForm.bankName}
-                onChange={(e) => setBankForm({ ...bankForm, bankName: e.target.value })}
-                error={bankErrors.bankName}
-                placeholder="e.g., State Bank of India, HDFC Bank"
-              />
-              <FormInput
-                id="bank-account"
-                label="Account Number"
-                type="password"
-                inputMode="numeric"
-                required
-                value={bankForm.accountNumber}
-                onChange={(e) =>
-                  setBankForm({ ...bankForm, accountNumber: e.target.value.replace(/\D/g, '').slice(0, 18) })
-                }
-                error={bankErrors.accountNumber}
-                placeholder="Enter 9–18 digit account number"
-              />
-              <FormInput
-                id="bank-confirm-account"
-                label="Confirm Account Number"
-                inputMode="numeric"
-                required
-                value={bankForm.confirmAccountNumber}
-                onChange={(e) =>
-                  setBankForm({
-                    ...bankForm,
-                    confirmAccountNumber: e.target.value.replace(/\D/g, '').slice(0, 18),
-                  })
-                }
-                error={bankErrors.confirmAccountNumber}
-                placeholder="Re-enter account number to confirm"
-              />
-              <FormInput
-                id="bank-ifsc"
-                label="IFSC Code"
-                required
-                maxLength={11}
-                value={bankForm.ifscCode}
-                onChange={(e) =>
-                  setBankForm({
-                    ...bankForm,
-                    ifscCode: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 11),
-                  })
-                }
-                error={bankErrors.ifscCode}
-                placeholder="e.g., SBIN0001234"
-              />
-              <FormSelect
-                id="bank-type"
-                label="Account Type"
-                required
-                options={ACCOUNT_TYPES}
-                value={bankForm.accountType}
-                onChange={(e) => setBankForm({ ...bankForm, accountType: e.target.value })}
-                error={bankErrors.accountType}
-              />
-            </div>
-
-            <div className="rounded-xl border border-[#159BD7]/25 bg-[#EAF7FF]/60 p-3.5 text-xs text-[#16324F]">
-              <p className="font-semibold">Payment Transfer Consent &amp; Security Notice</p>
-              <p className="mt-1 text-[#64748B] leading-relaxed">
-                Full account details are restricted strictly to authorized Finance / Super Admin roles for payment processing. Automated bank verification (penny-drop) is not active on this plan; please verify your account number and IFSC carefully.
-              </p>
-              <div className="mt-3">
-                <FormCheckbox
-                  id="bank-consent"
-                  checked={bankForm.bankConsentAccepted}
-                  onChange={(e) => setBankForm({ ...bankForm, bankConsentAccepted: e.target.checked })}
-                  label="I authorize FutureZar to use these bank account details to transfer my approved payout withdrawals."
-                  error={bankErrors.bankConsentAccepted}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setEditingBank(false);
-                  setBankErrors({});
-                }}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="cta" size="sm" disabled={savingBank}>
-                {savingBank ? 'Saving...' : 'Save Bank Details'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </Card>
+        <CandidateKycVerificationCards
+          profile={profile}
+          panSummary={kycSummary?.pan || null}
+          bankSummary={kycSummary?.bank || null}
+          providerModes={kycSummary?.providerModes || null}
+          policy={kycSummary?.policy || null}
+          onUpdated={() => {
+            loadKycSummary();
+            if (onPayoutUpdated) onPayoutUpdated();
+          }}
+        />
+      </div>
 
       {/* 4. PASSWORD, EMAIL VERIFICATION & ACCOUNT SECURITY */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

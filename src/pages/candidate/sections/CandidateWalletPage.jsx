@@ -138,6 +138,7 @@ export default function CandidateWalletPage({
         panSummary={serverSummary?.pan || null}
         bankSummary={serverSummary?.bank || null}
         providerModes={serverSummary?.providerModes || null}
+        policy={serverSummary?.policy || null}
         onUpdated={() => {
           loadServerSummary();
           if (onRefresh) onRefresh();
@@ -273,6 +274,35 @@ export default function CandidateWalletPage({
               onChange={(e) => setAmountInput(e.target.value)}
               placeholder={`Minimum ₹${MINIMUM_WITHDRAWAL_INR}`}
             />
+            {(() => {
+              const gross = Number(amountInput);
+              const tdsRate = Number(serverSummary?.policy?.tdsRatePercent ?? 2);
+              if (!Number.isFinite(gross) || gross <= 0) {
+                return (
+                  <div className="rounded-xl border border-orange-200/70 bg-orange-50/60 px-3.5 py-2.5 text-[11px] font-medium text-[#9A4A10]">
+                    Statutory <strong>{tdsRate}% TDS</strong> is deducted automatically on approved withdrawals (Verified PAN mandatory).
+                  </div>
+                );
+              }
+              const tdsAmt = Number(((gross * tdsRate) / 100).toFixed(2));
+              const netAmt = Number((gross - tdsAmt).toFixed(2));
+              return (
+                <div className="rounded-xl border border-[#159BD7]/25 bg-[#F4FAFF] p-3.5 text-xs space-y-1.5">
+                  <div className="flex justify-between text-[#475569]">
+                    <span>Gross Withdrawal</span>
+                    <span className="font-semibold text-[#16324F]">{formatCurrency(gross)}</span>
+                  </div>
+                  <div className="flex justify-between text-amber-800">
+                    <span>Statutory TDS Deduction ({tdsRate}%)</span>
+                    <span className="font-semibold">- {formatCurrency(tdsAmt)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-[#DCE7F3] pt-1.5 font-extrabold text-emerald-700">
+                    <span>Estimated Net Credit to Bank</span>
+                    <span>{formatCurrency(netAmt)}</span>
+                  </div>
+                </div>
+              );
+            })()}
             <FormInput
               id="wd-remarks"
               label="Remarks (Optional)"

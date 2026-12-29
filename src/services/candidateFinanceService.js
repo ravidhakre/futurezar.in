@@ -110,6 +110,13 @@ export async function updateCandidateFinancePolicy(patch) {
   });
 }
 
+export async function saveAdminKycApiConfig(payload) {
+  return workerRequest('/api/admin/candidate-finance/kyc-api-config', {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
 export async function fetchAdminPanQueue({ status = 'ALL', search = '', page = 1, pageSize = 20 } = {}) {
   const qs = new URLSearchParams({
     status,

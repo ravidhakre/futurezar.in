@@ -623,4 +623,187 @@ describe('FutureZar Stage 6 — Candidate Finance, PAN/Bank Verification & Payou
       expect(hi.html).toContain('Aarav');
     }
   });
+
+  it('encrypts Super-Admin-configured PAN/Bank verification API keys at rest, verifies bank against verified PAN name, and deducts 2% TDS on withdrawals', async () => {
+    const firestore = createInMemoryFirestore({
+      candidates: {
+        'cand-a': { uid: 'cand-a', fullName: 'Aarav Sharma', email: 'canda@example.com', lifecycleState: 'Active' },
+      },
+      wallet_accounts: {
+        'cand-a': { candidateUid: 'cand-a', availableBalancePaise: 300000, availableBalanceInr: 3000, onHoldBalancePaise: 0, paidAmountPaise: 0 },
+      },
+    });
+
+    const mockFetch = async (url, init) => {
+      const u = String(url);
+      const parsedBody = init?.body ? JSON.parse(init.body) : {};
+      if (u.includes('/verification/pan')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ valid: true, registered_name: 'AARAV SHARMA', reference_id: 'pan_ref_1' }),
+        };
+      }
+      if (u.includes('/verification/bank')) {
+        const nameAtBank = parsedBody.accountNumber === '999988887777' ? 'ROHIT VERMA' : 'MR AARAV SHARMA';
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              verified: true,
+              name_at_bank: nameAtBank,
+              bank_name: 'HDFC Bank',
+              reference_id: 'bnk_ref_1',
+            }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'mock_email' }) };
+    };
+
+    const deps = makeDeps(firestore, TOKENS, mockFetch);
+
+    // 1. Non-Super-Admin CANNOT configure PAN/Bank API keys
+    const nonSaBlocked = await handleWorkerRequest(
+      makeReq('/api/admin/candidate-finance/kyc-api-config', {
+        method: 'PUT',
+        token: 'genAdmin',
+        body: { target: 'pan', provider: 'custom_http', apiBaseUrl: 'https://kyc.test/verification/pan', apiKey: 'sk_live_pan_secret_1234', apiSecret: 'sec_pan_9999', enabled: true },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(nonSaBlocked.status).toBe(403);
+
+    // 2. Super Admin saves PAN & Bank API credentials — stored AES-256-GCM encrypted (never plaintext!)
+    const savePanApi = await handleWorkerRequest(
+      makeReq('/api/admin/candidate-finance/kyc-api-config', {
+        method: 'PUT',
+        token: 'superAdmin',
+        body: { target: 'pan', provider: 'custom_http', apiBaseUrl: 'https://kyc.test/verification/pan', apiKey: 'sk_live_pan_secret_1234', apiSecret: 'sec_pan_9999', enabled: true },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(savePanApi.status).toBe(200);
+    const savePanJson = await savePanApi.json();
+    expect(savePanJson.providerStatus.configured).toBe(true);
+    expect(savePanJson.providerStatus.apiKeyMasked).toContain('1234');
+    expect(JSON.stringify(savePanJson)).not.toContain('sk_live_pan_secret_1234');
+    expect(JSON.stringify(savePanJson)).not.toContain('sec_pan_9999');
+
+    const storedPanSecretDoc = await firestore.getDoc('server_kyc_provider_secrets', 'pan');
+    expect(storedPanSecretDoc.apiKeyEnc.startsWith('v1:')).toBe(true);
+    expect(JSON.stringify(storedPanSecretDoc)).not.toContain('sk_live_pan_secret_1234');
+
+    const saveBankApi = await handleWorkerRequest(
+      makeReq('/api/admin/candidate-finance/kyc-api-config', {
+        method: 'PUT',
+        token: 'superAdmin',
+        body: { target: 'bank', provider: 'custom_http', apiBaseUrl: 'https://kyc.test/verification/bank', apiKey: 'sk_live_bnk_secret_5678', apiSecret: 'sec_bnk_8888', enabled: true },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(saveBankApi.status).toBe(200);
+
+    // 3. Bank submission BEFORE PAN verification is blocked when automated Bank API is active
+    const bankBeforePan = await handleWorkerRequest(
+      makeReq('/api/candidate-finance/bank', {
+        method: 'POST',
+        token: 'candA',
+        body: {
+          accountHolderName: 'Aarav Sharma',
+          bankName: 'HDFC Bank',
+          accountNumber: '111122223333',
+          confirmAccountNumber: '111122223333',
+          ifscCode: 'HDFC0001234',
+          accountType: 'Savings',
+          consentAccepted: true,
+        },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(bankBeforePan.status).toBe(400);
+    expect((await bankBeforePan.json()).status).toBe('PAN_VERIFICATION_REQUIRED_FIRST');
+
+    // 4. PAN submission verifies automatically using Admin-saved encrypted API key
+    const panRes = await handleWorkerRequest(
+      makeReq('/api/candidate-finance/pan', {
+        method: 'POST',
+        token: 'candA',
+        body: { panNumber: 'ABCDE1234F', holderName: 'Aarav Sharma', consentAccepted: true },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(panRes.status).toBe(200);
+    const panJson = await panRes.json();
+    expect(panJson.status).toBe('Verified');
+    expect(panJson.verificationMode).toBe('PROVIDER_API');
+
+    // 5. Bank submission with MISMATCHED beneficiary name at bank -> VerificationFailed
+    const mismatchBankRes = await handleWorkerRequest(
+      makeReq('/api/candidate-finance/bank', {
+        method: 'POST',
+        token: 'candA',
+        body: {
+          accountHolderName: 'Aarav Sharma',
+          bankName: 'HDFC Bank',
+          accountNumber: '999988887777',
+          confirmAccountNumber: '999988887777',
+          ifscCode: 'HDFC0001234',
+          accountType: 'Savings',
+          consentAccepted: true,
+        },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(mismatchBankRes.status).toBe(200);
+    const mismatchBankJson = await mismatchBankRes.json();
+    expect(mismatchBankJson.status).toBe('VerificationFailed');
+    expect(mismatchBankJson.bank.panNameMatched).toBe(false);
+
+    // 6. Bank submission matching Verified PAN name -> Verified + panNameMatched: true
+    const matchedBankRes = await handleWorkerRequest(
+      makeReq('/api/candidate-finance/bank', {
+        method: 'POST',
+        token: 'candA',
+        body: {
+          accountHolderName: 'Aarav Sharma',
+          bankName: 'HDFC Bank',
+          accountNumber: '111122223333',
+          confirmAccountNumber: '111122223333',
+          ifscCode: 'HDFC0001234',
+          accountType: 'Savings',
+          consentAccepted: true,
+        },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(matchedBankRes.status).toBe(200);
+    const matchedBankJson = await matchedBankRes.json();
+    expect(matchedBankJson.status).toBe('Verified');
+    expect(matchedBankJson.bank.panNameMatched).toBe(true);
+
+    // 7. Withdrawal deducts 2% statutory TDS automatically (₹1,500 gross -> ₹30 TDS -> ₹1,470 net)
+    const wdRes = await handleWorkerRequest(
+      makeReq('/api/candidate-finance/withdrawals', {
+        method: 'POST',
+        token: 'candA',
+        body: { amountInr: 1500, remarks: 'Monthly payout' },
+      }),
+      BASE_ENV,
+      deps
+    );
+    expect(wdRes.status).toBe(201);
+    const wdJson = await wdRes.json();
+    expect(wdJson.grossAmountInr).toBe(1500);
+    expect(wdJson.tdsRatePercent).toBe(2);
+    expect(wdJson.tdsAmountInr).toBe(30);
+    expect(wdJson.netPayableInr).toBe(1470);
+  });
 });

@@ -32,10 +32,16 @@
 
 import {
   INDIAN_PAYOUT_PROVIDER_EVALUATION,
+  SUPPORTED_BANK_PROVIDERS,
+  SUPPORTED_PAN_PROVIDERS,
+  comparePanAndBankNames,
+  decryptKycSecret,
+  encryptKycSecret,
   fetchCandidatePayoutStatus,
   getCandidatePayoutConfig,
   getKycProviderConfig,
   initiateCandidatePayout,
+  maskApiKey,
   parseCandidatePayoutWebhookEvent,
   sha256Hex,
   verifyBankAccountWithProvider,
@@ -46,6 +52,7 @@ import { dispatchTransactionalEmail } from './emailService.js';
 
 export const CANDIDATE_MINIMUM_WITHDRAWAL_INR = 1000;
 export const CANDIDATE_MINIMUM_WITHDRAWAL_PAISE = 100000;
+export const DEFAULT_CANDIDATE_TDS_RATE_PERCENT = 2;
 
 export const KYC_STATUSES = [
   'NotSubmitted',
@@ -364,18 +371,119 @@ async function resolveCandidateFinanceActor(caller, firestore) {
   };
 }
 
+async function loadEffectiveKycProviderConfig(env = {}, firestore = null) {
+  const envCfg = getKycProviderConfig(env);
+  if (!firestore || (!firestore.configured && typeof firestore.getDoc !== 'function')) {
+    return {
+      ...envCfg,
+      pan: {
+        ...envCfg.pan,
+        enabled: envCfg.pan.configured,
+        apiKeyMasked: maskApiKey(envCfg.pan.apiKey),
+        hasApiSecret: Boolean(envCfg.pan.apiSecret),
+        source: envCfg.pan.configured ? 'worker_env' : 'unconfigured',
+        updatedAtIso: '',
+        updatedByEmail: '',
+      },
+      bank: {
+        ...envCfg.bank,
+        enabled: envCfg.bank.configured,
+        apiKeyMasked: maskApiKey(envCfg.bank.apiKey),
+        hasApiSecret: Boolean(envCfg.bank.apiSecret),
+        source: envCfg.bank.configured ? 'worker_env' : 'unconfigured',
+        updatedAtIso: '',
+        updatedByEmail: '',
+      },
+    };
+  }
+
+  const [panDoc, bankDoc] = await Promise.all([
+    firestore.getDoc('server_kyc_provider_secrets', 'pan').catch(() => null),
+    firestore.getDoc('server_kyc_provider_secrets', 'bank').catch(() => null),
+  ]);
+
+  const resolveSlot = async (kind, slotDoc, envSlot, supportedList) => {
+    if (slotDoc && slotDoc.provider) {
+      const enabled = slotDoc.enabled !== false;
+      const provider = supportedList.includes(String(slotDoc.provider).toLowerCase())
+        ? String(slotDoc.provider).toLowerCase()
+        : 'manual_review_only';
+      const apiBaseUrl = String(slotDoc.apiBaseUrl || '').trim();
+      const apiKey = slotDoc.apiKeyEnc ? await decryptKycSecret(slotDoc.apiKeyEnc, env) : '';
+      const apiSecret = slotDoc.apiSecretEnc ? await decryptKycSecret(slotDoc.apiSecretEnc, env) : '';
+
+      const missingKeys = [];
+      if (provider === 'manual_review_only') missingKeys.push(`${kind.toUpperCase()}_PROVIDER`);
+      if (!apiKey) missingKeys.push(`${kind.toUpperCase()}_API_KEY`);
+      if (provider !== 'surepass' && provider !== 'manual_review_only' && !apiSecret) {
+        missingKeys.push(`${kind.toUpperCase()}_API_SECRET`);
+      }
+      if (provider === 'custom_http' && !apiBaseUrl) {
+        missingKeys.push(`${kind.toUpperCase()}_API_BASE_URL`);
+      }
+
+      const configured = enabled && provider !== 'manual_review_only' && missingKeys.length === 0;
+      return {
+        configured,
+        enabled,
+        provider,
+        apiKey,
+        apiSecret,
+        apiBaseUrl,
+        apiKeyMasked: String(slotDoc.apiKeyMasked || maskApiKey(apiKey)),
+        hasApiSecret: Boolean(apiSecret),
+        missingKeys: enabled ? missingKeys : ['DISABLED_BY_ADMIN'],
+        mode: configured ? 'PROVIDER_API' : 'MANUAL_REVIEW',
+        source: 'admin_panel',
+        updatedAtIso: String(slotDoc.updatedAtIso || ''),
+        updatedByEmail: String(slotDoc.updatedByEmail || ''),
+      };
+    }
+
+    return {
+      ...envSlot,
+      enabled: envSlot.configured,
+      apiKeyMasked: maskApiKey(envSlot.apiKey),
+      hasApiSecret: Boolean(envSlot.apiSecret),
+      source: envSlot.configured ? 'worker_env' : 'unconfigured',
+      updatedAtIso: '',
+      updatedByEmail: '',
+    };
+  };
+
+  const [pan, bank] = await Promise.all([
+    resolveSlot('pan', panDoc, envCfg.pan, SUPPORTED_PAN_PROVIDERS),
+    resolveSlot('bank', bankDoc, envCfg.bank, SUPPORTED_BANK_PROVIDERS),
+  ]);
+
+  return {
+    pan,
+    bank,
+    timeoutMs: envCfg.timeoutMs,
+  };
+}
+
 export async function loadCandidateFinancePolicy(firestore) {
   const docData = await firestore.getDoc('system_config', 'candidate_finance_policy').catch(() => null);
   const minInr = Math.max(
     CANDIDATE_MINIMUM_WITHDRAWAL_INR,
     Math.round(Number(docData?.minimumWithdrawalInr || CANDIDATE_MINIMUM_WITHDRAWAL_INR))
   );
+  const rawTds =
+    docData?.tdsRatePercent !== undefined ? Number(docData.tdsRatePercent) : DEFAULT_CANDIDATE_TDS_RATE_PERCENT;
+  const tdsRatePercent = Number.isFinite(rawTds) ? Math.max(0, Math.min(30, Number(rawTds.toFixed(2)))) : DEFAULT_CANDIDATE_TDS_RATE_PERCENT;
+
   return {
     minimumWithdrawalInr: minInr,
     minimumWithdrawalPaise: minInr * 100,
+    tdsRatePercent,
     requireVerifiedPanForWithdrawal:
       docData?.requireVerifiedPanForWithdrawal !== undefined
         ? Boolean(docData.requireVerifiedPanForWithdrawal)
+        : true,
+    requirePanNameMatchForBank:
+      docData?.requirePanNameMatchForBank !== undefined
+        ? Boolean(docData.requirePanNameMatchForBank)
         : true,
     requireVerifiedBankForWithdrawal: true, // Always required by Stage 6 contract
     defaultPayoutMode: ['IMPS', 'NEFT', 'RTGS', 'UPI'].includes(String(docData?.defaultPayoutMode || ''))
@@ -420,6 +528,7 @@ function sanitizePanDocForClient(docData, fallbackPayout = null) {
     provider: docData.provider || 'manual_review_only',
     panMasked: docData.panMasked || '',
     holderName: docData.holderName || '',
+    registeredNameAtProvider: docData.registeredNameAtProvider || '',
     submittedAtIso: docData.submittedAtIso || '',
     reviewedAtIso: docData.reviewedAtIso || '',
     verifiedAtIso: docData.verifiedAtIso || '',
@@ -475,6 +584,11 @@ function sanitizeBankDocForClient(docData, fallbackPayout = null) {
     maskedAccountNumber: docData.maskedAccountNumber || '',
     ifscCode: docData.ifscCode || '',
     accountType: docData.accountType || 'Savings',
+    beneficiaryNameAtBank: docData.beneficiaryNameAtBank || '',
+    linkedPanMasked: docData.linkedPanMasked || '',
+    linkedPanHolderName: docData.linkedPanHolderName || '',
+    panNameMatched: docData.panNameMatched !== undefined ? Boolean(docData.panNameMatched) : null,
+    panNameMatchScore: docData.panNameMatchScore !== undefined ? Number(docData.panNameMatchScore) : null,
     submittedAtIso: docData.submittedAtIso || '',
     reviewedAtIso: docData.reviewedAtIso || '',
     verifiedAtIso: docData.verifiedAtIso || '',
@@ -1044,7 +1158,7 @@ export async function handleStage6CandidateFinanceRoutes({
         policy,
       });
 
-      const kycCfg = getKycProviderConfig(env);
+      const kycCfg = await loadEffectiveKycProviderConfig(env, firestore);
 
       return jsonResponse(
         {
@@ -1085,20 +1199,34 @@ export async function handleStage6CandidateFinanceRoutes({
               : 0,
           },
           withdrawals: withdrawals
-            .map((w) => ({
-              id: w.id,
-              amountInr: w.amountInr !== undefined ? Number(w.amountInr) : paiseToInr(w.amountPaise),
-              bankName: w.bankName || '',
-              maskedAccountNumber: w.maskedAccountNumber || '',
-              ifscCode: w.ifscCode || '',
-              status: w.status || 'Requested',
-              remarks: w.remarks || '',
-              rejectionReason: w.rejectionReason || '',
-              payoutFailureReason: w.payoutFailureReason || '',
-              paymentReference: w.paymentReference || '',
-              requestedAtIso: w.requestedAtIso || w.createdAtIso || '',
-              paidAtIso: w.paidAtIso || '',
-            }))
+            .map((w) => {
+              const gross = w.grossAmountInr !== undefined
+                ? Number(w.grossAmountInr)
+                : w.amountInr !== undefined
+                  ? Number(w.amountInr)
+                  : paiseToInr(w.amountPaise);
+              const tdsRate = w.tdsRatePercent !== undefined ? Number(w.tdsRatePercent) : policy.tdsRatePercent;
+              const tdsAmt = w.tdsAmountInr !== undefined ? Number(w.tdsAmountInr) : Number(((gross * tdsRate) / 100).toFixed(2));
+              const netAmt = w.netPayableInr !== undefined ? Number(w.netPayableInr) : Number((gross - tdsAmt).toFixed(2));
+              return {
+                id: w.id,
+                amountInr: w.amountInr !== undefined ? Number(w.amountInr) : paiseToInr(w.amountPaise),
+                grossAmountInr: gross,
+                tdsRatePercent: tdsRate,
+                tdsAmountInr: tdsAmt,
+                netPayableInr: netAmt,
+                bankName: w.bankName || '',
+                maskedAccountNumber: w.maskedAccountNumber || '',
+                ifscCode: w.ifscCode || '',
+                status: w.status || 'Requested',
+                remarks: w.remarks || '',
+                rejectionReason: w.rejectionReason || '',
+                payoutFailureReason: w.payoutFailureReason || '',
+                paymentReference: w.paymentReference || '',
+                requestedAtIso: w.requestedAtIso || w.createdAtIso || '',
+                paidAtIso: w.paidAtIso || '',
+              };
+            })
             .sort((a, b) => String(b.requestedAtIso).localeCompare(String(a.requestedAtIso))),
           transactions: transactions
             .map((t) => ({
@@ -1192,8 +1320,10 @@ export async function handleStage6CandidateFinanceRoutes({
       }
 
       const requestId = makeId('panreq');
+      const effectiveKycCfg = await loadEffectiveKycProviderConfig(env, firestore);
       const providerRes = await verifyPanWithProvider({
         env,
+        resolvedConfig: effectiveKycCfg,
         panNumber: check.normalized.panNumber,
         holderName: check.normalized.holderName,
         requestId,
@@ -1391,21 +1521,67 @@ export async function handleStage6CandidateFinanceRoutes({
         }
       }
 
+      const [effectiveKycCfg, policy, panDoc, payoutProfileDoc] = await Promise.all([
+        loadEffectiveKycProviderConfig(env, firestore),
+        loadCandidateFinancePolicy(firestore),
+        firestore.getDoc('candidate_pan_verifications', uid).catch(() => null),
+        firestore.getDoc('candidate_payout_profiles', uid).catch(() => null),
+      ]);
+
+      // When automated Bank Verification API is enabled & PAN-name match is required,
+      // require Verified PAN first so bank verification is strictly bound to PAN details.
+      if (effectiveKycCfg.bank.configured && policy.requirePanNameMatchForBank && panDoc?.status !== 'Verified') {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'PAN_VERIFICATION_REQUIRED_FIRST',
+            message: 'Please complete PAN verification first so your bank account can be verified against your verified PAN name and number.',
+          },
+          400,
+          request,
+          env
+        );
+      }
+
+      const linkedPanHolderName = String(panDoc?.registeredNameAtProvider || panDoc?.holderName || '').trim();
+      const linkedPanMasked = String(panDoc?.panMasked || '').trim();
+      const linkedPanNumber = String(payoutProfileDoc?.panNumber || '').trim();
+
       const requestId = makeId('bnkreq');
       const providerRes = await verifyBankAccountWithProvider({
         env,
+        resolvedConfig: effectiveKycCfg,
         accountHolderName: check.normalized.accountHolderName,
         accountNumber: check.normalized.accountNumber,
         ifscCode: check.normalized.ifscCode,
+        panNumber: linkedPanNumber,
+        panHolderName: linkedPanHolderName,
         requestId,
         fetchImpl: deps.fetchImpl || fetch,
       });
 
-      const nextStatus = providerRes.verified
+      // Cross-match bank account holder name (preferring bank-returned beneficiary name) with PAN holder name
+      const bankNameForMatch = providerRes.beneficiaryNameAtBank || check.normalized.accountHolderName;
+      const panNameCheck = linkedPanHolderName
+        ? comparePanAndBankNames(linkedPanHolderName, bankNameForMatch)
+        : null;
+
+      let nextStatus = providerRes.verified
         ? 'Verified'
         : providerRes.status === 'VerificationFailed'
           ? 'VerificationFailed'
           : 'UnderReview';
+      let effectiveMessage = providerRes.message;
+
+      if (
+        nextStatus === 'Verified' &&
+        policy.requirePanNameMatchForBank &&
+        panNameCheck &&
+        !panNameCheck.matched
+      ) {
+        nextStatus = 'VerificationFailed';
+        effectiveMessage = `Bank account holder name ("${bankNameForMatch}") does not match your verified PAN name ("${linkedPanHolderName}"). Please link a bank account in your own PAN name.`;
+      }
 
       const prevHistory = Array.isArray(existingBank?.history) ? existingBank.history : [];
       const historyEntry = {
@@ -1414,11 +1590,12 @@ export async function handleStage6CandidateFinanceRoutes({
         actorRole: 'candidate',
         status: nextStatus,
         mode: providerRes.mode,
-        note: providerRes.verified
-          ? 'Verified by configured bank verification provider.'
-          : providerRes.mode === 'MANUAL_REVIEW'
-            ? 'Submitted for manual Finance review (no automated penny-drop provider configured).'
-            : sanitizeText(providerRes.message, 180),
+        note:
+          nextStatus === 'Verified'
+            ? `Verified by configured bank verification provider${panNameCheck ? ` (PAN name match ${panNameCheck.score}%)` : ''}.`
+            : providerRes.mode === 'MANUAL_REVIEW'
+              ? 'Submitted for manual Finance review (no automated penny-drop provider configured).'
+              : sanitizeText(effectiveMessage, 180),
       };
 
       const candidateProfile = await firestore.getDoc('candidates', uid).catch(() => null);
@@ -1440,7 +1617,11 @@ export async function handleStage6CandidateFinanceRoutes({
         provider: providerRes.provider,
         providerRequestId: providerRes.providerRequestId || requestId,
         beneficiaryNameAtBank: providerRes.beneficiaryNameAtBank || '',
-        rejectionReason: nextStatus === 'VerificationFailed' ? providerRes.message : '',
+        linkedPanMasked,
+        linkedPanHolderName,
+        panNameMatched: panNameCheck ? panNameCheck.matched : null,
+        panNameMatchScore: panNameCheck ? panNameCheck.score : null,
+        rejectionReason: nextStatus === 'VerificationFailed' ? effectiveMessage : '',
         consentAccepted: true,
         submittedAtIso: now.toISOString(),
         verifiedAtIso: nextStatus === 'Verified' ? now.toISOString() : '',
@@ -1474,12 +1655,13 @@ export async function handleStage6CandidateFinanceRoutes({
         candidateUid: uid,
         targetCollection: 'candidate_bank_verifications',
         targetId: uid,
-        summary: `Candidate submitted bank account (${check.normalized.maskedAccountNumber} / ${check.normalized.ifscCode}); status=${nextStatus}, mode=${providerRes.mode}.`,
+        summary: `Candidate submitted bank account (${check.normalized.maskedAccountNumber} / ${check.normalized.ifscCode}); status=${nextStatus}, mode=${providerRes.mode}${panNameCheck ? `, panNameMatch=${panNameCheck.matched}` : ''}.`,
         metadata: {
           maskedAccountNumber: check.normalized.maskedAccountNumber,
           ifscCode: check.normalized.ifscCode,
           status: nextStatus,
           mode: providerRes.mode,
+          panNameMatched: panNameCheck ? panNameCheck.matched : null,
         },
         now,
       });
@@ -1496,7 +1678,7 @@ export async function handleStage6CandidateFinanceRoutes({
           candidateName,
           maskedAccountNumber: check.normalized.maskedAccountNumber,
           kycStatus: nextStatus,
-          remarks: providerRes.message,
+          remarks: effectiveMessage,
         },
         idempotencyKey: `bank_submit_${uid}_${requestId}`,
         workflowRef: requestId,
@@ -1509,7 +1691,7 @@ export async function handleStage6CandidateFinanceRoutes({
           ok: true,
           status: nextStatus,
           verificationMode: providerRes.mode,
-          message: providerRes.message,
+          message: effectiveMessage,
           bank: sanitizeBankDocForClient({
             candidateUid: uid,
             accountHolderName: check.normalized.accountHolderName,
@@ -1518,12 +1700,17 @@ export async function handleStage6CandidateFinanceRoutes({
             maskedAccountNumber: check.normalized.maskedAccountNumber,
             ifscCode: check.normalized.ifscCode,
             accountType: check.normalized.accountType,
+            beneficiaryNameAtBank: providerRes.beneficiaryNameAtBank || '',
+            linkedPanMasked,
+            linkedPanHolderName,
+            panNameMatched: panNameCheck ? panNameCheck.matched : null,
+            panNameMatchScore: panNameCheck ? panNameCheck.score : null,
             status: nextStatus,
             verificationMode: providerRes.mode,
             provider: providerRes.provider,
             submittedAtIso: now.toISOString(),
             verifiedAtIso: nextStatus === 'Verified' ? now.toISOString() : '',
-            rejectionReason: nextStatus === 'VerificationFailed' ? providerRes.message : '',
+            rejectionReason: nextStatus === 'VerificationFailed' ? effectiveMessage : '',
             history: [...prevHistory.slice(-19), historyEntry],
           }),
         },
@@ -1625,6 +1812,12 @@ export async function handleStage6CandidateFinanceRoutes({
         throw err;
       }
 
+      const tdsRatePercent = Number(policy?.tdsRatePercent ?? DEFAULT_CANDIDATE_TDS_RATE_PERCENT);
+      const tdsAmountPaise = Math.round((amountPaise * tdsRatePercent) / 100);
+      const netPayablePaise = Math.max(0, amountPaise - tdsAmountPaise);
+      const tdsAmountInr = paiseToInr(tdsAmountPaise);
+      const netPayableInr = paiseToInr(netPayablePaise);
+
       const candidateName = profile?.fullName || caller.name || 'Candidate';
       try {
         await firestore.setDoc(
@@ -1637,6 +1830,14 @@ export async function handleStage6CandidateFinanceRoutes({
             candidateName,
             amountInr,
             amountPaise,
+            grossAmountInr: amountInr,
+            grossAmountPaise: amountPaise,
+            tdsRatePercent,
+            tdsAmountInr,
+            tdsAmountPaise,
+            netPayableInr,
+            netPayablePaise,
+            panMasked: panDoc?.panMasked || '',
             currency: 'INR',
             bankName: bankDoc.bankName || '',
             maskedAccountNumber: bankDoc.maskedAccountNumber || '',
@@ -1667,8 +1868,8 @@ export async function handleStage6CandidateFinanceRoutes({
         candidateUid: uid,
         targetCollection: 'withdrawal_requests',
         targetId: withdrawalId,
-        summary: `Candidate requested withdrawal ${withdrawalId} for ${formatInrLabel(amountPaise)}.`,
-        metadata: { withdrawalId, amountPaise, bankName: bankDoc.bankName || '' },
+        summary: `Candidate requested withdrawal ${withdrawalId} for ${formatInrLabel(amountPaise)} (TDS ${tdsRatePercent}% = ${formatInrLabel(tdsAmountPaise)}, Net = ${formatInrLabel(netPayablePaise)}).`,
+        metadata: { withdrawalId, amountPaise, tdsRatePercent, tdsAmountPaise, netPayablePaise, bankName: bankDoc.bankName || '' },
         now,
       });
 
@@ -1683,7 +1884,7 @@ export async function handleStage6CandidateFinanceRoutes({
         variables: {
           candidateName,
           withdrawalRef: withdrawalId,
-          amountLabel: formatInrLabel(amountPaise),
+          amountLabel: `${formatInrLabel(amountPaise)} (Net after ${tdsRatePercent}% TDS: ${formatInrLabel(netPayablePaise)})`,
         },
         idempotencyKey: `wd_req_${withdrawalId}`,
         workflowRef: withdrawalId,
@@ -1696,8 +1897,12 @@ export async function handleStage6CandidateFinanceRoutes({
           ok: true,
           withdrawalId,
           amountInr,
+          grossAmountInr: amountInr,
+          tdsRatePercent,
+          tdsAmountInr,
+          netPayableInr,
           status: 'Requested',
-          message: 'Withdrawal request submitted and locked for Finance review.',
+          message: `Withdrawal request submitted (Gross ₹${amountInr.toFixed(2)}, ${tdsRatePercent}% TDS ₹${tdsAmountInr.toFixed(2)}, Net Payable ₹${netPayableInr.toFixed(2)}).`,
         },
         201,
         request,
@@ -1731,7 +1936,7 @@ export async function handleStage6CandidateFinanceRoutes({
         firestore.queryCollection('candidate_payout_reconciliations', { limit: 150 }).catch(() => []),
       ]);
 
-      const kycCfg = getKycProviderConfig(env);
+      const kycCfg = await loadEffectiveKycProviderConfig(env, firestore);
       const payoutCfg = getCandidatePayoutConfig(env);
 
       return jsonResponse(
@@ -1739,6 +1944,7 @@ export async function handleStage6CandidateFinanceRoutes({
           ok: true,
           actorCapabilities: {
             effectiveRole: actor.effectiveRole,
+            isSuperAdmin: actor.isSuperAdmin,
             canViewSensitiveKyc: actor.canViewSensitiveKyc,
             canApproveKyc: actor.canApproveKyc,
             canManagePayouts: actor.canManagePayouts,
@@ -1747,15 +1953,31 @@ export async function handleStage6CandidateFinanceRoutes({
           providers: {
             pan: {
               configured: kycCfg.pan.configured,
+              enabled: kycCfg.pan.enabled,
               provider: kycCfg.pan.provider,
               mode: kycCfg.pan.mode,
+              apiBaseUrl: kycCfg.pan.apiBaseUrl,
+              apiKeyMasked: kycCfg.pan.apiKeyMasked,
+              hasApiSecret: kycCfg.pan.hasApiSecret,
+              source: kycCfg.pan.source,
+              updatedAtIso: kycCfg.pan.updatedAtIso,
+              updatedByEmail: kycCfg.pan.updatedByEmail,
               missingKeys: kycCfg.pan.missingKeys,
+              supportedProviders: SUPPORTED_PAN_PROVIDERS,
             },
             bank: {
               configured: kycCfg.bank.configured,
+              enabled: kycCfg.bank.enabled,
               provider: kycCfg.bank.provider,
               mode: kycCfg.bank.mode,
+              apiBaseUrl: kycCfg.bank.apiBaseUrl,
+              apiKeyMasked: kycCfg.bank.apiKeyMasked,
+              hasApiSecret: kycCfg.bank.hasApiSecret,
+              source: kycCfg.bank.source,
+              updatedAtIso: kycCfg.bank.updatedAtIso,
+              updatedByEmail: kycCfg.bank.updatedByEmail,
               missingKeys: kycCfg.bank.missingKeys,
+              supportedProviders: SUPPORTED_BANK_PROVIDERS,
             },
             payout: {
               configured: payoutCfg.configured,
@@ -1804,17 +2026,27 @@ export async function handleStage6CandidateFinanceRoutes({
         parsed.body?.minimumWithdrawalInr !== undefined
           ? Math.max(CANDIDATE_MINIMUM_WITHDRAWAL_INR, Math.round(Number(parsed.body.minimumWithdrawalInr)))
           : current.minimumWithdrawalInr;
+      const nextTdsRate =
+        parsed.body?.tdsRatePercent !== undefined
+          ? Math.max(0, Math.min(30, Number(Number(parsed.body.tdsRatePercent).toFixed(2))))
+          : current.tdsRatePercent;
       const nextRequirePan =
         parsed.body?.requireVerifiedPanForWithdrawal !== undefined
           ? Boolean(parsed.body.requireVerifiedPanForWithdrawal)
           : current.requireVerifiedPanForWithdrawal;
+      const nextRequirePanNameMatch =
+        parsed.body?.requirePanNameMatchForBank !== undefined
+          ? Boolean(parsed.body.requirePanNameMatchForBank)
+          : current.requirePanNameMatchForBank;
       const nextMode = ['IMPS', 'NEFT', 'RTGS', 'UPI'].includes(String(parsed.body?.defaultPayoutMode || ''))
         ? String(parsed.body.defaultPayoutMode)
         : current.defaultPayoutMode;
 
       await firestore.setDoc('system_config', 'candidate_finance_policy', {
         minimumWithdrawalInr: nextMinInr,
+        tdsRatePercent: Number.isFinite(nextTdsRate) ? nextTdsRate : DEFAULT_CANDIDATE_TDS_RATE_PERCENT,
         requireVerifiedPanForWithdrawal: nextRequirePan,
+        requirePanNameMatchForBank: nextRequirePanNameMatch,
         defaultPayoutMode: nextMode,
         updatedAtIso: now.toISOString(),
         updatedByUid: caller.uid,
@@ -1828,7 +2060,7 @@ export async function handleStage6CandidateFinanceRoutes({
         actorEmail: caller.email || '',
         targetCollection: 'system_config',
         targetId: 'candidate_finance_policy',
-        summary: `Updated policy: minWithdrawal=INR ${nextMinInr}, requireVerifiedPan=${nextRequirePan}, defaultMode=${nextMode}.`,
+        summary: `Updated policy: minWithdrawal=INR ${nextMinInr}, tdsRate=${nextTdsRate}%, requireVerifiedPan=${nextRequirePan}, requirePanNameMatchForBank=${nextRequirePanNameMatch}, defaultMode=${nextMode}.`,
         now,
       });
 
@@ -1838,9 +2070,173 @@ export async function handleStage6CandidateFinanceRoutes({
           policy: {
             minimumWithdrawalInr: nextMinInr,
             minimumWithdrawalPaise: nextMinInr * 100,
+            tdsRatePercent: nextTdsRate,
             requireVerifiedPanForWithdrawal: nextRequirePan,
+            requirePanNameMatchForBank: nextRequirePanNameMatch,
             requireVerifiedBankForWithdrawal: true,
             defaultPayoutMode: nextMode,
+          },
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // 2B. PUT /api/admin/candidate-finance/kyc-api-config (Super Admin ONLY — Encrypted at Rest)
+    if (method === 'PUT' && pathname === '/api/admin/candidate-finance/kyc-api-config') {
+      if (!actor.isSuperAdmin) {
+        return jsonResponse(
+          { ok: false, status: 'FORBIDDEN', message: 'Only Super Admin can manage PAN & Bank Verification API credentials.' },
+          403,
+          request,
+          env
+        );
+      }
+      const parsed = await readJsonBodySafe(parseBoundedJsonBody, request);
+      if (!parsed.ok) {
+        return jsonResponse({ ok: false, status: 'INVALID_BODY', message: parsed.error }, parsed.httpStatus || 400, request, env);
+      }
+
+      const target = String(parsed.body?.target || '').trim().toLowerCase();
+      if (target !== 'pan' && target !== 'bank') {
+        return jsonResponse(
+          { ok: false, status: 'INVALID_TARGET', message: 'target must be "pan" or "bank".' },
+          400,
+          request,
+          env
+        );
+      }
+
+      const supported = target === 'pan' ? SUPPORTED_PAN_PROVIDERS : SUPPORTED_BANK_PROVIDERS;
+      const clearCredentials = Boolean(parsed.body?.clearCredentials);
+      const existing = await firestore.getDoc('server_kyc_provider_secrets', target).catch(() => null);
+
+      if (clearCredentials) {
+        await firestore.deleteDoc('server_kyc_provider_secrets', target).catch(() => {});
+        await writeFinanceAuditLog(firestore, {
+          action: 'KYC_API_CONFIG_CLEARED',
+          actorUid: caller.uid,
+          actorRole: actor.effectiveRole,
+          actorEmail: caller.email || '',
+          targetCollection: 'server_kyc_provider_secrets',
+          targetId: target,
+          summary: `Super Admin cleared ${target.toUpperCase()} verification API credentials.`,
+          now,
+        });
+        const refreshed = await loadEffectiveKycProviderConfig(env, firestore);
+        const slot = refreshed[target];
+        return jsonResponse(
+          {
+            ok: true,
+            target,
+            message: `${target.toUpperCase()} verification API credentials cleared.`,
+            providerStatus: {
+              configured: slot.configured,
+              enabled: slot.enabled,
+              provider: slot.provider,
+              mode: slot.mode,
+              apiBaseUrl: slot.apiBaseUrl,
+              apiKeyMasked: slot.apiKeyMasked,
+              hasApiSecret: slot.hasApiSecret,
+              source: slot.source,
+            },
+          },
+          200,
+          request,
+          env
+        );
+      }
+
+      const rawProvider = String(parsed.body?.provider || existing?.provider || 'manual_review_only').trim().toLowerCase();
+      if (rawProvider !== 'manual_review_only' && !supported.includes(rawProvider)) {
+        return jsonResponse(
+          { ok: false, status: 'UNSUPPORTED_PROVIDER', message: `Unsupported ${target.toUpperCase()} provider "${rawProvider}".` },
+          400,
+          request,
+          env
+        );
+      }
+
+      const rawBaseUrl = String(parsed.body?.apiBaseUrl ?? existing?.apiBaseUrl ?? '').trim();
+      if (rawBaseUrl) {
+        try {
+          const u = new URL(rawBaseUrl);
+          if (u.protocol !== 'https:') {
+            return jsonResponse(
+              { ok: false, status: 'INVALID_API_URL', message: 'API Base URL must use HTTPS.' },
+              400,
+              request,
+              env
+            );
+          }
+        } catch {
+          return jsonResponse(
+            { ok: false, status: 'INVALID_API_URL', message: 'Enter a valid HTTPS API endpoint URL.' },
+            400,
+            request,
+            env
+          );
+        }
+      }
+
+      const enabled = parsed.body?.enabled !== undefined ? Boolean(parsed.body.enabled) : existing?.enabled !== false;
+      const incomingApiKey = String(parsed.body?.apiKey || '').trim();
+      const incomingApiSecret = String(parsed.body?.apiSecret || '').trim();
+
+      const nextApiKeyEnc = incomingApiKey
+        ? await encryptKycSecret(incomingApiKey, env)
+        : existing?.apiKeyEnc || '';
+      const nextApiKeyMasked = incomingApiKey
+        ? maskApiKey(incomingApiKey)
+        : existing?.apiKeyMasked || '';
+      const nextApiSecretEnc = incomingApiSecret
+        ? await encryptKycSecret(incomingApiSecret, env)
+        : existing?.apiSecretEnc || '';
+
+      await firestore.setDoc('server_kyc_provider_secrets', target, {
+        target,
+        provider: rawProvider,
+        enabled,
+        apiBaseUrl: rawBaseUrl,
+        apiKeyEnc: nextApiKeyEnc,
+        apiKeyMasked: nextApiKeyMasked,
+        apiSecretEnc: nextApiSecretEnc,
+        updatedAtIso: now.toISOString(),
+        updatedByUid: caller.uid,
+        updatedByEmail: caller.email || '',
+      });
+
+      await writeFinanceAuditLog(firestore, {
+        action: 'KYC_API_CONFIG_UPDATED',
+        actorUid: caller.uid,
+        actorRole: actor.effectiveRole,
+        actorEmail: caller.email || '',
+        targetCollection: 'server_kyc_provider_secrets',
+        targetId: target,
+        summary: `Super Admin updated ${target.toUpperCase()} verification API config (provider=${rawProvider}, enabled=${enabled}, keyUpdated=${Boolean(incomingApiKey)}, secretUpdated=${Boolean(incomingApiSecret)}).`,
+        now,
+      });
+
+      const refreshed = await loadEffectiveKycProviderConfig(env, firestore);
+      const slot = refreshed[target];
+      return jsonResponse(
+        {
+          ok: true,
+          target,
+          message: `${target.toUpperCase()} verification API configuration saved securely (encrypted at rest).`,
+          providerStatus: {
+            configured: slot.configured,
+            enabled: slot.enabled,
+            provider: slot.provider,
+            mode: slot.mode,
+            apiBaseUrl: slot.apiBaseUrl,
+            apiKeyMasked: slot.apiKeyMasked,
+            hasApiSecret: slot.hasApiSecret,
+            source: slot.source,
+            updatedAtIso: slot.updatedAtIso,
+            updatedByEmail: slot.updatedByEmail,
+            missingKeys: slot.missingKeys,
           },
         },
         200,

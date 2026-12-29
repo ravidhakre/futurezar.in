@@ -4,12 +4,15 @@ import {
   CheckCircle2,
   Eye,
   FileText,
+  KeyRound,
   Landmark,
   Loader2,
+  Lock,
   RefreshCw,
   ScrollText,
   Settings2,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
@@ -23,6 +26,7 @@ import {
   fetchAdminPayoutReconciliations,
   reviewAdminBankSubmission,
   reviewAdminPanSubmission,
+  saveAdminKycApiConfig,
   updateCandidateFinancePolicy,
 } from '../../services/candidateFinanceService';
 
@@ -170,6 +174,21 @@ export function AdminKycQueueTab({ kind = 'pan', canViewSensitiveKyc = false, on
                           <div className="font-mono text-[11px] text-[#64748B]">
                             {item.maskedAccountNumber || '—'} • {item.ifscCode}
                           </div>
+                          {item.linkedPanMasked && (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
+                              <span className="font-mono text-[#475569]">PAN: {item.linkedPanMasked}</span>
+                              {item.panNameMatched === true && (
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-700">
+                                  PAN Match ✓
+                                </span>
+                              )}
+                              {item.panNameMatched === false && (
+                                <span className="rounded bg-rose-50 px-1.5 py-0.5 font-bold text-rose-700">
+                                  PAN Mismatch ✗
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </>
                       )}
                     </td>
@@ -272,14 +291,52 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
   const [loading, setLoading] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [requirePan, setRequirePan] = useState(overview?.policy?.requireVerifiedPanForWithdrawal ?? true);
+  const [requirePanNameMatch, setRequirePanNameMatch] = useState(overview?.policy?.requirePanNameMatchForBank ?? true);
+  const [tdsRate, setTdsRate] = useState(String(overview?.policy?.tdsRatePercent ?? 2));
   const [minInr, setMinInr] = useState(String(overview?.policy?.minimumWithdrawalInr || 1000));
   const [payoutMode, setPayoutMode] = useState(overview?.policy?.defaultPayoutMode || 'IMPS');
+
+  // Super Admin PAN & Bank Verification API Config State (Write-Only Secrets)
+  const [panApiForm, setPanApiForm] = useState({
+    provider: overview?.providers?.pan?.provider || 'manual_review_only',
+    apiBaseUrl: overview?.providers?.pan?.apiBaseUrl || '',
+    apiKey: '',
+    apiSecret: '',
+    enabled: overview?.providers?.pan?.enabled ?? true,
+  });
+  const [bankApiForm, setBankApiForm] = useState({
+    provider: overview?.providers?.bank?.provider || 'manual_review_only',
+    apiBaseUrl: overview?.providers?.bank?.apiBaseUrl || '',
+    apiKey: '',
+    apiSecret: '',
+    enabled: overview?.providers?.bank?.enabled ?? true,
+  });
+  const [savingApiTarget, setSavingApiTarget] = useState('');
+  const [apiFeedback, setApiFeedback] = useState(null);
 
   useEffect(() => {
     if (overview?.policy) {
       setRequirePan(Boolean(overview.policy.requireVerifiedPanForWithdrawal));
+      setRequirePanNameMatch(overview.policy.requirePanNameMatchForBank !== false);
+      setTdsRate(String(overview.policy.tdsRatePercent ?? 2));
       setMinInr(String(overview.policy.minimumWithdrawalInr || 1000));
       setPayoutMode(overview.policy.defaultPayoutMode || 'IMPS');
+    }
+    if (overview?.providers?.pan) {
+      setPanApiForm((prev) => ({
+        ...prev,
+        provider: overview.providers.pan.provider || 'manual_review_only',
+        apiBaseUrl: overview.providers.pan.apiBaseUrl || '',
+        enabled: overview.providers.pan.enabled ?? true,
+      }));
+    }
+    if (overview?.providers?.bank) {
+      setBankApiForm((prev) => ({
+        ...prev,
+        provider: overview.providers.bank.provider || 'manual_review_only',
+        apiBaseUrl: overview.providers.bank.apiBaseUrl || '',
+        enabled: overview.providers.bank.enabled ?? true,
+      }));
     }
   }, [overview]);
 
@@ -305,10 +362,12 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
     try {
       await updateCandidateFinancePolicy({
         requireVerifiedPanForWithdrawal: requirePan,
+        requirePanNameMatchForBank: requirePanNameMatch,
+        tdsRatePercent: Math.max(0, Math.min(30, Number(tdsRate || 0))),
         minimumWithdrawalInr: Math.max(1000, Number(minInr || 1000)),
         defaultPayoutMode: payoutMode,
       });
-      if (onNotify) onNotify('Candidate finance policy updated.');
+      if (onNotify) onNotify('Candidate finance & TDS policy updated.');
       if (onRefreshOverview) onRefreshOverview();
     } catch (err) {
       if (onNotify) onNotify(err?.message || 'Unable to save policy.');
@@ -317,7 +376,56 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
     }
   };
 
+  const handleSaveKycApi = async (target, e) => {
+    e.preventDefault();
+    const draft = target === 'pan' ? panApiForm : bankApiForm;
+    setSavingApiTarget(target);
+    setApiFeedback(null);
+    try {
+      const res = await saveAdminKycApiConfig({
+        target,
+        provider: draft.provider,
+        apiBaseUrl: draft.apiBaseUrl.trim(),
+        apiKey: draft.apiKey.trim(),
+        apiSecret: draft.apiSecret.trim(),
+        enabled: draft.enabled,
+      });
+      if (target === 'pan') {
+        setPanApiForm((prev) => ({ ...prev, apiKey: '', apiSecret: '' }));
+      } else {
+        setBankApiForm((prev) => ({ ...prev, apiKey: '', apiSecret: '' }));
+      }
+      setApiFeedback({ type: 'success', text: res.message || `${target.toUpperCase()} API saved securely.` });
+      if (onNotify) onNotify(res.message || `${target.toUpperCase()} verification API updated.`);
+      if (onRefreshOverview) onRefreshOverview();
+    } catch (err) {
+      setApiFeedback({ type: 'error', text: err?.message || `Unable to save ${target.toUpperCase()} API configuration.` });
+    } finally {
+      setSavingApiTarget('');
+    }
+  };
+
+  const handleClearKycApi = async (target) => {
+    setSavingApiTarget(`clear_${target}`);
+    setApiFeedback(null);
+    try {
+      const res = await saveAdminKycApiConfig({ target, clearCredentials: true });
+      if (target === 'pan') {
+        setPanApiForm({ provider: 'manual_review_only', apiBaseUrl: '', apiKey: '', apiSecret: '', enabled: false });
+      } else {
+        setBankApiForm({ provider: 'manual_review_only', apiBaseUrl: '', apiKey: '', apiSecret: '', enabled: false });
+      }
+      setApiFeedback({ type: 'success', text: res.message || `${target.toUpperCase()} API credentials cleared.` });
+      if (onRefreshOverview) onRefreshOverview();
+    } catch (err) {
+      setApiFeedback({ type: 'error', text: err?.message || 'Unable to clear API credentials.' });
+    } finally {
+      setSavingApiTarget('');
+    }
+  };
+
   const providers = overview?.providers || {};
+  const isSuperAdmin = overview?.actorCapabilities?.isSuperAdmin !== false && overview?.actorCapabilities?.effectiveRole === 'super_admin';
 
   return (
     <div className="space-y-6">
@@ -325,16 +433,27 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
         <Card>
           <div className="flex items-center gap-2">
             <Settings2 className="h-5 w-5 text-[#159BD7]" />
-            <h2 className="font-display text-base font-bold text-[#16324F]">Candidate Withdrawal Policy</h2>
+            <h2 className="font-display text-base font-bold text-[#16324F]">Candidate Withdrawal &amp; TDS Policy</h2>
           </div>
           <form onSubmit={handleSavePolicy} className="mt-4 space-y-3">
-            <FormInput
-              label="Minimum Withdrawal Amount (₹ — Floor ₹1,000)"
-              type="number"
-              min={1000}
-              value={minInr}
-              onChange={(e) => setMinInr(e.target.value)}
-            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormInput
+                label="Minimum Withdrawal (₹ — Floor ₹1,000)"
+                type="number"
+                min={1000}
+                value={minInr}
+                onChange={(e) => setMinInr(e.target.value)}
+              />
+              <FormInput
+                label="Statutory TDS Rate (%)"
+                type="number"
+                min={0}
+                max={30}
+                step="0.5"
+                value={tdsRate}
+                onChange={(e) => setTdsRate(e.target.value)}
+              />
+            </div>
             <FormSelect
               label="Default Payout Transfer Mode"
               options={['IMPS', 'NEFT', 'RTGS', 'UPI']}
@@ -345,7 +464,13 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
               id="policy-require-pan"
               checked={requirePan}
               onChange={(e) => setRequirePan(e.target.checked)}
-              label="Require Verified PAN before candidate withdrawal eligibility"
+              label="Mandatory: Require Verified PAN before withdrawal (for 2% TDS compliance)"
+            />
+            <FormCheckbox
+              id="policy-require-pan-bank-match"
+              checked={requirePanNameMatch}
+              onChange={(e) => setRequirePanNameMatch(e.target.checked)}
+              label="Verify Bank Account holder name against Verified PAN number & name"
             />
             <Button type="submit" size="sm" variant="primary" disabled={savingPolicy}>
               {savingPolicy ? 'Saving...' : 'Save Policy'}
@@ -356,25 +481,31 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
         <Card>
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-[#FF8A35]" />
-            <h2 className="font-display text-base font-bold text-[#16324F]">Provider Configuration Status (Non-Secret)</h2>
+            <h2 className="font-display text-base font-bold text-[#16324F]">Live Verification &amp; Payout Status</h2>
           </div>
           <div className="mt-4 space-y-2.5 text-xs">
             <div className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3">
               <div>
                 <div className="font-bold text-[#16324F]">PAN Verification Adapter</div>
-                <div className="text-[#64748B]">Provider: {providers.pan?.provider || 'manual_review_only'}</div>
+                <div className="text-[#64748B]">
+                  Provider: <strong>{providers.pan?.provider || 'manual_review_only'}</strong>
+                  {providers.pan?.apiKeyMasked ? ` • Key: ${providers.pan.apiKeyMasked}` : ''}
+                </div>
               </div>
               <Badge variant={providers.pan?.configured ? 'success' : 'warning'}>
-                {providers.pan?.configured ? 'Configured' : 'Manual Review'}
+                {providers.pan?.configured ? 'API Active' : 'Manual Review'}
               </Badge>
             </div>
             <div className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3">
               <div>
-                <div className="font-bold text-[#16324F]">Bank Verification Adapter</div>
-                <div className="text-[#64748B]">Provider: {providers.bank?.provider || 'manual_review_only'}</div>
+                <div className="font-bold text-[#16324F]">Bank Verification Adapter (PAN-Linked)</div>
+                <div className="text-[#64748B]">
+                  Provider: <strong>{providers.bank?.provider || 'manual_review_only'}</strong>
+                  {providers.bank?.apiKeyMasked ? ` • Key: ${providers.bank.apiKeyMasked}` : ''}
+                </div>
               </div>
               <Badge variant={providers.bank?.configured ? 'success' : 'warning'}>
-                {providers.bank?.configured ? 'Configured' : 'Manual Review'}
+                {providers.bank?.configured ? 'API Active' : 'Manual Review'}
               </Badge>
             </div>
             <div className="flex items-center justify-between rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3">
@@ -391,6 +522,187 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
           </div>
         </Card>
       </div>
+
+      {/* Super Admin PAN & Bank Verification API Key Setup (AES-256-GCM Encrypted Server-Side) */}
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-[#16324F]">
+                PAN &amp; Bank Verification API Configuration (Super Admin Only)
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Enter your PAN Verification API and Bank Verification API credentials here. Keys are encrypted with AES-256-GCM inside the Cloudflare Worker and are never exposed back to browsers.
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-700">
+            <Lock className="h-3 w-3" /> Encrypted Server-Side
+          </span>
+        </div>
+
+        {apiFeedback && (
+          <div
+            className={`mt-4 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+              apiFeedback.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {apiFeedback.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
+            <span>{apiFeedback.text}</span>
+          </div>
+        )}
+
+        {!isSuperAdmin ? (
+          <p className="mt-4 text-xs text-[#64748B]">
+            Only Root Super Admin can view or update PAN &amp; Bank Verification API credentials.
+          </p>
+        ) : (
+          <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {/* PAN Verification API Form */}
+            <form
+              onSubmit={(e) => handleSaveKycApi('pan', e)}
+              className="space-y-3.5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-display text-sm font-bold text-[#16324F]">
+                  <FileText className="h-4 w-4 text-[#FF8A35]" /> PAN Verification API
+                </div>
+                <Badge variant={providers.pan?.configured ? 'success' : 'neutral'}>
+                  {providers.pan?.configured ? 'Active' : 'Not Active'}
+                </Badge>
+              </div>
+              <FormSelect
+                label="PAN API Provider"
+                options={[
+                  { value: 'manual_review_only', label: 'Manual Review Only (No API)' },
+                  { value: 'cashfree_verification', label: 'Cashfree Verification Suite (PAN)' },
+                  { value: 'surepass', label: 'Surepass PAN API' },
+                  { value: 'signzy', label: 'Signzy PAN API' },
+                  { value: 'custom_http', label: 'Custom HTTPS PAN Verification API' },
+                ]}
+                value={panApiForm.provider}
+                onChange={(e) => setPanApiForm((prev) => ({ ...prev, provider: e.target.value }))}
+              />
+              <FormInput
+                label="API Endpoint URL (Optional — Required for Custom API)"
+                value={panApiForm.apiBaseUrl}
+                onChange={(e) => setPanApiForm((prev) => ({ ...prev, apiBaseUrl: e.target.value }))}
+                placeholder="https://api.provider.com/verification/pan"
+              />
+              <FormInput
+                label={`API Key / Client ID ${providers.pan?.apiKeyMasked ? `(Saved: ${providers.pan.apiKeyMasked})` : ''}`}
+                type="password"
+                value={panApiForm.apiKey}
+                onChange={(e) => setPanApiForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                placeholder={providers.pan?.apiKeyMasked ? 'Leave blank to keep existing key' : 'Enter PAN API Key / Client ID'}
+              />
+              <FormInput
+                label={`API Secret / Client Secret ${providers.pan?.hasApiSecret ? '(Encrypted Secret Saved)' : ''}`}
+                type="password"
+                value={panApiForm.apiSecret}
+                onChange={(e) => setPanApiForm((prev) => ({ ...prev, apiSecret: e.target.value }))}
+                placeholder={providers.pan?.hasApiSecret ? 'Leave blank to keep existing secret' : 'Enter API Secret (optional for Surepass)'}
+              />
+              <FormCheckbox
+                id="pan-api-enabled"
+                checked={panApiForm.enabled}
+                onChange={(e) => setPanApiForm((prev) => ({ ...prev, enabled: e.target.checked }))}
+                label="Enable automated PAN API verification"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <Button type="submit" size="sm" variant="cta" disabled={savingApiTarget === 'pan'}>
+                  {savingApiTarget === 'pan' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save PAN API
+                </Button>
+                {providers.pan?.source === 'admin_panel' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingApiTarget === 'clear_pan'}
+                    onClick={() => handleClearKycApi('pan')}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Clear Keys
+                  </Button>
+                )}
+              </div>
+            </form>
+
+            {/* Bank Verification API Form */}
+            <form
+              onSubmit={(e) => handleSaveKycApi('bank', e)}
+              className="space-y-3.5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-display text-sm font-bold text-[#16324F]">
+                  <Landmark className="h-4 w-4 text-[#159BD7]" /> Bank Verification API (PAN-Matched)
+                </div>
+                <Badge variant={providers.bank?.configured ? 'success' : 'neutral'}>
+                  {providers.bank?.configured ? 'Active' : 'Not Active'}
+                </Badge>
+              </div>
+              <FormSelect
+                label="Bank Verification Provider"
+                options={[
+                  { value: 'manual_review_only', label: 'Manual Review Only (No API)' },
+                  { value: 'cashfree_verification', label: 'Cashfree Bank Account Verification' },
+                  { value: 'razorpayx_fav', label: 'RazorpayX Fund Account Validation' },
+                  { value: 'surepass', label: 'Surepass Bank Verification API' },
+                  { value: 'custom_http', label: 'Custom HTTPS Bank Verification API' },
+                ]}
+                value={bankApiForm.provider}
+                onChange={(e) => setBankApiForm((prev) => ({ ...prev, provider: e.target.value }))}
+              />
+              <FormInput
+                label="API Endpoint URL (Optional — Required for Custom API)"
+                value={bankApiForm.apiBaseUrl}
+                onChange={(e) => setBankApiForm((prev) => ({ ...prev, apiBaseUrl: e.target.value }))}
+                placeholder="https://api.provider.com/verification/bank-account"
+              />
+              <FormInput
+                label={`API Key / Client ID ${providers.bank?.apiKeyMasked ? `(Saved: ${providers.bank.apiKeyMasked})` : ''}`}
+                type="password"
+                value={bankApiForm.apiKey}
+                onChange={(e) => setBankApiForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                placeholder={providers.bank?.apiKeyMasked ? 'Leave blank to keep existing key' : 'Enter Bank API Key / Client ID'}
+              />
+              <FormInput
+                label={`API Secret / Client Secret ${providers.bank?.hasApiSecret ? '(Encrypted Secret Saved)' : ''}`}
+                type="password"
+                value={bankApiForm.apiSecret}
+                onChange={(e) => setBankApiForm((prev) => ({ ...prev, apiSecret: e.target.value }))}
+                placeholder={providers.bank?.hasApiSecret ? 'Leave blank to keep existing secret' : 'Enter API Secret (optional for Surepass)'}
+              />
+              <FormCheckbox
+                id="bank-api-enabled"
+                checked={bankApiForm.enabled}
+                onChange={(e) => setBankApiForm((prev) => ({ ...prev, enabled: e.target.checked }))}
+                label="Enable automated Bank Verification API"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <Button type="submit" size="sm" variant="primary" disabled={savingApiTarget === 'bank'}>
+                  {savingApiTarget === 'bank' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save Bank API
+                </Button>
+                {providers.bank?.source === 'admin_panel' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingApiTarget === 'clear_bank'}
+                    onClick={() => handleClearKycApi('bank')}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Clear Keys
+                  </Button>
+                )}
+              </div>
+            </form>
+          </div>
+        )}
+      </Card>
 
       <Card className="overflow-hidden p-0">
         <div className="flex items-center justify-between border-b border-[#E5EAF0] px-5 py-4">
