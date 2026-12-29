@@ -1591,6 +1591,221 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   }
 
   // ==========================================================================
+  // A2-DIR. Scalable Indexed Directory Search (`GET /api/admin/directory/search`)
+  //         Built for 100,000+ users & candidates: O(1) ID lookup + O(log N)
+  //         Firestore range prefix queries; max 25 items returned per request.
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/admin/directory/search') {
+    const callerRole = String(caller.role || '').trim().toLowerCase();
+    const isAdminLevel = ['super_admin', 'admin', 'management'].includes(callerRole);
+    let staffDoc = null;
+    if (!isAdminLevel) {
+      staffDoc = await firestore.getDoc('staff_profiles', caller.uid).catch(() => null);
+    }
+    const activeStaffRole =
+      staffDoc && String(staffDoc.status || '').toUpperCase() === 'ACTIVE'
+        ? String(staffDoc.staffRole || '').trim().toLowerCase()
+        : '';
+    const canSearchAll =
+      isAdminLevel || ['admin', 'management', 'hr_manager'].includes(activeStaffRole);
+    const canSearchScopedHr = ['hr', 'hr_executive', 'team_leader'].includes(activeStaffRole);
+
+    if (!canSearchAll && !canSearchScopedHr) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Admin or authorized staff access required.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    const searchType = String(url.searchParams.get('type') || 'candidates').trim().toLowerCase() === 'users'
+      ? 'users'
+      : 'candidates';
+    const rawQ = String(url.searchParams.get('q') || '').trim().slice(0, 100);
+    const limit = Math.max(1, Math.min(25, Math.round(Number(url.searchParams.get('limit') || 15)) || 15));
+
+    if (searchType === 'users' && !canSearchAll) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Only Super Admin or Management can search all registered users.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    const toTitlePrefix = (str) =>
+      str
+        .split(/\s+/)
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1).toLowerCase() : ''))
+        .join(' ');
+
+    const runPrefixQuery = async (colName, fieldName, prefix, max = 15) => {
+      if (!prefix) return [];
+      try {
+        return await firestore.queryCollection(colName, {
+          filters: [
+            { field: fieldName, op: 'GREATER_THAN_OR_EQUAL', value: prefix },
+            { field: fieldName, op: 'LESS_THAN_OR_EQUAL', value: `${prefix}\uf8ff` },
+          ],
+          limit: max,
+        });
+      } catch {
+        return [];
+      }
+    };
+
+    const normalizeItem = (docData, source) => {
+      const uid = String(docData.uid || docData.id || '');
+      const fullName = String(docData.fullName || docData.displayName || '').trim();
+      return {
+        uid,
+        id: uid,
+        fullName: fullName || 'Unnamed User',
+        displayName: String(docData.displayName || docData.fullName || fullName || 'Unnamed User').trim(),
+        email: String(docData.email || '').trim().toLowerCase(),
+        mobile: String(docData.mobile || docData.mobileE164 || docData.nationalMobile || '').trim(),
+        candidateId: String(docData.candidateId || '').trim(),
+        city: String(docData.city || '').trim(),
+        state: String(docData.state || '').trim(),
+        status: String(docData.lifecycleState || docData.status || 'Active').trim(),
+        role: String(docData.role || (source === 'candidates' ? 'candidate' : 'user')).trim(),
+        source,
+      };
+    };
+
+    const byUid = new Map();
+    const addDocs = (list, source) => {
+      for (const d of list || []) {
+        if (!d) continue;
+        if (canSearchScopedHr && !canSearchAll) {
+          if (d.assignedHrUid !== caller.uid && d.assignedStaffUid !== caller.uid) continue;
+        }
+        const item = normalizeItem(d, source);
+        if (!item.uid) continue;
+        const existing = byUid.get(item.uid);
+        if (!existing) {
+          byUid.set(item.uid, item);
+        } else {
+          byUid.set(item.uid, {
+            ...existing,
+            fullName: existing.fullName !== 'Unnamed User' ? existing.fullName : item.fullName,
+            displayName: existing.displayName !== 'Unnamed User' ? existing.displayName : item.displayName,
+            email: existing.email || item.email,
+            mobile: existing.mobile || item.mobile,
+            candidateId: existing.candidateId || item.candidateId,
+            city: existing.city || item.city,
+            state: existing.state || item.state,
+          });
+        }
+      }
+    };
+
+    if (!rawQ) {
+      if (canSearchScopedHr && !canSearchAll) {
+        const scoped = await firestore
+          .queryCollection('candidates', {
+            filters: [{ field: 'assignedHrUid', op: 'EQUAL', value: caller.uid }],
+            limit,
+          })
+          .catch(() => []);
+        addDocs(scoped, 'candidates');
+      } else {
+        const primaryCol = searchType === 'users' ? 'users' : 'candidates';
+        const recent = await firestore.listDocs(primaryCol, { pageSize: limit }).catch(() => []);
+        addDocs(recent, primaryCol);
+      }
+    } else {
+      const qLower = rawQ.toLowerCase();
+      const qTitle = toTitlePrefix(rawQ);
+      const digitsOnly = rawQ.replace(/\D/g, '');
+      const tasks = [];
+
+      // 1. Direct O(1) lookup by UID / Doc ID
+      if (rawQ.length >= 6 && !rawQ.includes(' ')) {
+        tasks.push(
+          firestore.getDoc('candidates', rawQ).then((d) => (d ? addDocs([d], 'candidates') : null)).catch(() => null)
+        );
+        if (searchType === 'users') {
+          tasks.push(
+            firestore.getDoc('users', rawQ).then((d) => (d ? addDocs([d], 'users') : null)).catch(() => null)
+          );
+        }
+      }
+
+      // 2. Indexed Email prefix lookup (O(log N) across 1,000,000+ docs)
+      tasks.push(
+        runPrefixQuery('candidates', 'email', qLower, limit).then((r) => addDocs(r, 'candidates'))
+      );
+      if (searchType === 'users') {
+        tasks.push(
+          runPrefixQuery('users', 'email', qLower, limit).then((r) => addDocs(r, 'users'))
+        );
+      }
+
+      // 3. Indexed Name prefix lookups (exact case + Title-Case for both candidates & users)
+      tasks.push(
+        runPrefixQuery('candidates', 'fullName', qTitle, limit).then((r) => addDocs(r, 'candidates'))
+      );
+      if (rawQ !== qTitle) {
+        tasks.push(
+          runPrefixQuery('candidates', 'fullName', rawQ, limit).then((r) => addDocs(r, 'candidates'))
+        );
+      }
+      if (searchType === 'users') {
+        tasks.push(
+          runPrefixQuery('users', 'displayName', qTitle, limit).then((r) => addDocs(r, 'users'))
+        );
+        if (rawQ !== qTitle) {
+          tasks.push(
+            runPrefixQuery('users', 'displayName', rawQ, limit).then((r) => addDocs(r, 'users'))
+          );
+        }
+      }
+
+      // 4. Indexed Mobile / Candidate ID lookups when query has digits or ID prefix
+      if (digitsOnly.length >= 3) {
+        tasks.push(
+          runPrefixQuery('candidates', 'mobile', rawQ, limit).then((r) => addDocs(r, 'candidates'))
+        );
+        tasks.push(
+          runPrefixQuery('candidates', 'nationalMobile', digitsOnly, limit).then((r) => addDocs(r, 'candidates'))
+        );
+        tasks.push(
+          runPrefixQuery('candidates', 'mobileE164', rawQ.startsWith('+') ? rawQ : `+91${digitsOnly}`, limit).then((r) => addDocs(r, 'candidates'))
+        );
+        if (searchType === 'users') {
+          tasks.push(
+            runPrefixQuery('users', 'mobile', rawQ, limit).then((r) => addDocs(r, 'users'))
+          );
+        }
+      }
+      if (/^[a-z0-9_-]{3,}$/i.test(rawQ)) {
+        tasks.push(
+          runPrefixQuery('candidates', 'candidateId', rawQ.toUpperCase(), limit).then((r) => addDocs(r, 'candidates'))
+        );
+      }
+
+      await Promise.all(tasks);
+    }
+
+    const items = Array.from(byUid.values()).slice(0, limit);
+    return jsonResponse(
+      {
+        ok: true,
+        type: searchType,
+        query: rawQ,
+        count: items.length,
+        indexedSearch: true,
+        items,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
   // A2. GET /api/upload-policy — Authoritative Active Upload Limit for Signed-In Users
   // ==========================================================================
   if (method === 'GET' && pathname === '/api/upload-policy') {

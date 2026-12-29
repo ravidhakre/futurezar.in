@@ -145,13 +145,42 @@ function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
+function isProductionEnv(env = {}) {
+  return String(env.ENVIRONMENT || '').trim().toLowerCase() === 'production';
+}
+
 function getInvitePepper(env = {}) {
-  return String(
-    env.STAFF_INVITE_TOKEN_PEPPER ||
-      env.CAREERS_OTP_PEPPER ||
-      env.FIREBASE_PROJECT_ID ||
-      'futurezar-staff-invite-v1'
-  ).trim();
+  const configured = String(env.STAFF_INVITE_TOKEN_PEPPER || env.CAREERS_OTP_PEPPER || '').trim();
+  if (configured.length >= 16) return configured;
+  if (isProductionEnv(env)) {
+    throw Object.assign(
+      new Error('STAFF_INVITE_TOKEN_PEPPER (32+ char secret) must be configured in production.'),
+      { code: 'INVITE_PEPPER_NOT_CONFIGURED', httpStatus: 503 }
+    );
+  }
+  return String(env.FIREBASE_PROJECT_ID || 'futurezar-staff-invite-dev-v1').trim();
+}
+
+function canActorManageInvitation(actor, inv, callerUid) {
+  if (!actor || !inv) return false;
+  if (actor.isSuperAdmin) return true;
+  if (!actor.isAuthorizedHr) return false;
+  const invRole = normalizeStaffRole(inv.staffRole || '');
+  const invDept = String(inv.department || '').trim();
+  const invPerms = Array.isArray(inv.permissions) ? inv.permissions : [];
+  // HR can NEVER view, resend, or revoke privileged invitations outside HR's own role/dept/permission ceiling
+  if (!actor.allowedRoles.has(invRole)) return false;
+  if (!actor.allowedDepartments.has(invDept)) return false;
+  if (invPerms.some((p) => !actor.allowedPermissions.has(p))) return false;
+  return inv.invitedByUid === callerUid || actor.effectiveRole === 'hr_manager';
+}
+
+function canExposeManualInviteLink(actor, env, emailRes) {
+  if (!actor?.isSuperAdmin) return false;
+  if (emailRes?.delivered) return false;
+  if (emailRes?.status !== 'EMAIL_PROVIDER_NOT_CONFIGURED') return false;
+  if (!isProductionEnv(env)) return true;
+  return String(env.ALLOW_MANUAL_STAFF_INVITE_LINK || '').trim().toLowerCase() === 'true';
 }
 
 export async function hashInvitationToken(rawToken, env = {}) {
@@ -435,7 +464,17 @@ export async function handleStaffInvitationPublicRoutes({
     );
   }
 
-  const tokenHash = await hashInvitationToken(rawToken, env);
+  let tokenHash;
+  try {
+    tokenHash = await hashInvitationToken(rawToken, env);
+  } catch (err) {
+    return jsonResponse(
+      { ok: false, valid: false, status: err?.code || 'SERVICE_NOT_CONFIGURED', message: err?.message },
+      err?.httpStatus || 503,
+      request,
+      env
+    );
+  }
   const matches = await firestore
     .queryCollection('staff_invitations', {
       filters: [{ field: 'tokenHash', op: 'EQUAL', value: tokenHash }],
@@ -493,7 +532,20 @@ export async function handleStaffInvitationPublicRoutes({
     );
   }
 
+  // Explicit single-use concurrency guard (blocks concurrent 'Accepting' state)
+  if (invite.status !== 'Pending') {
+    return jsonResponse(
+      { ok: false, valid: false, status: 'INVITATION_IN_PROGRESS_OR_USED', message: 'This staff invitation is already being processed or has been used.' },
+      409,
+      request,
+      env
+    );
+  }
+
   const emailProviderCfg = getEmailProviderConfig(env);
+  const allowStagingNoEmail =
+    !isProductionEnv(env) ||
+    String(env.ALLOW_MANUAL_STAFF_INVITE_LINK || '').trim().toLowerCase() === 'true';
 
   // --------------------------------------------------------------------------
   // 1. POST /api/staff-invitations/validate — Inspect Invitation Metadata Safely
@@ -655,7 +707,21 @@ export async function handleStaffInvitationPublicRoutes({
       );
     }
 
-    // Verify invited email via OTP when email provider is configured or an OTP was issued
+    // Fail closed in production if email OTP provider is not configured (never silently bypass OTP!)
+    if (!emailProviderCfg.configured && !allowStagingNoEmail) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+          message: 'Email verification service must be configured before accepting staff invitations in production.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    // Verify invited email via OTP whenever email provider is configured or an OTP was issued
     let emailOtpVerified = false;
     const mustVerifyOtp = Boolean(emailProviderCfg.configured) || Boolean(invite.otpHash);
     if (mustVerifyOtp) {
@@ -1026,11 +1092,7 @@ export async function handleStaffInvitationAdminRoutes({
 
     const scoped = actor.isSuperAdmin
       ? docs
-      : docs.filter(
-          (d) =>
-            d.invitedByUid === caller.uid ||
-            actor.allowedDepartments.has(d.department)
-        );
+      : docs.filter((d) => canActorManageInvitation(actor, d, caller.uid));
 
     // Lazily persist Expired status on stale Pending records
     const items = [];
@@ -1246,6 +1308,38 @@ export async function handleStaffInvitationAdminRoutes({
     const expiresAtIso = expiresAt.toISOString();
     const expiresAtLabel = `${expiresAt.toUTCString()} (${ttlHours}h validity)`;
 
+    // Fail closed in production when pepper or email gateway is missing (unless explicit staging flag is enabled)
+    let pepperCheckOk = true;
+    try {
+      getInvitePepper(env);
+    } catch (err) {
+      pepperCheckOk = false;
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVITE_PEPPER_NOT_CONFIGURED', message: err?.message },
+        err?.httpStatus || 503,
+        request,
+        env
+      );
+    }
+    if (!pepperCheckOk) return null;
+
+    const emailProviderCheck = getEmailProviderConfig(env);
+    const allowManualStaging =
+      !isProductionEnv(env) ||
+      String(env.ALLOW_MANUAL_STAFF_INVITE_LINK || '').trim().toLowerCase() === 'true';
+    if (!emailProviderCheck.configured && !allowManualStaging) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+          message: 'Configure EMAIL_PROVIDER and EMAIL_API_KEY on Cloudflare Worker before sending staff invitations in production.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
     const inviteId = `stfinv_${now.getTime().toString(36)}_${randomHex(5)}`;
     const rawToken = randomHex(32); // 256-bit cryptographically secure single-use token
     const tokenHash = await hashInvitationToken(rawToken, env);
@@ -1333,6 +1427,7 @@ export async function handleStaffInvitationAdminRoutes({
       now,
     });
 
+    const exposeManual = canExposeManualInviteLink(actor, env, emailRes);
     return jsonResponse(
       {
         ok: true,
@@ -1340,11 +1435,12 @@ export async function handleStaffInvitationAdminRoutes({
         emailDelivered: Boolean(emailRes.delivered),
         emailStatus: emailRes.status || (emailRes.delivered ? 'SENT' : 'PENDING_EMAIL_CONFIG'),
         invitation: sanitizeInvitationForAdmin(record, now),
-        // Provide one-time manual handoff link ONLY when email gateway is not yet configured on staging
-        ...(!emailRes.delivered ? { manualInviteUrl: inviteUrl } : {}),
+        ...(exposeManual ? { manualInviteUrl: inviteUrl } : {}),
         message: emailRes.delivered
           ? `Staff invitation sent to ${emailCheck.email}.`
-          : `Invitation created (Pending). Automated email delivery is awaiting server activation — share the one-time invite link securely with ${emailCheck.email}.`,
+          : exposeManual
+            ? `Invitation created (Pending). Staging email gateway awaiting activation — share the one-time link securely with ${emailCheck.email}.`
+            : `Invitation created (Pending), but email delivery failed (${emailRes.status || 'PROVIDER_ERROR'}). Please check Email Gateway status and retry.`,
       },
       201,
       request,
@@ -1362,8 +1458,13 @@ export async function handleStaffInvitationAdminRoutes({
     if (!existing) {
       return jsonResponse({ ok: false, status: 'NOT_FOUND', message: 'Invitation not found.' }, 404, request, env);
     }
-    if (!actor.isSuperAdmin && existing.invitedByUid !== caller.uid && !actor.allowedDepartments.has(existing.department)) {
-      return jsonResponse({ ok: false, status: 'FORBIDDEN', message: 'Not authorized to resend this invitation.' }, 403, request, env);
+    if (!canActorManageInvitation(actor, existing, caller.uid)) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Not authorized to resend this invitation.' },
+        403,
+        request,
+        env
+      );
     }
     if (existing.status === 'Accepted' || existing.status === 'Revoked') {
       return jsonResponse(
@@ -1436,16 +1537,19 @@ export async function handleStaffInvitationAdminRoutes({
       now,
     });
 
+    const exposeManualResend = canExposeManualInviteLink(actor, env, emailRes);
     return jsonResponse(
       {
         ok: true,
         inviteId,
         emailDelivered: Boolean(emailRes.delivered),
         invitation: sanitizeInvitationForAdmin(updated, now),
-        ...(!emailRes.delivered ? { manualInviteUrl: inviteUrl } : {}),
+        ...(exposeManualResend ? { manualInviteUrl: inviteUrl } : {}),
         message: emailRes.delivered
           ? `A fresh invitation link has been sent to ${existing.email} (previous link invalidated).`
-          : `Invitation token rotated & extended (previous link invalidated). Automated email is awaiting activation.`,
+          : exposeManualResend
+            ? `Invitation token rotated & extended (previous link invalidated). Automated email is awaiting activation.`
+            : `Invitation token rotated, but email delivery failed (${emailRes.status || 'PROVIDER_ERROR'}).`,
       },
       200,
       request,
@@ -1463,8 +1567,13 @@ export async function handleStaffInvitationAdminRoutes({
     if (!existing) {
       return jsonResponse({ ok: false, status: 'NOT_FOUND', message: 'Invitation not found.' }, 404, request, env);
     }
-    if (!actor.isSuperAdmin && existing.invitedByUid !== caller.uid && !actor.allowedDepartments.has(existing.department)) {
-      return jsonResponse({ ok: false, status: 'FORBIDDEN', message: 'Not authorized to revoke this invitation.' }, 403, request, env);
+    if (!canActorManageInvitation(actor, existing, caller.uid)) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Not authorized to revoke this invitation.' },
+        403,
+        request,
+        env
+      );
     }
     if (existing.status === 'Accepted') {
       return jsonResponse(

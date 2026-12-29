@@ -21,6 +21,7 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
+import AsyncPersonSearchPicker from '../../components/common/AsyncPersonSearchPicker';
 import { formatCurrency } from '../../utils/formatters';
 import {
   FIRESTORE_SAFE_BATCH_SIZE,
@@ -752,6 +753,7 @@ export function UnmatchedReportsPanel({ unmatchedRecords = [], candidates = [], 
   const [statusFilter, setStatusFilter] = useState('OPEN');
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [candidateUid, setCandidateUid] = useState('');
+  const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [linkExternalId, setLinkExternalId] = useState(true);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -769,13 +771,17 @@ export function UnmatchedReportsPanel({ unmatchedRecords = [], candidates = [], 
   const openResolve = (rec) => {
     setSelectedRecord(rec);
     setCandidateUid('');
+    setSelectedCandidate(null);
     setLinkExternalId(Boolean(rec.rawCandidateId));
     setNote('');
     setError('');
   };
 
   const handleResolve = async () => {
-    const cand = candidates.find((c) => (c.uid || c.id) === candidateUid);
+    const cand =
+      (selectedCandidate && (selectedCandidate.uid || selectedCandidate.id) === candidateUid
+        ? selectedCandidate
+        : null) || candidates.find((c) => (c.uid || c.id) === candidateUid);
     if (!cand) {
       setError('Select the verified candidate for this report row.');
       return;
@@ -952,21 +958,21 @@ export function UnmatchedReportsPanel({ unmatchedRecords = [], candidates = [], 
               </div>
             )}
 
-            <div>
-              <label className="mb-1 block font-semibold text-[#16324F]">Select Verified FutureZar Candidate</label>
-              <select
-                value={candidateUid}
-                onChange={(e) => setCandidateUid(e.target.value)}
-                className="w-full rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F]"
-              >
-                <option value="">— Choose Candidate —</option>
-                {candidates.map((c) => (
-                  <option key={c.uid || c.id} value={c.uid || c.id}>
-                    {c.fullName || 'Candidate'} ({c.candidateId || (c.uid || c.id).slice(0, 8)}) — {c.email || 'no email'} / {c.mobile || 'no mobile'}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <AsyncPersonSearchPicker
+              id="unmatched-resolve-candidate-picker"
+              label="Search Verified FutureZar Candidate"
+              required
+              type="candidates"
+              value={candidateUid}
+              selectedDisplay={selectedCandidate}
+              localItems={candidates}
+              onSelect={(picked) => {
+                setSelectedCandidate(picked || null);
+                setCandidateUid(picked?.uid || '');
+              }}
+              placeholder="Search by candidate name, Candidate ID, mobile, email, or UID..."
+              helperText="Indexed server search — handles lakhs of registered candidates smoothly."
+            />
 
             {selectedRecord.rawCandidateId && (
               <label className="flex items-start gap-2 rounded-xl border border-[#E5EAF0] bg-[#F5F8FA] p-3">

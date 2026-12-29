@@ -58,12 +58,19 @@ function createInMemoryFirestore(seed = {}) {
       ensure(col).delete(id);
       return true;
     },
+    async listDocs(col, { pageSize = 50 } = {}) {
+      return Array.from(ensure(col).values())
+        .slice(0, pageSize)
+        .map((x) => structuredClone(x));
+    },
     async queryCollection(col, { filters = [], limit = 200 } = {}) {
       const items = Array.from(ensure(col).values()).map((x) => structuredClone(x));
       return items
         .filter((item) =>
           filters.every((f) => {
             if (f.op === 'EQUAL') return item[f.field] === f.value;
+            if (f.op === 'GREATER_THAN_OR_EQUAL') return String(item[f.field] ?? '') >= String(f.value ?? '');
+            if (f.op === 'LESS_THAN_OR_EQUAL') return String(item[f.field] ?? '') <= String(f.value ?? '');
             return true;
           })
         )
@@ -594,5 +601,260 @@ describe('FutureZar — Safe Staff Invitation & Registration Workflow Suite', ()
     });
     expect(invMail.html).toContain('Accept Staff Invitation');
     expect(invMail.html).toContain('Kickstart Vision to Reality Private Limited');
+
+    // Verify scalable AsyncPersonSearchPicker is wired across all 3 Admin picker panels
+    const datasetPanelSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/DatasetProjectsTasksPanel.jsx'), 'utf8');
+    const reportPanelSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/WorkReportUploadCenterPanel.jsx'), 'utf8');
+    expect(staffPanelSrc).toContain('AsyncPersonSearchPicker');
+    expect(datasetPanelSrc).toContain('AsyncPersonSearchPicker');
+    expect(reportPanelSrc).toContain('AsyncPersonSearchPicker');
+  });
+
+  it('enforces all 5 hardened security fixes: HR privilege-scoped invite management, prod pepper/email fail-closed, manual link guard, and Accepting race guard', async () => {
+    const firestore = createInMemoryFirestore({
+      staff_profiles: {
+        'hrm-1': { uid: 'hrm-1', email: 'hrm@futurezar.ai', staffRole: 'hr_manager', status: 'ACTIVE', permissions: [] },
+      },
+    });
+    const sentEmails = [];
+    const fetchImpl = vi.fn(async (_url, init) => {
+      sentEmails.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ id: `re_${sentEmails.length}` }) };
+    });
+    const deps = {
+      firestore,
+      fetchImpl,
+      verifyToken: async (tok) => TOKENS[tok],
+      now: new Date('2026-12-29T10:00:00Z'),
+      lookupFirebaseUserByEmail: async () => ({ exists: false }),
+    };
+
+    // 1. Super Admin creates a privileged `admin` invite in `Operations` (an HR-allowed dept!)
+    const privRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations', {
+        method: 'POST',
+        token: 'superAdmin',
+        body: {
+          fullName: 'Ops Admin',
+          email: 'ops.admin@futurezar.ai',
+          mobile: '+919800112233',
+          department: 'Operations',
+          designation: 'Admin',
+          staffRole: 'admin',
+          permissions: ['staff.manage', 'settings.manage'],
+        },
+      }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(privRes.status).toBe(201);
+    const privJson = await privRes.json();
+
+    // HR Manager MUST NOT see, resend, or revoke Super Admin's privileged invitation
+    const hrListRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations', { method: 'GET', token: 'hrManager' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(hrListRes.status).toBe(200);
+    const hrList = await hrListRes.json();
+    expect(hrList.invitations.find((x) => x.id === privJson.inviteId)).toBeUndefined();
+
+    const hrResendPriv = await handleWorkerRequest(
+      makeReq(`/api/staff-invitations/${privJson.inviteId}/resend`, { method: 'POST', token: 'hrManager', body: {} }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(hrResendPriv.status).toBe(403);
+
+    const hrRevokePriv = await handleWorkerRequest(
+      makeReq(`/api/staff-invitations/${privJson.inviteId}/revoke`, { method: 'POST', token: 'hrManager', body: {} }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(hrRevokePriv.status).toBe(403);
+
+    // 2. Production fail-closed when STAFF_INVITE_TOKEN_PEPPER is missing -> 503
+    const prodNoPepper = {
+      ENVIRONMENT: 'production',
+      FIREBASE_PROJECT_ID: 'futurezar-b9ba2',
+      ALLOWED_ORIGINS: 'https://futurezar.ai',
+      EMAIL_PROVIDER: 'resend',
+      EMAIL_API_KEY: 're_prod_key',
+    };
+    const noPepperRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations', {
+        method: 'POST',
+        token: 'superAdmin',
+        body: {
+          fullName: 'Prod Test',
+          email: 'prodtest@futurezar.ai',
+          mobile: '+919811112222',
+          department: 'Operations',
+          designation: 'Operations Executive',
+          staffRole: 'operations_executive',
+        },
+      }),
+      prodNoPepper,
+      deps
+    );
+    expect(noPepperRes.status).toBe(503);
+    expect((await noPepperRes.json()).status).toBe('INVITE_PEPPER_NOT_CONFIGURED');
+
+    // 3. Production fail-closed when EMAIL_PROVIDER / EMAIL_API_KEY is missing (and ALLOW_MANUAL_STAFF_INVITE_LINK != 'true') -> 503
+    const prodNoEmail = {
+      ENVIRONMENT: 'production',
+      FIREBASE_PROJECT_ID: 'futurezar-b9ba2',
+      ALLOWED_ORIGINS: 'https://futurezar.ai',
+      STAFF_INVITE_TOKEN_PEPPER: 'prod-pepper-long-enough-32chars!!',
+      ALLOW_MANUAL_STAFF_INVITE_LINK: 'false',
+    };
+    const noEmailRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations', {
+        method: 'POST',
+        token: 'superAdmin',
+        body: {
+          fullName: 'No Email Prod',
+          email: 'noemail@futurezar.ai',
+          mobile: '+919822223333',
+          department: 'Operations',
+          designation: 'Operations Executive',
+          staffRole: 'operations_executive',
+        },
+      }),
+      prodNoEmail,
+      deps
+    );
+    expect(noEmailRes.status).toBe(503);
+    expect((await noEmailRes.json()).status).toBe('EMAIL_PROVIDER_NOT_CONFIGURED');
+
+    // 4. Transient email provider error NEVER leaks manualInviteUrl even to Super Admin
+    const failingFetch = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({ message: 'Provider outage' }) }));
+    const transientRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations', {
+        method: 'POST',
+        token: 'superAdmin',
+        body: {
+          fullName: 'Transient Test',
+          email: 'transient@futurezar.ai',
+          mobile: '+919833334444',
+          department: 'Operations',
+          designation: 'Operations Executive',
+          staffRole: 'operations_executive',
+        },
+      }),
+      ENV_WITH_EMAIL,
+      { ...deps, fetchImpl: failingFetch }
+    );
+    expect(transientRes.status).toBe(201);
+    const transientJson = await transientRes.json();
+    expect(transientJson.emailDelivered).toBe(false);
+    expect(transientJson.manualInviteUrl).toBeUndefined();
+
+    // 5. Concurrent 'Accepting' invitation status returns 409 INVITATION_IN_PROGRESS_OR_USED
+    const privToken = extractTokenFromInviteHtml(sentEmails[0].html);
+    await firestore.patchDoc('staff_invitations', privJson.inviteId, { status: 'Accepting' });
+    const raceRes = await handleWorkerRequest(
+      makeReq('/api/staff-invitations/accept', {
+        method: 'POST',
+        body: {
+          token: privToken,
+          email: 'ops.admin@futurezar.ai',
+          password: 'Staff@2026Strong',
+          confirmPassword: 'Staff@2026Strong',
+          acceptTerms: true,
+        },
+      }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(raceRes.status).toBe(409);
+    expect((await raceRes.json()).status).toBe('INVITATION_IN_PROGRESS_OR_USED');
+  });
+
+  it('serves scalable RBAC-gated GET /api/admin/directory/search by candidate name, email, mobile, and UID with hard result cap', async () => {
+    const seedCandidates = {};
+    const seedUsers = {};
+    for (let i = 1; i <= 35; i++) {
+      const uid = `cand-uid-${String(i).padStart(3, '0')}`;
+      seedCandidates[uid] = {
+        uid,
+        candidateId: `FZ-CAND-${String(i).padStart(3, '0')}`,
+        fullName: i === 1 ? 'Ravi Dhakre' : `Contributor ${i}`,
+        email: i === 1 ? 'ravi.dhakre@example.com' : `contrib${i}@example.com`,
+        mobile: i === 1 ? '+919876500001' : `+919876500${String(i).padStart(3, '0')}`,
+        assignedHrUid: i <= 3 ? 'hre-ok' : 'other-hr',
+        city: 'Pune',
+        state: 'Maharashtra',
+        status: 'VERIFIED',
+      };
+      seedUsers[uid] = {
+        uid,
+        displayName: i === 1 ? 'ravi_user' : `User ${i}`,
+        email: seedCandidates[uid].email,
+        mobile: seedCandidates[uid].mobile,
+        role: 'candidate',
+      };
+    }
+
+    const firestore = createInMemoryFirestore({
+      staff_profiles: {
+        'hre-ok': { uid: 'hre-ok', email: 'hre.ok@futurezar.ai', staffRole: 'hr_executive', status: 'ACTIVE', permissions: ['candidates.view_assigned'] },
+      },
+      candidates: seedCandidates,
+      users: seedUsers,
+    });
+    const deps = {
+      firestore,
+      verifyToken: async (tok) => TOKENS[tok],
+      now: new Date('2026-12-29T10:00:00Z'),
+    };
+
+    // 1. Candidate / non-staff -> 403
+    const candDeny = await handleWorkerRequest(
+      makeReq('/api/admin/directory/search?type=candidates&q=Ravi', { token: 'candidate' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(candDeny.status).toBe(403);
+
+    // 2. Super Admin searches `type=users` by CANDIDATE NAME ("Ravi") -> finds user with enriched candidate name!
+    const saNameRes = await handleWorkerRequest(
+      makeReq('/api/admin/directory/search?type=users&q=Ravi', { token: 'superAdmin' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(saNameRes.status).toBe(200);
+    const saNameJson = await saNameRes.json();
+    expect(saNameJson.items.length).toBeGreaterThanOrEqual(1);
+    expect(saNameJson.items[0].uid).toBe('cand-uid-001');
+    expect(saNameJson.items[0].fullName).toBe('Ravi Dhakre');
+
+    // 3. Hard cap enforced at <= 25 even when caller requests limit=500
+    const saCapRes = await handleWorkerRequest(
+      makeReq('/api/admin/directory/search?type=candidates&q=&limit=500', { token: 'superAdmin' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(saCapRes.status).toBe(200);
+    const saCapJson = await saCapRes.json();
+    expect(saCapJson.items.length).toBeLessThanOrEqual(25);
+
+    // 4. HR Executive is blocked from `type=users` (403) and scoped ONLY to assigned candidates on `type=candidates`
+    const hrUsersDeny = await handleWorkerRequest(
+      makeReq('/api/admin/directory/search?type=users&q=Ravi', { token: 'hrWithPerm' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(hrUsersDeny.status).toBe(403);
+
+    const hrCandRes = await handleWorkerRequest(
+      makeReq('/api/admin/directory/search?type=candidates&q=Contributor', { token: 'hrWithPerm' }),
+      ENV_WITH_EMAIL,
+      deps
+    );
+    expect(hrCandRes.status).toBe(200);
+    const hrCandJson = await hrCandRes.json();
+    expect(hrCandJson.items.every((c) => ['cand-uid-001', 'cand-uid-002', 'cand-uid-003'].includes(c.uid))).toBe(true);
   });
 });

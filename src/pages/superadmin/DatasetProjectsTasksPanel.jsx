@@ -25,6 +25,7 @@ import { Card, KpiCard } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
+import AsyncPersonSearchPicker from '../../components/common/AsyncPersonSearchPicker';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
 import {
   FormCheckbox,
@@ -169,6 +170,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
   const [editAssignment, setEditAssignment] = useState(null);
   const [editAssignStatus, setEditAssignStatus] = useState('Assigned');
   const [editAssignNotes, setEditAssignNotes] = useState('');
+  const [selectedAssignCandidate, setSelectedAssignCandidate] = useState(null);
 
   // Per-candidate recording restrictions override modal
   const [restrictAssignment, setRestrictAssignment] = useState(null);
@@ -610,6 +612,7 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
 
   // Handlers — Candidate Task Assignment
   const openAssignModal = (task = null) => {
+    setSelectedAssignCandidate(null);
     setAssignForm({
       projectId: task?.projectId || projects[0]?.id || '',
       taskId: task?.id || '',
@@ -629,7 +632,10 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
     try {
       const task = tasks.find((t) => t.id === assignForm.taskId);
       const project = task ? projectMap.get(task.projectId) : projectMap.get(assignForm.projectId);
-      const candidate = candidates.find((c) => (c.uid || c.id) === assignForm.candidateUid);
+      const candidate =
+        (selectedAssignCandidate && (selectedAssignCandidate.uid || selectedAssignCandidate.id) === assignForm.candidateUid
+          ? selectedAssignCandidate
+          : null) || candidates.find((c) => (c.uid || c.id) === assignForm.candidateUid);
       if (!project || !task) throw new Error('Select a valid project and task.');
       if (!candidate) throw new Error('Select a candidate to assign.');
 
@@ -1949,16 +1955,20 @@ export default function DatasetProjectsTasksPanel({ candidates = [], onNotify })
             placeholder="Select recording task..."
           />
 
-          <FormSelect
-            label="Select Candidate"
+          <AsyncPersonSearchPicker
+            id="dataset-assign-candidate-picker"
+            label="Search & Select Candidate"
             required
+            type="candidates"
             value={assignForm.candidateUid}
-            onChange={(e) => setAssignForm((f) => ({ ...f, candidateUid: e.target.value }))}
-            options={candidates.map((c) => ({
-              value: c.uid || c.id,
-              label: `${c.fullName || c.email} (${c.mobile || c.email})`,
-            }))}
-            placeholder="Choose registered candidate..."
+            selectedDisplay={selectedAssignCandidate}
+            localItems={candidates}
+            onSelect={(picked) => {
+              setSelectedAssignCandidate(picked || null);
+              setAssignForm((f) => ({ ...f, candidateUid: picked?.uid || '' }));
+            }}
+            placeholder="Search candidate by name, mobile, email, Candidate ID, or UID..."
+            helperText="Server-indexed search — instantly finds any candidate across lakhs of records."
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

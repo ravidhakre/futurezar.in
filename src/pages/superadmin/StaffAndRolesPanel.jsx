@@ -27,6 +27,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import DataTable from '../../components/common/DataTable';
 import Modal from '../../components/common/Modal';
+import AsyncPersonSearchPicker from '../../components/common/AsyncPersonSearchPicker';
 import { FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
 import InternationalPhoneInput from '../../components/common/InternationalPhoneInput';
 import { DEFAULT_COUNTRY_ISO2 } from '../../data/countries';
@@ -681,18 +682,32 @@ export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks
     setModalOpen(true);
   };
 
-  const handleSelectRegisteredUser = (selectedUid) => {
-    const u = users.find((x) => (x.uid || x.id) === selectedUid);
-    if (!u) {
-      setForm((prev) => ({ ...prev, uid: selectedUid }));
+  const handleSelectRegisteredUser = (picked) => {
+    if (!picked) {
+      setForm((prev) => ({ ...prev, uid: '' }));
+      return;
+    }
+    if (typeof picked === 'string') {
+      const u = users.find((x) => (x.uid || x.id) === picked);
+      if (!u) {
+        setForm((prev) => ({ ...prev, uid: picked }));
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        uid: u.uid || u.id,
+        email: u.email || prev.email,
+        fullName: u.displayName || u.fullName || prev.fullName,
+        mobile: u.mobile || prev.mobile,
+      }));
       return;
     }
     setForm((prev) => ({
       ...prev,
-      uid: u.uid || u.id,
-      email: u.email || prev.email,
-      fullName: u.displayName || prev.fullName,
-      mobile: u.mobile || prev.mobile,
+      uid: picked.uid || picked.id || '',
+      email: picked.email || prev.email,
+      fullName: picked.fullName || picked.displayName || prev.fullName,
+      mobile: picked.mobile || prev.mobile,
     }));
   };
 
@@ -1010,18 +1025,26 @@ export function StaffManagementPanel({ users = [], staff = [], teams = [], tasks
         subtitle="Select an existing registered FutureZar user or enter their verified Firebase Auth UID. Staff can never edit their own role."
       >
         <form onSubmit={handleSave} className="space-y-4">
-          {users.length > 0 && (
-            <FormSelect
-              label="Pick Existing Registered User (Quick Fill)"
-              value={form.uid}
-              onChange={(e) => handleSelectRegisteredUser(e.target.value)}
-              options={users.map((u) => ({
-                value: u.uid || u.id,
-                label: `${u.displayName || 'User'} (${u.email || u.id})`,
-              }))}
-              placeholder="Select registered user..."
-            />
-          )}
+          <AsyncPersonSearchPicker
+            id="staff-pick-existing-user"
+            label="Search Existing Registered User or Candidate (Quick Fill)"
+            type="users"
+            value={form.uid}
+            selectedDisplay={
+              form.uid
+                ? {
+                    uid: form.uid,
+                    fullName: form.fullName || form.email || 'Selected User',
+                    email: form.email || '',
+                    mobile: form.mobile || '',
+                  }
+                : null
+            }
+            localItems={users}
+            onSelect={handleSelectRegisteredUser}
+            placeholder="Type candidate name, email, mobile number, Candidate ID, or UID..."
+            helperText="Indexed server search across all registered users & candidates — fast even with 100,000+ accounts."
+          />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormInput
