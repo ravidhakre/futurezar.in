@@ -96,6 +96,15 @@ export const EMAIL_TEMPLATE_CATALOG = {
     languagesImplemented: ['en', 'hi'],
     requiredVars: ['contactPerson', 'companyName', 'applicationRef'],
   },
+  contact_inquiry_otp: {
+    key: 'contact_inquiry_otp',
+    label: 'Contact & Sales Enquiry Email OTP',
+    category: 'public_inquiry',
+    defaultSenderAlias: 'no-reply',
+    accessLevel: 'public_contact_or_admin',
+    languagesImplemented: ['en', 'hi'],
+    requiredVars: ['fullName', 'otpCode', 'expiresMinutes'],
+  },
   contact_inquiry_acknowledgement: {
     key: 'contact_inquiry_acknowledgement',
     label: 'Contact Inquiry Acknowledgement',
@@ -692,28 +701,75 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       break;
     }
 
+    case 'contact_inquiry_otp': {
+      const fullName = sanitizeField(vars.fullName || 'there', 120);
+      const otpCode = String(vars.otpCode || '').replace(/[^0-9]/g, '').slice(0, 8);
+      const expiresMinutes = sanitizeField(String(vars.expiresMinutes || '10'), 16);
+      // Security: NEVER place OTP inside the email subject line
+      subject = isHi
+        ? 'FutureZar — पूछताछ के लिए ईमेल सत्यापन कोड'
+        : 'FutureZar — Verify Your Email for Sales & Dataset Enquiry';
+      badge = isHi ? 'ईमेल सत्यापन' : 'Email Verification';
+      badgeBg = '#EAF7FF';
+      badgeColor = '#0E76A8';
+      heading = isHi ? 'अपना ईमेल पता सत्यापित करें' : 'Verify Your Email Address';
+      bodyHtml = isHi
+        ? `<p>नमस्ते <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p>FutureZar बिक्री एवं डेटासेट पूछताछ फ़ॉर्म जमा करने से पहले कृपया नीचे दिया गया 6-अंकीय सत्यापन कोड दर्ज करें:</p>
+           <div style="margin:20px 0;padding:18px;border-radius:12px;background:#F5F8FA;border:2px dashed #159BD7;text-align:center;">
+             <div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#16324F;font-family:monospace;">${escapeHtml(otpCode)}</div>
+           </div>
+           <p style="font-size:12px;color:#64748B;">यह एक-बार उपयोग कोड <strong>${escapeHtml(expiresMinutes)} मिनट</strong> में समाप्त हो जाएगा। यदि आपने यह अनुरोध नहीं किया है, तो कृपया इस ईमेल को अनदेखा करें।</p>`
+        : `<p>Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+           <p>Please enter the 6-digit verification code below to verify your email address before submitting your enquiry to the FutureZar sales team:</p>
+           <div style="margin:20px 0;padding:18px;border-radius:12px;background:#F5F8FA;border:2px dashed #159BD7;text-align:center;">
+             <div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#16324F;font-family:monospace;">${escapeHtml(otpCode)}</div>
+           </div>
+           <p style="font-size:12px;color:#64748B;">This single-use verification code expires in <strong>${escapeHtml(expiresMinutes)} minutes</strong>. Never share this code with anyone.</p>`;
+      textLines = isHi
+        ? [
+            `नमस्ते ${fullName},`,
+            '',
+            `आपका FutureZar ईमेल सत्यापन कोड: ${otpCode}`,
+            `यह कोड ${expiresMinutes} मिनट में समाप्त हो जाएगा।`,
+          ]
+        : [
+            `Hello ${fullName},`,
+            '',
+            `Your FutureZar email verification code: ${otpCode}`,
+            `This code expires in ${expiresMinutes} minutes. Never share it with anyone.`,
+          ];
+      break;
+    }
+
     case 'contact_inquiry_acknowledgement': {
       const fullName = sanitizeField(vars.fullName, 120);
       const inquiryType = sanitizeField(vars.inquiryType, 120);
       const inquiryRef = sanitizeField(vars.inquiryRef, 64);
-      subject = isHi ? 'FutureZar — आपकी पूछताछ प्राप्त हुई' : 'FutureZar — We Received Your Inquiry';
-      badge = isHi ? 'पूछताछ पुष्टि' : 'Inquiry Received';
-      heading = isHi ? 'FutureZar से संपर्क करने के लिए धन्यवाद' : 'Thank You for Contacting FutureZar';
+      const programTier = sanitizeField(vars.programTier || '', 120);
+      const datasetCategory = sanitizeField(vars.datasetCategory || '', 140);
+      const recordingHours = sanitizeField(vars.recordingHours || '', 100);
+      subject = isHi ? 'FutureZar — आपकी पूछताछ प्राप्त हुई' : 'FutureZar — Thank You, Our Sales Team Will Contact You';
+      badge = isHi ? 'पूछताछ पुष्टि' : 'Enquiry Received';
+      heading = isHi ? 'FutureZar से संपर्क करने के लिए धन्यवाद' : 'Thank You for Reaching Out to FutureZar';
       const rows = [
         { label: isHi ? 'संदर्भ संख्या' : 'Reference ID', value: inquiryRef },
-        { label: isHi ? 'श्रेणी' : 'Inquiry Category', value: inquiryType },
-        { label: isHi ? 'संपर्क ईमेल' : 'Support Email', value: PUBLIC_SUPPORT_EMAIL },
-      ];
+        { label: isHi ? 'श्रेणी' : 'Enquiry Category', value: inquiryType },
+        programTier ? { label: isHi ? 'चुना गया प्रोग्राम' : 'Selected Program', value: programTier } : null,
+        datasetCategory ? { label: isHi ? 'डेटासेट श्रेणी' : 'Dataset Category', value: datasetCategory } : null,
+        recordingHours ? { label: isHi ? 'अनुमानित घंटे' : 'Estimated Volume', value: recordingHours } : null,
+        { label: isHi ? 'संपर्क ईमेल' : 'Sales & Support Email', value: PUBLIC_SUPPORT_EMAIL },
+      ].filter(Boolean);
       bodyHtml = isHi
         ? `<p>नमस्ते <strong>${escapeHtml(fullName)}</strong>,</p>
-           <p>हमें आपकी पूछताछ प्राप्त हो गई है। हमारी टीम इसकी समीक्षा करके जल्द ही आपसे संपर्क करेगी।</p>
+           <p>आपकी आवश्यकता सफलतापूर्वक प्राप्त हो गई है। हमारी बिक्री (Sales) टीम इसकी समीक्षा करके जल्द ही आपसे संपर्क करेगी।</p>
            ${renderDetailRowsHtml(rows)}`
         : `<p>Hello <strong>${escapeHtml(fullName)}</strong>,</p>
-           <p>Thank you for reaching out to FutureZar. Our team has received your inquiry and will follow up with you shortly.</p>
+           <p>Thank you for sharing your requirements with FutureZar. Our sales team has received your enquiry and will contact you shortly.</p>
            ${renderDetailRowsHtml(rows)}`;
       textLines = isHi
-        ? [`नमस्ते ${fullName},`, '', `आपकी पूछताछ (${inquiryRef} — ${inquiryType}) प्राप्त हुई। हमारी टीम जल्द आपसे संपर्क करेगी।`]
-        : [`Hello ${fullName},`, '', `We received your inquiry (${inquiryRef} — ${inquiryType}). Our team will follow up shortly.`];
+        ? [`नमस्ते ${fullName},`, '', `आपकी पूछताछ (${inquiryRef} — ${inquiryType}) प्राप्त हुई। हमारी बिक्री टीम जल्द ही आपसे संपर्क करेगी।`]
+        : [`Hello ${fullName},`, '', `Thank you! We received your enquiry (${inquiryRef} — ${inquiryType}). Our sales team will contact you shortly.`];
       break;
     }
 
@@ -724,6 +780,10 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       const organization = sanitizeField(vars.organization || 'Not specified', 160);
       const inquiryType = sanitizeField(vars.inquiryType, 120);
       const inquiryRef = sanitizeField(vars.inquiryRef, 64);
+      const programTier = sanitizeField(vars.programTier || '', 120);
+      const datasetCategory = sanitizeField(vars.datasetCategory || '', 140);
+      const recordingHours = sanitizeField(vars.recordingHours || '', 100);
+      const emailVerifiedLabel = vars.emailVerified ? 'Verified via Email OTP' : 'Unverified';
       const messageSummary = sanitizeField(vars.messageSummary, 1000);
       subject = `FutureZar — New Website Inquiry (${sanitizeHeaderText(inquiryType, 60)})`;
       badge = 'Internal Inquiry Alert';
@@ -733,19 +793,25 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       const rows = [
         { label: 'Reference ID', value: inquiryRef },
         { label: 'Category', value: inquiryType },
+        programTier ? { label: 'Selected Program', value: programTier } : null,
+        datasetCategory ? { label: 'Dataset Category', value: datasetCategory } : null,
+        recordingHours ? { label: 'Estimated Volume', value: recordingHours } : null,
         { label: 'Contact Name', value: fullName },
-        { label: 'Email', value: inquirerEmail },
+        { label: 'Email', value: `${inquirerEmail} (${emailVerifiedLabel})` },
         { label: 'Mobile', value: mobile },
         { label: 'Organization', value: organization },
-      ];
+      ].filter(Boolean);
       bodyHtml = `<p>A new inquiry was submitted via the FutureZar public contact form.</p>
         ${renderDetailRowsHtml(rows)}
         <div style="margin-top:14px;padding:14px;border-radius:10px;border:1px solid #E5EAF0;background:#FFFFFF;font-size:13px;white-space:pre-wrap;">${escapeHtml(messageSummary)}</div>`;
       textLines = [
         `New Website Inquiry (${inquiryRef})`,
         `Category: ${inquiryType}`,
+        ...(programTier ? [`Program: ${programTier}`] : []),
+        ...(datasetCategory ? [`Dataset Category: ${datasetCategory}`] : []),
+        ...(recordingHours ? [`Estimated Volume: ${recordingHours}`] : []),
         `Name: ${fullName}`,
-        `Email: ${inquirerEmail}`,
+        `Email: ${inquirerEmail} (${emailVerifiedLabel})`,
         `Mobile: ${mobile}`,
         `Organization: ${organization}`,
         '',

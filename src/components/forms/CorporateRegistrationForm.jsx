@@ -408,7 +408,7 @@ export default function CorporateRegistrationForm() {
                 label="Mobile Number"
                 required
                 countryCode={client.countryCode}
-                nationalNumber={client.nationalMobile}
+                value={client.nationalMobile}
                 onCountryChange={handleCountryChange}
                 onNumberChange={handleNationalMobileChange}
                 onBlur={handleMobileBlur}

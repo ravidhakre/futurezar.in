@@ -144,15 +144,97 @@ export async function sendTransactionalEmailViaWorker({
   }
 }
 
+export async function requestContactEmailOtp({
+  email,
+  fullName = '',
+  language = 'en',
+  fetchImpl = fetch,
+  apiBaseUrl = '',
+} = {}) {
+  const base = (apiBaseUrl || getEmailApiBaseUrl()).replace(/\/+$/, '');
+  if (!base) {
+    return {
+      ok: false,
+      delivered: false,
+      status: 'WORKER_NOT_CONFIGURED',
+      message: 'Automated email OTP verification is not configured yet. Please email contact@thefuturezar.ai directly.',
+    };
+  }
+
+  try {
+    const resp = await fetchImpl(`${base}/api/email/contact-otp/request`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ email, fullName, language }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { ...data, httpStatus: resp.status };
+  } catch {
+    return {
+      ok: false,
+      delivered: false,
+      status: 'NETWORK_ERROR',
+      message: 'Unable to send verification code right now. Please try again shortly.',
+    };
+  }
+}
+
+export async function verifyContactEmailOtp({
+  otpSessionId,
+  email,
+  otpCode,
+  fetchImpl = fetch,
+  apiBaseUrl = '',
+} = {}) {
+  const base = (apiBaseUrl || getEmailApiBaseUrl()).replace(/\/+$/, '');
+  if (!base) {
+    return {
+      ok: false,
+      verified: false,
+      status: 'WORKER_NOT_CONFIGURED',
+      message: 'Verification service is not configured yet.',
+    };
+  }
+
+  try {
+    const resp = await fetchImpl(`${base}/api/email/contact-otp/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ otpSessionId, email, otpCode }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { ...data, httpStatus: resp.status };
+  } catch {
+    return {
+      ok: false,
+      verified: false,
+      status: 'NETWORK_ERROR',
+      message: 'Unable to verify OTP right now. Please try again.',
+    };
+  }
+}
+
 export async function submitPublicContactInquiry({
   fullName,
   email,
   mobile = '',
   organization = '',
   inquiryType,
+  programTier = '',
+  datasetCategory = '',
+  recordingHours = '',
   message,
   language = 'en',
   website = '',
+  otpSessionId = '',
+  verificationToken = '',
+  requireOtp = false,
   idempotencyKey = '',
   fetchImpl = fetch,
   apiBaseUrl = '',
@@ -180,9 +262,15 @@ export async function submitPublicContactInquiry({
         mobile,
         organization,
         inquiryType,
+        programTier,
+        datasetCategory,
+        recordingHours,
         message,
         language,
         website,
+        otpSessionId,
+        verificationToken,
+        requireOtp,
         idempotencyKey,
       }),
     });

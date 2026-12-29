@@ -872,7 +872,7 @@ export default function CandidateRegistrationForm() {
                 label={t('regMobileLabel')}
                 required
                 countryCode={form.countryCode}
-                nationalNumber={form.nationalMobile}
+                value={form.nationalMobile}
                 onCountryChange={handleCountryChange}
                 onNumberChange={handleNationalMobileChange}
                 onBlur={handleMobileBlur}

@@ -79,8 +79,10 @@ import {
   validateRecipientEmail,
 } from './emailService.js';
 import {
+  generateSecureOtpCode,
   handleCareersAdminRoutes,
   handleCareersPublicRoutes,
+  hashCareerOtp,
 } from './careersService.js';
 import {
   handleMarketplaceAdminRoutes,
@@ -723,6 +725,401 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   }
 
   // ==========================================================================
+  // A1B-2. Contact / Sales Enquiry Email OTP Routes (`/api/email/contact-otp/*`)
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/email/contact-otp/request') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    const emailCheck = validateRecipientEmail(body.email);
+    const fullName = sanitizeEmailField(body.fullName || 'there', 120);
+    const language = sanitizeEmailField(body.language || 'en', 10);
+    if (!emailCheck.valid) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_EMAIL', message: emailCheck.error || 'Please enter a valid email address.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    if (!firestoreForHealth.configured && !deps.firestore) {
+      return jsonResponse(
+        { ok: false, status: 'SERVICE_NOT_CONFIGURED', message: 'Verification service is not configured yet.' },
+        503,
+        request,
+        env
+      );
+    }
+
+    const nowOtp = deps.now instanceof Date ? deps.now : new Date();
+    const nowOtpIso = nowOtp.toISOString();
+    const clientIp =
+      request.headers.get('CF-Connecting-IP') ||
+      request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+
+    const ipLimit = await checkEmailRateLimit({
+      firestore: firestoreForHealth,
+      scopeKey: `contact_otp_ip:${clientIp}`,
+      maxRequests: 10,
+      windowSeconds: 900,
+      now: nowOtp,
+    });
+    if (!ipLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: ipLimit.retryAfterSeconds,
+          message: 'Too many verification code requests. Please wait a few minutes and try again.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    const emailKeyBytes = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`contact_otp:${emailCheck.email}`))
+    );
+    const emailHash = Array.from(emailKeyBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 32);
+
+    const emailLimit = await checkEmailRateLimit({
+      firestore: firestoreForHealth,
+      scopeKey: `contact_otp_email:${emailHash}`,
+      maxRequests: 5,
+      windowSeconds: 900,
+      now: nowOtp,
+    });
+    if (!emailLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: emailLimit.retryAfterSeconds,
+          message: 'Too many OTP requests for this email address. Please wait before trying again.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    const otpCooldownSeconds = 60;
+    const otpTtlSeconds = 600;
+    const otpMaxAttempts = 5;
+    const otpPepper = String(env.CAREERS_OTP_PEPPER || env.FIREBASE_PROJECT_ID || 'futurezar-contact-otp').trim();
+    const ptrDocId = `ptr_contact_${emailHash}`;
+    const existingPtr = await firestoreForHealth.getDoc('contact_inquiry_otps', ptrDocId).catch(() => null);
+
+    if (existingPtr?.lastSentAtIso) {
+      const elapsedSec = Math.floor((nowOtp.getTime() - Date.parse(existingPtr.lastSentAtIso)) / 1000);
+      if (Number.isFinite(elapsedSec) && elapsedSec >= 0 && elapsedSec < otpCooldownSeconds) {
+        const retryAfterSeconds = otpCooldownSeconds - elapsedSec;
+        return jsonResponse(
+          {
+            ok: false,
+            status: 'OTP_COOLDOWN_ACTIVE',
+            retryAfterSeconds,
+            message: `Please wait ${retryAfterSeconds} seconds before requesting a new verification code.`,
+          },
+          429,
+          request,
+          env
+        );
+      }
+    }
+
+    if (existingPtr?.activeSessionId) {
+      const prevSession = await firestoreForHealth
+        .getDoc('contact_inquiry_otps', existingPtr.activeSessionId)
+        .catch(() => null);
+      if (prevSession && prevSession.status === 'PENDING') {
+        await firestoreForHealth
+          .setDoc('contact_inquiry_otps', existingPtr.activeSessionId, {
+            ...prevSession,
+            status: 'SUPERSEDED',
+            updatedAtIso: nowOtpIso,
+          })
+          .catch(() => {});
+      }
+    }
+
+    const otpCode = typeof deps.generateOtp === 'function' ? deps.generateOtp() : generateSecureOtpCode();
+    const saltBytes = new Uint8Array(16);
+    crypto.getRandomValues(saltBytes);
+    const salt = Array.from(saltBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const otpHash = await hashCareerOtp({
+      otpCode,
+      salt,
+      email: emailCheck.email,
+      jobId: 'contact_enquiry',
+      purpose: 'contact_inquiry',
+      pepper: otpPepper,
+    });
+
+    const idBytes = new Uint8Array(8);
+    crypto.getRandomValues(idBytes);
+    const otpSessionId = `cotp_${nowOtp.getTime().toString(36)}_${Array.from(idBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')}`;
+    const expiresAtIso = new Date(nowOtp.getTime() + otpTtlSeconds * 1000).toISOString();
+    const expiresMinutes = Math.max(1, Math.round(otpTtlSeconds / 60));
+
+    const emailRes = await dispatchTransactionalEmail({
+      env,
+      firestore: firestoreForHealth,
+      fetchImpl: deps.fetchImpl || fetch,
+      sleepImpl: deps.sleepImpl,
+      now: nowOtp,
+      templateKey: 'contact_inquiry_otp',
+      to: emailCheck.email,
+      language,
+      senderAlias: 'no-reply',
+      variables: {
+        fullName,
+        otpCode,
+        expiresMinutes: String(expiresMinutes),
+      },
+      idempotencyKey: `contact_otp:${otpSessionId}`,
+      workflowRef: otpSessionId,
+      actorUid: 'public_contact',
+      actorRole: 'public',
+    });
+
+    if (!emailRes.delivered) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: emailRes.status || 'EMAIL_DELIVERY_FAILED',
+          message:
+            emailRes.status === 'EMAIL_PROVIDER_NOT_CONFIGURED'
+              ? `Automated email OTP delivery is awaiting activation on the server. Please email our sales team directly at ${PUBLIC_SUPPORT_EMAIL}.`
+              : emailRes.message || 'Unable to send verification code right now.',
+        },
+        emailRes.httpStatus || 503,
+        request,
+        env
+      );
+    }
+
+    await firestoreForHealth.setDoc('contact_inquiry_otps', otpSessionId, {
+      otpSessionId,
+      purpose: 'contact_inquiry',
+      email: emailCheck.email,
+      emailHash,
+      otpHash,
+      salt,
+      status: 'PENDING',
+      attempts: 0,
+      maxAttempts: otpMaxAttempts,
+      createdAtIso: nowOtpIso,
+      updatedAtIso: nowOtpIso,
+      expiresAtIso,
+      verificationTokenHash: '',
+    });
+
+    await firestoreForHealth.setDoc('contact_inquiry_otps', ptrDocId, {
+      purpose: 'contact_inquiry_pointer',
+      emailHash,
+      activeSessionId: otpSessionId,
+      lastSentAtIso: nowOtpIso,
+      updatedAtIso: nowOtpIso,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        delivered: true,
+        otpSessionId,
+        expiresInSeconds: otpTtlSeconds,
+        cooldownSeconds: otpCooldownSeconds,
+        message: 'A 6-digit verification code has been sent to your email address.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (method === 'POST' && pathname === '/api/email/contact-otp/verify') {
+    let body;
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, verified: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    const otpSessionId = sanitizeEmailField(body.otpSessionId, 120);
+    const emailCheck = validateRecipientEmail(body.email);
+    const otpCode = String(body.otpCode || '').trim();
+    if (!otpSessionId || !emailCheck.valid || !/^\d{6}$/.test(otpCode)) {
+      return jsonResponse(
+        {
+          ok: false,
+          verified: false,
+          status: 'INVALID_OTP_PAYLOAD',
+          message: 'Please enter the 6-digit verification code sent to your email.',
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const nowVerify = deps.now instanceof Date ? deps.now : new Date();
+    const nowVerifyIso = nowVerify.toISOString();
+    const session = await firestoreForHealth.getDoc('contact_inquiry_otps', otpSessionId).catch(() => null);
+    if (!session || session.purpose !== 'contact_inquiry') {
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_SESSION_NOT_FOUND', message: 'Verification session not found. Please request a new code.' },
+        404,
+        request,
+        env
+      );
+    }
+    if (session.email !== emailCheck.email) {
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_EMAIL_MISMATCH', message: 'Email address does not match the verification request.' },
+        403,
+        request,
+        env
+      );
+    }
+    if (session.status === 'CONSUMED') {
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_ALREADY_USED', message: 'This verification code has already been used.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (session.status === 'SUPERSEDED') {
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_SUPERSEDED', message: 'A newer verification code was sent. Please use the latest code.' },
+        409,
+        request,
+        env
+      );
+    }
+    if (Date.parse(session.expiresAtIso) <= nowVerify.getTime()) {
+      await firestoreForHealth
+        .setDoc('contact_inquiry_otps', otpSessionId, { ...session, status: 'EXPIRED', updatedAtIso: nowVerifyIso })
+        .catch(() => {});
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_EXPIRED', message: 'Verification code expired. Please request a new code.' },
+        410,
+        request,
+        env
+      );
+    }
+    const maxAttempts = Number(session.maxAttempts || 5);
+    const currentAttempts = Number(session.attempts || 0);
+    if (currentAttempts >= maxAttempts || session.status === 'LOCKED') {
+      return jsonResponse(
+        { ok: false, verified: false, status: 'OTP_MAX_ATTEMPTS', message: 'Maximum verification attempts exceeded. Please request a new code.' },
+        429,
+        request,
+        env
+      );
+    }
+
+    const otpPepper = String(env.CAREERS_OTP_PEPPER || env.FIREBASE_PROJECT_ID || 'futurezar-contact-otp').trim();
+    const expectedHash = await hashCareerOtp({
+      otpCode,
+      salt: session.salt,
+      email: emailCheck.email,
+      jobId: 'contact_enquiry',
+      purpose: 'contact_inquiry',
+      pepper: otpPepper,
+    });
+    const actualHash = String(session.otpHash || '');
+    let diff = expectedHash.length ^ actualHash.length;
+    for (let i = 0; i < Math.min(expectedHash.length, actualHash.length); i += 1) {
+      diff |= expectedHash.charCodeAt(i) ^ actualHash.charCodeAt(i);
+    }
+
+    if (diff !== 0) {
+      const nextAttempts = currentAttempts + 1;
+      await firestoreForHealth
+        .setDoc('contact_inquiry_otps', otpSessionId, {
+          ...session,
+          attempts: nextAttempts,
+          status: nextAttempts >= maxAttempts ? 'LOCKED' : 'PENDING',
+          updatedAtIso: nowVerifyIso,
+        })
+        .catch(() => {});
+      return jsonResponse(
+        {
+          ok: false,
+          verified: false,
+          status: 'OTP_INVALID',
+          remainingAttempts: Math.max(0, maxAttempts - nextAttempts),
+          message: 'Incorrect verification code. Please check your email and try again.',
+        },
+        400,
+        request,
+        env
+      );
+    }
+
+    const tokenBytes = new Uint8Array(24);
+    crypto.getRandomValues(tokenBytes);
+    const verificationToken = Array.from(tokenBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const tokenHashBytes = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`contact_vtok:${verificationToken}`))
+    );
+    const verificationTokenHash = Array.from(tokenHashBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    await firestoreForHealth.setDoc('contact_inquiry_otps', otpSessionId, {
+      ...session,
+      status: 'VERIFIED',
+      verifiedAtIso: nowVerifyIso,
+      updatedAtIso: nowVerifyIso,
+      verificationTokenHash,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        verified: true,
+        otpSessionId,
+        verificationToken,
+        verifiedEmail: emailCheck.email,
+        message: 'Email address verified successfully.',
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
   // A1C. POST /api/email/contact-inquiry — Public Contact Form Gateway (Rate-Limited, Locked Recipients)
   // ==========================================================================
   if (method === 'POST' && pathname === '/api/email/contact-inquiry') {
@@ -752,6 +1149,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     const mobile = sanitizeEmailField(body.mobile, 32);
     const organization = sanitizeEmailField(body.organization, 160);
     const inquiryType = sanitizeEmailField(body.inquiryType, 120);
+    const programTier = sanitizeEmailField(body.programTier || '', 120);
+    const datasetCategory = sanitizeEmailField(body.datasetCategory || '', 140);
+    const recordingHours = sanitizeEmailField(body.recordingHours || '', 100);
     const messageText = sanitizeEmailField(body.message, 1500);
     const language = sanitizeEmailField(body.language || 'en', 10);
     const emailCheck = validateRecipientEmail(body.email);
@@ -771,6 +1171,87 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
 
     const nowContact = deps.now instanceof Date ? deps.now : new Date();
+    const nowContactIso = nowContact.toISOString();
+
+    // Verify & atomically consume Email OTP session when OTP verification is requested/provided
+    const requireOtp = Boolean(body.requireOtp);
+    const otpSessionId = sanitizeEmailField(body.otpSessionId || '', 120);
+    const verificationToken = String(body.verificationToken || '').trim();
+    let emailVerified = false;
+    let verifiedOtpSession = null;
+
+    if (requireOtp || otpSessionId || verificationToken) {
+      if (!otpSessionId || !verificationToken) {
+        return jsonResponse(
+          {
+            ok: false,
+            delivered: false,
+            status: 'OTP_VERIFICATION_REQUIRED',
+            message: 'Please verify your email address via OTP before submitting your enquiry.',
+          },
+          400,
+          request,
+          env
+        );
+      }
+
+      const otpDoc = await firestoreForHealth.getDoc('contact_inquiry_otps', otpSessionId).catch(() => null);
+      if (!otpDoc || otpDoc.purpose !== 'contact_inquiry') {
+        return jsonResponse(
+          { ok: false, delivered: false, status: 'OTP_SESSION_NOT_FOUND', message: 'Email verification session expired or invalid. Please verify your email again.' },
+          403,
+          request,
+          env
+        );
+      }
+      if (otpDoc.status === 'CONSUMED') {
+        return jsonResponse(
+          { ok: false, delivered: false, status: 'OTP_ALREADY_USED', message: 'This email verification has already been used. Please request a new code.' },
+          409,
+          request,
+          env
+        );
+      }
+      if (otpDoc.status !== 'VERIFIED' || otpDoc.email !== emailCheck.email) {
+        return jsonResponse(
+          { ok: false, delivered: false, status: 'OTP_NOT_VERIFIED', message: 'Email address does not match your verified OTP session.' },
+          403,
+          request,
+          env
+        );
+      }
+      if (Date.parse(otpDoc.expiresAtIso) <= nowContact.getTime()) {
+        return jsonResponse(
+          { ok: false, delivered: false, status: 'OTP_EXPIRED', message: 'Your email verification session expired. Please verify your email again.' },
+          410,
+          request,
+          env
+        );
+      }
+
+      const suppliedTokHashBytes = new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`contact_vtok:${verificationToken}`))
+      );
+      const suppliedTokHash = Array.from(suppliedTokHashBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const storedTokHash = String(otpDoc.verificationTokenHash || '');
+      let tokDiff = suppliedTokHash.length ^ storedTokHash.length;
+      for (let i = 0; i < Math.min(suppliedTokHash.length, storedTokHash.length); i += 1) {
+        tokDiff |= suppliedTokHash.charCodeAt(i) ^ storedTokHash.charCodeAt(i);
+      }
+      if (tokDiff !== 0) {
+        return jsonResponse(
+          { ok: false, delivered: false, status: 'OTP_TOKEN_INVALID', message: 'Invalid email verification token. Please verify your email again.' },
+          403,
+          request,
+          env
+        );
+      }
+      emailVerified = true;
+      verifiedOtpSession = otpDoc;
+    }
+
     const clientIp =
       request.headers.get('CF-Connecting-IP') ||
       request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
@@ -843,6 +1324,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         mobile: mobile || 'Not provided',
         organization: organization || 'Not specified',
         inquiryType,
+        programTier,
+        datasetCategory,
+        recordingHours,
+        emailVerified,
         inquiryRef,
         messageSummary: messageText,
       },
@@ -870,6 +1355,39 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    // Consume verified OTP session & persist structured sales lead in Firestore
+    if (verifiedOtpSession) {
+      await firestoreForHealth
+        .setDoc('contact_inquiry_otps', otpSessionId, {
+          ...verifiedOtpSession,
+          status: 'CONSUMED',
+          consumedAtIso: nowContactIso,
+          inquiryRef,
+          updatedAtIso: nowContactIso,
+        })
+        .catch(() => {});
+    }
+
+    if (firestoreForHealth.configured || deps.firestore) {
+      await firestoreForHealth
+        .setDoc('public_contact_inquiries', inquiryRef, {
+          inquiryRef,
+          fullName,
+          email: emailCheck.email,
+          mobile: mobile || '',
+          organization: organization || '',
+          inquiryType,
+          programTier: programTier || '',
+          datasetCategory: datasetCategory || '',
+          recordingHours: recordingHours || '',
+          message: messageText,
+          emailVerified,
+          status: 'NEW',
+          createdAtIso: nowContactIso,
+        })
+        .catch(() => {});
+    }
+
     // 2. Dispatch acknowledgement strictly to the validated inquirer email
     const ackRes = await dispatchTransactionalEmail({
       env,
@@ -884,6 +1402,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       variables: {
         fullName,
         inquiryType,
+        programTier,
+        datasetCategory,
+        recordingHours,
         inquiryRef,
       },
       idempotencyKey: `${idempotencyBase}:ack`,
@@ -898,9 +1419,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         delivered: true,
         inquiryRef,
         status: 'SENT',
+        emailVerified,
         adminNotified: true,
         acknowledgementSent: Boolean(ackRes.delivered),
-        message: 'Your inquiry has been submitted and a confirmation email has been sent.',
+        message: 'Thank you! Your enquiry has been received. Our sales team will contact you shortly.',
       },
       200,
       request,

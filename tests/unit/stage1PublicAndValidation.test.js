@@ -130,7 +130,7 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     expect(footerSrc).toContain("{ label: 'Pricing', to: '/pricing' }");
   });
 
-  it('defines Sample Data, Pilot Collections, and Enterprise Programs without invented fixed prices or checkout', () => {
+  it('defines Sample Data, Pilot Collections, and Enterprise Programs routing Enquire Now to Contact Us without invented fixed prices or checkout', () => {
     expect(PRICING_TIERS.map((t) => t.name)).toEqual([
       'Sample Data',
       'Pilot Collections',
@@ -140,11 +140,27 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     expect(PRICING_DATASET_CATEGORIES.length).toBeGreaterThanOrEqual(6);
 
     const pricingSrc = readSrc('src/pages/website/PricingPage.jsx');
-    expect(pricingSrc).toContain('/register?');
-    expect(pricingSrc).toContain('role: \'corporate\'');
+    expect(pricingSrc).toContain('/contact?');
+    expect(pricingSrc).toContain('Enquire Now');
+    expect(pricingSrc).not.toContain('Open Client Portal');
     expect(pricingSrc).not.toContain('Buy Now');
     expect(pricingSrc).not.toContain('Checkout');
     expect(pricingSrc).not.toContain('$99');
+
+    // Regression check: InternationalPhoneInput accepts both value & nationalNumber,
+    // and Candidate/Vendor/Corporate/Profile forms pass value cleanly so typing always works.
+    const phoneInputSrc = readSrc('src/components/common/InternationalPhoneInput.jsx');
+    expect(phoneInputSrc).toContain('resolvedValue');
+    for (const formFile of [
+      'src/components/forms/CandidateRegistrationForm.jsx',
+      'src/components/forms/VendorRegistrationForm.jsx',
+      'src/components/forms/CorporateRegistrationForm.jsx',
+      'src/pages/candidate/sections/CandidateSimplifiedProfile.jsx',
+    ]) {
+      const src = readSrc(formFile);
+      expect(src).toContain('<InternationalPhoneInput');
+      expect(src).not.toContain('nationalNumber={');
+    }
   });
 
   it('configures Footer with contact@thefuturezar.ai and all 5 social platforms safely disabled until genuine URLs exist', () => {

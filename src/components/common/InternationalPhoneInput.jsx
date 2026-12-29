@@ -11,7 +11,8 @@ export default function InternationalPhoneInput({
   label = 'Mobile Number',
   required = true,
   countryCode = DEFAULT_COUNTRY_ISO2,
-  value = '',
+  value,
+  nationalNumber,
   onCountryChange,
   onNumberChange,
   onBlur,
@@ -21,6 +22,7 @@ export default function InternationalPhoneInput({
   className = '',
   disabled = false,
 }) {
+  const resolvedValue = value !== undefined ? value : nationalNumber ?? '';
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef(null);
@@ -102,7 +104,7 @@ export default function InternationalPhoneInput({
           inputMode="tel"
           autoComplete="tel-national"
           disabled={disabled}
-          value={value}
+          value={resolvedValue}
           onChange={(e) => onNumberChange?.(e.target.value.replace(/[^\d\s\-()]/g, ''))}
           onBlur={onBlur}
           placeholder={placeholder}

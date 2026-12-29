@@ -13,7 +13,6 @@ const ROLE_JOURNEYS = {
     icon: UserCheck,
     ctaLabel: 'Register as Candidate',
     ctaTo: '/register?role=candidate',
-    previewTo: '/candidate/dashboard',
     steps: [
       { title: 'Create Your Profile', desc: 'Sign up with your location, education, work mode preference, and preferred industry.' },
       { title: 'Complete SOP Orientation', desc: 'Review structured recording guidelines, safety briefs, and sample quality benchmarks.' },
@@ -38,7 +37,6 @@ const ROLE_JOURNEYS = {
     icon: Building2,
     ctaLabel: 'Submit Project Requirement',
     ctaTo: '/corporate',
-    previewTo: '/corporate/dashboard',
     steps: [
       { title: 'Define Training Scope', desc: 'Share target environments, activity taxonomy, worker count, timelines, and quality criteria.' },
       { title: 'Pilot Calibration', desc: 'FutureZar conducts an initial calibration batch to lock visual framing and SOP compliance.' },
@@ -148,11 +146,6 @@ export default function HowItWorksPage() {
                 <span>Supported by dedicated dashboard analytics and operational support.</span>
               </div>
               <div className="flex flex-wrap gap-3">
-                {activeJourney.previewTo && (
-                  <Button to={activeJourney.previewTo} variant="outline" size="sm">
-                    Preview Dashboard
-                  </Button>
-                )}
                 <Button to={activeJourney.ctaTo} variant="cta" size="sm">
                   {activeJourney.ctaLabel} <ArrowRight className="h-3.5 w-3.5" />
                 </Button>

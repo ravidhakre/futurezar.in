@@ -541,7 +541,7 @@ export default function CandidateSimplifiedProfile({
                     label={t('regMobileLabel')}
                     required
                     countryCode={personalForm.countryCode}
-                    nationalNumber={personalForm.nationalMobile}
+                    value={personalForm.nationalMobile}
                     onCountryChange={(iso2) =>
                       setPersonalForm((prev) => ({
                         ...prev,

@@ -560,4 +560,113 @@ describe('Stage 2 — Worker Email Routes Security, RBAC, Admin Controls & Rate 
     expect(unconfiguredContact.delivered).toBe(false);
     expect(unconfiguredContact.message).toContain('contact@thefuturezar.ai');
   });
+
+  it('enforces Contact Sales Enquiry Email OTP lifecycle, stores structured requirements, and blocks OTP replay', async () => {
+    const firestore = createMockFirestore();
+    const okFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 're_otp_1' }),
+    }));
+    const now = new Date('2026-12-29T10:15:00Z');
+
+    // 1. Request OTP -> sends contact_inquiry_otp and never exposes raw OTP in response/storage
+    const otpReqResp = await handleWorkerRequest(
+      makeReq('/api/email/contact-otp/request', {
+        token: null,
+        body: { email: 'saleslead@ailab.com', fullName: 'Rohan Mehta', language: 'en' },
+      }),
+      BASE_ENV,
+      { firestore, verifyToken, fetchImpl: okFetch, now, generateOtp: () => '482913' }
+    );
+    expect(otpReqResp.status).toBe(200);
+    const otpReqData = await otpReqResp.json();
+    expect(otpReqData.ok).toBe(true);
+    expect(otpReqData.delivered).toBe(true);
+    expect(otpReqData.otpSessionId).toBeTruthy();
+    expect(JSON.stringify(otpReqData)).not.toContain('482913');
+
+    const storedSession = await firestore.getDoc('contact_inquiry_otps', otpReqData.otpSessionId);
+    expect(storedSession.otpHash).toBeTruthy();
+    expect(JSON.stringify(storedSession)).not.toContain('482913');
+
+    // 2. Wrong OTP fails cleanly
+    const wrongResp = await handleWorkerRequest(
+      makeReq('/api/email/contact-otp/verify', {
+        token: null,
+        body: { otpSessionId: otpReqData.otpSessionId, email: 'saleslead@ailab.com', otpCode: '000000' },
+      }),
+      BASE_ENV,
+      { firestore, verifyToken, now }
+    );
+    expect(wrongResp.status).toBe(400);
+    expect((await wrongResp.json()).status).toBe('OTP_INVALID');
+
+    // 3. Correct OTP verifies and issues verificationToken
+    const okVerifyResp = await handleWorkerRequest(
+      makeReq('/api/email/contact-otp/verify', {
+        token: null,
+        body: { otpSessionId: otpReqData.otpSessionId, email: 'saleslead@ailab.com', otpCode: '482913' },
+      }),
+      BASE_ENV,
+      { firestore, verifyToken, now }
+    );
+    expect(okVerifyResp.status).toBe(200);
+    const okVerifyData = await okVerifyResp.json();
+    expect(okVerifyData.verified).toBe(true);
+    expect(okVerifyData.verificationToken).toBeTruthy();
+
+    // 4. Submit enquiry with requireOtp: true + Pricing requirement fields
+    const submitResp = await handleWorkerRequest(
+      makeReq('/api/email/contact-inquiry', {
+        token: null,
+        body: {
+          fullName: 'Rohan Mehta',
+          email: 'saleslead@ailab.com',
+          mobile: '+919876543210',
+          organization: 'RoboVision Labs',
+          inquiryType: 'AI Dataset & Pricing Enquiry',
+          programTier: 'Pilot Collections',
+          datasetCategory: 'Vegetable Cutting & Kitchen Prep',
+          recordingHours: '50 – 250 Hours (Pilot Scope)',
+          message: 'Looking for 150 hours of multi-angle kitchen cutting videos with Hindi & English annotations.',
+          otpSessionId: otpReqData.otpSessionId,
+          verificationToken: okVerifyData.verificationToken,
+          requireOtp: true,
+        },
+      }),
+      BASE_ENV,
+      { firestore, verifyToken, fetchImpl: okFetch, now }
+    );
+    expect(submitResp.status).toBe(200);
+    const submitData = await submitResp.json();
+    expect(submitData.delivered).toBe(true);
+    expect(submitData.emailVerified).toBe(true);
+    expect(submitData.message).toMatch(/sales team will contact you/i);
+
+    const savedLead = await firestore.getDoc('public_contact_inquiries', submitData.inquiryRef);
+    expect(savedLead.programTier).toBe('Pilot Collections');
+    expect(savedLead.datasetCategory).toBe('Vegetable Cutting & Kitchen Prep');
+    expect(savedLead.emailVerified).toBe(true);
+
+    // 5. Replay attempt with same consumed OTP is rejected (409 OTP_ALREADY_USED)
+    const replayResp = await handleWorkerRequest(
+      makeReq('/api/email/contact-inquiry', {
+        token: null,
+        body: {
+          fullName: 'Rohan Mehta',
+          email: 'saleslead@ailab.com',
+          inquiryType: 'AI Dataset & Pricing Enquiry',
+          message: 'Attempting replay with consumed verification token.',
+          otpSessionId: otpReqData.otpSessionId,
+          verificationToken: okVerifyData.verificationToken,
+          requireOtp: true,
+        },
+      }),
+      BASE_ENV,
+      { firestore, verifyToken, fetchImpl: okFetch, now }
+    );
+    expect(replayResp.status).toBe(409);
+    expect((await replayResp.json()).status).toBe('OTP_ALREADY_USED');
+  });
 });

@@ -406,7 +406,7 @@ export default function VendorRegistrationForm() {
                 label="Mobile Number"
                 required
                 countryCode={vendor.countryCode}
-                nationalNumber={vendor.nationalMobile}
+                value={vendor.nationalMobile}
                 onCountryChange={handleCountryChange}
                 onNumberChange={handleNationalMobileChange}
                 onBlur={handleMobileBlur}

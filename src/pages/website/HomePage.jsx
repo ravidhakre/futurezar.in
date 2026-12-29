@@ -458,9 +458,6 @@ export default function HomePage() {
                   <Button to="/corporate" variant="cta" size="lg">
                     Submit Project Requirement <ArrowRight className="h-4 w-4" />
                   </Button>
-                  <Button to="/corporate/dashboard" variant="outlineLight" size="lg">
-                    Preview Corporate Portal
-                  </Button>
                 </div>
               </div>
 
