@@ -23,6 +23,12 @@ import {
   renderEmailTemplate,
   sanitizeField,
 } from './emailTemplates.js';
+import {
+  generateSampleVariablesForTemplate,
+  renderEmailTemplateWithDesign,
+  sanitizeEmailDesignOverride,
+  validateTemplateOverrideSafety,
+} from './emailTemplateStudioEngine.js';
 
 export const RECOMMENDED_EMAIL_PROVIDER = 'resend';
 export const SUPPORTED_EMAIL_PROVIDERS = ['resend', 'postmark', 'brevo', 'custom_http'];
@@ -213,6 +219,23 @@ export async function checkEmailRateLimit({
     // Do not block legitimate sends solely on non-critical counter read glitch, except log safely
     return { allowed: true, remaining: maxRequests, retryAfterSeconds: 0 };
   }
+}
+
+export async function loadPublishedTemplateDesign(firestore, templateKey) {
+  if (!firestore || !templateKey) return null;
+  try {
+    const primary = await firestore.getDoc('email_template_designs', templateKey).catch(() => null);
+    if (primary?.currentPublished?.design) {
+      return primary.currentPublished.design;
+    }
+    const fallback = await firestore.getDoc('system_config', `email_tpl_${templateKey}`).catch(() => null);
+    if (fallback?.currentPublished?.design) {
+      return fallback.currentPublished.design;
+    }
+  } catch {
+    // Non-blocking: fall back to default built-in template cleanly
+  }
+  return null;
 }
 
 /**
@@ -412,19 +435,28 @@ export async function dispatchTransactionalEmail({
   }
   const normalizedTo = recipientCheck.email;
 
-  // 2. Load non-secret Admin email settings
+  // 2. Load non-secret Admin email settings & any published visual design override
   const settings = await loadEmailSystemSettings(firestore);
   const resolvedLanguage = normalizeTemplateLanguage(language || settings.defaultLanguage || 'en');
+  const publishedDesign = await loadPublishedTemplateDesign(firestore, templateKey);
 
-  // 3. Render & validate template (strict variable & URL validation)
+  // 3. Render & validate template (strict variable & URL validation + optional published design)
   let rendered;
   try {
-    rendered = renderEmailTemplate({
-      templateKey,
-      language: resolvedLanguage,
-      variables,
-      senderAlias,
-    });
+    rendered = publishedDesign
+      ? renderEmailTemplateWithDesign({
+          templateKey,
+          language: resolvedLanguage,
+          variables,
+          senderAlias,
+          designOverride: publishedDesign,
+        })
+      : renderEmailTemplate({
+          templateKey,
+          language: resolvedLanguage,
+          variables,
+          senderAlias,
+        });
   } catch (err) {
     return {
       ok: false,
@@ -657,6 +689,169 @@ export async function dispatchTransactionalEmail({
     logId,
     message: 'Email delivery failed temporarily. Please try again shortly or contact support.',
   };
+}
+
+/**
+ * Sends a safe, non-transactional [TEST PREVIEW] email using ONLY sample placeholder data.
+ * Never triggers OTPs, password resets, invitations, payments, or account activations.
+ */
+export async function dispatchTestPreviewEmail({
+  env = {},
+  firestore = null,
+  fetchImpl = fetch,
+  now = new Date(),
+  templateKey,
+  to,
+  language = 'en',
+  designOverride = null,
+  actorUid = '',
+  actorRole = '',
+}) {
+  const recipientCheck = validateRecipientEmail(to);
+  if (!recipientCheck.valid) {
+    return { ok: false, delivered: false, httpStatus: 400, status: 'INVALID_RECIPIENT', message: recipientCheck.error };
+  }
+  const normalizedTo = recipientCheck.email;
+
+  const meta = EMAIL_TEMPLATE_CATALOG[templateKey];
+  if (!meta) {
+    return { ok: false, delivered: false, httpStatus: 400, status: 'INVALID_TEMPLATE', message: `Unsupported email template: ${templateKey}` };
+  }
+
+  const sanitizedOverride = designOverride ? sanitizeEmailDesignOverride(designOverride) : null;
+  if (sanitizedOverride) {
+    const safety = validateTemplateOverrideSafety({ templateKey, designOverride: sanitizedOverride });
+    if (!safety.valid) {
+      return {
+        ok: false,
+        delivered: false,
+        httpStatus: 400,
+        status: 'UNSAFE_TEMPLATE_OVERRIDE',
+        errors: safety.errors,
+        message: safety.errors[0] || 'Template design failed safety validation.',
+      };
+    }
+  }
+
+  const resolvedLanguage = normalizeTemplateLanguage(language || 'en');
+  const sampleVars = generateSampleVariablesForTemplate(templateKey);
+  const rendered = renderEmailTemplateWithDesign({
+    templateKey,
+    language: resolvedLanguage,
+    variables: sampleVars,
+    designOverride: sanitizedOverride,
+    isTestPreview: true,
+  });
+
+  const cfg = getEmailProviderConfig(env);
+  if (!cfg.configured) {
+    const logId = await writeDispatchLog(
+      firestore,
+      {
+        templateKey: rendered.templateKey,
+        language: rendered.language,
+        senderAlias: rendered.senderAlias,
+        senderEmail: rendered.fromEmail,
+        recipientMasked: maskEmailForLog(normalizedTo),
+        workflowRef: 'STUDIO_TEST_PREVIEW',
+        isTestEmail: true,
+        status: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+        provider: cfg.provider,
+        attemptCount: 0,
+        retryable: false,
+        failureReason: 'Email provider secrets are not configured on Cloudflare Worker.',
+        actorUid: sanitizeField(actorUid, 128),
+        actorRole: sanitizeField(actorRole, 40),
+      },
+      now
+    );
+    return {
+      ok: false,
+      delivered: false,
+      httpStatus: 503,
+      status: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+      provider: cfg.provider,
+      missingSecrets: cfg.missingSecrets,
+      logId,
+      subject: rendered.subject,
+      message: 'Email provider secrets (EMAIL_PROVIDER / EMAIL_API_KEY) are not configured on Cloudflare Worker yet. Test email was rendered cleanly but not dispatched.',
+    };
+  }
+
+  try {
+    const providerRes = await callEmailProviderOnce({
+      cfg,
+      message: rendered,
+      to: normalizedTo,
+      fetchImpl,
+    });
+    const logId = await writeDispatchLog(
+      firestore,
+      {
+        templateKey: rendered.templateKey,
+        language: rendered.language,
+        senderAlias: rendered.senderAlias,
+        senderEmail: rendered.fromEmail,
+        recipientMasked: maskEmailForLog(normalizedTo),
+        workflowRef: 'STUDIO_TEST_PREVIEW',
+        isTestEmail: true,
+        provider: providerRes.provider,
+        providerMessageId: providerRes.messageId,
+        status: 'SENT',
+        attemptCount: 1,
+        retryable: false,
+        failureReason: '',
+        actorUid: sanitizeField(actorUid, 128),
+        actorRole: sanitizeField(actorRole, 40),
+      },
+      now
+    );
+    return {
+      ok: true,
+      delivered: true,
+      isTestEmail: true,
+      httpStatus: 200,
+      status: 'SENT',
+      provider: providerRes.provider,
+      messageId: providerRes.messageId,
+      subject: rendered.subject,
+      sender: rendered.from,
+      logId,
+      message: `Safe [TEST PREVIEW] email sent to ${normalizedTo} via ${providerRes.provider}.`,
+    };
+  } catch (err) {
+    const safeFailure = sanitizeErrorMessageForLog(err?.message || 'Test email delivery failed.');
+    const logId = await writeDispatchLog(
+      firestore,
+      {
+        templateKey: rendered.templateKey,
+        language: rendered.language,
+        senderAlias: rendered.senderAlias,
+        senderEmail: rendered.fromEmail,
+        recipientMasked: maskEmailForLog(normalizedTo),
+        workflowRef: 'STUDIO_TEST_PREVIEW',
+        isTestEmail: true,
+        provider: cfg.provider,
+        status: 'FAILED',
+        attemptCount: 1,
+        retryable: Boolean(err?.retryable),
+        failureReason: safeFailure,
+        actorUid: sanitizeField(actorUid, 128),
+        actorRole: sanitizeField(actorRole, 40),
+      },
+      now
+    );
+    return {
+      ok: false,
+      delivered: false,
+      isTestEmail: true,
+      httpStatus: err?.httpStatus >= 400 && err?.httpStatus < 600 ? err.httpStatus : 502,
+      status: 'DELIVERY_FAILED',
+      provider: cfg.provider,
+      logId,
+      message: `Test email delivery failed: ${safeFailure}`,
+    };
+  }
 }
 
 /**

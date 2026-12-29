@@ -59,10 +59,11 @@ import {
   AdminServerOperationalKpis,
 } from './AdminOverviewExtensions';
 import {
-  AdminCompliancePartnersHubPanel,
   AdminPendingApprovalsPanel,
   AdminSupportHelpDeskPanel,
 } from './AdminRestructuredSubPanels';
+const LegalGovernanceCenter = lazy(() => import('./LegalGovernanceCenter'));
+const FinanceOperationsCenter = lazy(() => import('./FinanceOperationsCenter'));
 // Lazy-loaded Super Admin panels — keep initial bundle fast and prevent eager loading of xlsx / heavy tabs
 const StaffManagementPanel = lazy(() =>
   import('./StaffAndRolesPanel').then((m) => ({ default: m.StaffManagementPanel }))
@@ -1110,6 +1111,7 @@ export default function SuperAdminDashboard() {
           <SuperAdminFinancePanel
             candidates={workspace.candidates}
             onNotify={notify}
+            workspaceMode="kyc"
             initialSubTab={
               activeTab === 'kyc-bank' || financeTarget.subTab === 'bank_kyc' ? 'bank_kyc' : 'pan_kyc'
             }
@@ -1120,35 +1122,34 @@ export default function SuperAdminDashboard() {
       )}
 
       {activeTab === 'compliance-hub' && (
-        <AdminCompliancePartnersHubPanel
-          role={role || 'super_admin'}
-          metrics={metrics}
-          kycSubmissions={workspace.kycSubmissions}
-          onNavigate={(tabId) => setActiveTab(tabId)}
-        />
+        <Suspense fallback={<PanelLoadingFallback label="Loading Legal, Agreements & Compliance Center..." />}>
+          <LegalGovernanceCenter onNotify={notify} />
+        </Suspense>
       )}
 
-      {/* 11. CANDIDATE FINANCE, LEDGER & TAX/RECONCILIATION */}
-      {(activeTab === 'finance' ||
-        activeTab === 'finance-ledger' ||
-        activeTab === 'finance-reconciliation') && (
+      {/* 11. CANDIDATE FINANCE, LEDGER & FINANCE OPERATIONS CENTER */}
+      {(activeTab === 'finance' || activeTab === 'finance-ledger') && (
         <Suspense fallback={<PanelLoadingFallback label="Loading Finance & Withdrawals..." />}>
           <SuperAdminFinancePanel
             candidates={workspace.candidates}
             onNotify={notify}
+            workspaceMode="finance"
             initialSubTab={
               activeTab === 'finance-ledger'
                 ? 'transactions'
-                : activeTab === 'finance-reconciliation'
-                  ? 'reconciliation'
+                : financeTarget.subTab === 'pan_kyc' || financeTarget.subTab === 'bank_kyc'
+                  ? 'withdrawals'
                   : financeTarget.subTab
             }
             initialStatusFilter={financeTarget.status}
-            filterNonce={
-              financeTarget.nonce +
-              (activeTab === 'finance-ledger' ? 600 : activeTab === 'finance-reconciliation' ? 700 : 0)
-            }
+            filterNonce={financeTarget.nonce + (activeTab === 'finance-ledger' ? 600 : 0)}
           />
+        </Suspense>
+      )}
+
+      {activeTab === 'finance-reconciliation' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Finance Operations, Tax & Reconciliation Center..." />}>
+          <FinanceOperationsCenter onNavigate={(tabId) => setActiveTab(tabId)} onNotify={notify} />
         </Suspense>
       )}
 

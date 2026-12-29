@@ -20,6 +20,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import { FormCheckbox, FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
+import { DATASET_CATEGORIES } from '../../services/datasetProjectsService';
 import {
   INQUIRY_STATUSES,
   QUOTATION_STATUSES,
@@ -232,10 +233,13 @@ export default function MarketplaceOperationsPanel({ onNotify, initialSubTab = '
 
   const handleSaveDataset = async (e) => {
     e.preventDefault();
-    const cat = categories.find((c) => c.id === dsForm.categoryId);
+    const isPreset = String(dsForm.categoryId || '').startsWith('preset:');
+    const presetName = isPreset ? String(dsForm.categoryId).slice('preset:'.length) : '';
+    const cat = !isPreset ? categories.find((c) => c.id === dsForm.categoryId) : null;
     const payload = {
       ...dsForm,
-      categoryName: cat?.name || dsForm.categoryName,
+      categoryId: cat ? cat.id : '',
+      categoryName: cat?.name || presetName || dsForm.categoryName || DATASET_CATEGORIES[0],
       intendedUseCases: dsForm.intendedUseCasesText.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean),
       languages: dsForm.languagesText.split(',').map((s) => s.trim()).filter(Boolean),
     };
@@ -857,10 +861,23 @@ export default function MarketplaceOperationsPanel({ onNotify, initialSubTab = '
             <FormInput label="Dataset Title" required value={dsForm.title} onChange={(e) => setDsForm({ ...dsForm, title: e.target.value })} />
             <FormSelect
               label="Category"
-              value={dsForm.categoryId}
-              onChange={(e) => setDsForm({ ...dsForm, categoryId: e.target.value })}
-              options={categories.map((c) => ({ value: c.id, label: c.name }))}
-              placeholder="Select category or use default"
+              value={dsForm.categoryId || (dsForm.categoryName ? `preset:${dsForm.categoryName}` : '')}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('preset:')) {
+                  setDsForm({ ...dsForm, categoryId: val, categoryName: val.slice('preset:'.length) });
+                } else {
+                  const found = categories.find((c) => c.id === val);
+                  setDsForm({ ...dsForm, categoryId: val, categoryName: found?.name || dsForm.categoryName });
+                }
+              }}
+              options={[
+                ...categories.map((c) => ({ value: c.id, label: c.name })),
+                ...DATASET_CATEGORIES.filter(
+                  (name) => !categories.some((c) => String(c.name || '').toLowerCase() === name.toLowerCase())
+                ).map((name) => ({ value: `preset:${name}`, label: name })),
+              ]}
+              placeholder="Select dataset category..."
             />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -895,14 +912,39 @@ export default function MarketplaceOperationsPanel({ onNotify, initialSubTab = '
       {/* MODAL: ADD SAMPLE */}
       <Modal isOpen={sampleModalOpen} onClose={() => setSampleModalOpen(false)} title="Add Private B2 Sample Entry">
         <form onSubmit={handleCreateSample} className="space-y-3">
-          <FormSelect
-            label="Target Dataset"
-            required
-            value={sampleForm.datasetId}
-            onChange={(e) => setSampleForm({ ...sampleForm, datasetId: e.target.value })}
-            options={datasets.map((d) => ({ value: d.id, label: d.title }))}
-            placeholder="Select dataset..."
-          />
+          {datasets.length === 0 ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+              <div className="font-bold">No Marketplace Dataset Listing created yet</div>
+              <p className="mt-1 text-[11px] leading-relaxed">
+                Create at least one dataset listing first, then attach private B2 sample clips/files to it.
+              </p>
+              <div className="mt-2.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="cta"
+                  onClick={() => {
+                    setSampleModalOpen(false);
+                    setSubTab('datasets');
+                    setEditingDsId(null);
+                    setDsForm(EMPTY_DATASET);
+                    setDsModalOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Create Dataset Listing First
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <FormSelect
+              label="Target Dataset"
+              required
+              value={sampleForm.datasetId}
+              onChange={(e) => setSampleForm({ ...sampleForm, datasetId: e.target.value })}
+              options={datasets.map((d) => ({ value: d.id, label: d.title }))}
+              placeholder="Select dataset..."
+            />
+          )}
           <FormInput label="Sample Title" required value={sampleForm.title} onChange={(e) => setSampleForm({ ...sampleForm, title: e.target.value })} />
           <FormTextarea label="Sample Description" rows={2} value={sampleForm.description} onChange={(e) => setSampleForm({ ...sampleForm, description: e.target.value })} />
           <div className="rounded-xl border border-dashed border-[#159BD7]/50 bg-[#F5FAFF] p-3 text-xs">

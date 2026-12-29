@@ -55,6 +55,7 @@ export default function SuperAdminFinancePanel({
   initialSubTab = 'withdrawals',
   initialStatusFilter = 'ALL',
   filterNonce = 0,
+  workspaceMode = 'all', // 'all' | 'finance' | 'kyc'
 }) {
   const [subTab, setSubTab] = useState(initialSubTab || 'withdrawals');
   const [busyId, setBusyId] = useState('');
@@ -436,17 +437,32 @@ export default function SuperAdminFinancePanel({
         </span>
       </div>
 
-      {/* Sub-navigation */}
+      {/* Sub-navigation (strictly separated: PAN/Bank Verification belong under Partners & Compliance KYC) */}
       <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'withdrawals', label: `Withdrawals & Payouts (${data.withdrawals.length})` },
-          { id: 'pan_kyc', label: `PAN Verification Queue (${serverOverview?.counts?.panPendingReview ?? 0})` },
-          { id: 'bank_kyc', label: `Bank Verification Queue (${serverOverview?.counts?.bankPendingReview ?? 0})` },
-          { id: 'wallets', label: `Candidate Wallets (${data.wallets.length})` },
-          { id: 'transactions', label: `Payout & Ledger History (${data.transactions.length})` },
-          { id: 'reconciliation', label: `Reconciliation & Policy (${serverOverview?.counts?.openReconciliations ?? 0})` },
-          { id: 'audit', label: `Audit History (${data.financeLogs.length})` },
-        ].map((tab) => (
+        {(workspaceMode === 'kyc'
+          ? [
+              { id: 'pan_kyc', label: `PAN Verification Queue (${serverOverview?.counts?.panPendingReview ?? 0})` },
+              { id: 'bank_kyc', label: `Bank Verification Queue (${serverOverview?.counts?.bankPendingReview ?? 0})` },
+              { id: 'reconciliation', label: `KYC API & Compliance Policy (${serverOverview?.counts?.openReconciliations ?? 0})` },
+              { id: 'audit', label: `Verification Audit Trail (${data.financeLogs.length})` },
+            ]
+          : workspaceMode === 'finance'
+            ? [
+                { id: 'withdrawals', label: `Withdrawals & Payouts (${data.withdrawals.length})` },
+                { id: 'wallets', label: `Candidate Wallets (${data.wallets.length})` },
+                { id: 'transactions', label: `Payout & Ledger History (${data.transactions.length})` },
+                { id: 'audit', label: `Finance Audit History (${data.financeLogs.length})` },
+              ]
+            : [
+                { id: 'withdrawals', label: `Withdrawals & Payouts (${data.withdrawals.length})` },
+                { id: 'pan_kyc', label: `PAN Verification Queue (${serverOverview?.counts?.panPendingReview ?? 0})` },
+                { id: 'bank_kyc', label: `Bank Verification Queue (${serverOverview?.counts?.bankPendingReview ?? 0})` },
+                { id: 'wallets', label: `Candidate Wallets (${data.wallets.length})` },
+                { id: 'transactions', label: `Payout & Ledger History (${data.transactions.length})` },
+                { id: 'reconciliation', label: `Reconciliation & Policy (${serverOverview?.counts?.openReconciliations ?? 0})` },
+                { id: 'audit', label: `Audit History (${data.financeLogs.length})` },
+              ]
+        ).map((tab) => (
           <button
             key={tab.id}
             type="button"

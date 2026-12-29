@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { doc } from 'firebase/firestore';
-import { Bell, CheckCircle2, Lock, Mail, RefreshCw, Send, Settings, ShieldAlert } from 'lucide-react';
+import { Bell, CheckCircle2, Loader2, Lock, Mail, RefreshCw, Send, Settings } from 'lucide-react';
 import { Card } from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
@@ -9,13 +9,14 @@ import { FormInput, FormSelect, FormTextarea } from '../../components/common/For
 import { db } from '../../lib/firebase';
 import { subscribeTrackedDoc } from '../../lib/realtimeFirestore';
 import { callSendPlatformAnnouncement } from '../../services/notificationsSupportService';
-import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import {
   fetchAdminEmailLogs,
   fetchAdminEmailStatus,
   saveAdminEmailSettings,
 } from '../../services/emailGatewayService';
 import { useAuth } from '../../context/AuthContext';
+
+const EmailTemplateStudio = lazy(() => import('../superadmin/EmailTemplateStudio'));
 
 export function AdminNotificationsBroadcastPanel({ onNotify }) {
   const { user, role } = useAuth();
@@ -148,10 +149,6 @@ export function AdminSystemConfigPanel({ onNotify }) {
   const { user, role } = useAuth();
   const isSuperAdmin = Boolean(user && role === 'super_admin');
   const isAdminOrAbove = Boolean(user && ['admin', 'super_admin'].includes(role || ''));
-  const [minWithdrawalInr, setMinWithdrawalInr] = useState('1000');
-  const [defaultTrainingDays, setDefaultTrainingDays] = useState('7');
-  const [defaultMinHours, setDefaultMinHours] = useState('50');
-  const [reason, setReason] = useState('');
 
   // Email Gateway Status, Non-Secret Settings & Delivery Logs (Stage 2 / Phase 6)
   const [emailStatus, setEmailStatus] = useState(null);
@@ -162,8 +159,24 @@ export function AdminSystemConfigPanel({ onNotify }) {
   const [emailDefaultLang, setEmailDefaultLang] = useState('en');
   const [disabledTemplates, setDisabledTemplates] = useState([]);
   const [disabledSenders, setDisabledSenders] = useState([]);
+  const [savedEmailBaseline, setSavedEmailBaseline] = useState({
+    enabled: true,
+    defaultLanguage: 'en',
+    disabledTemplates: [],
+    disabledSenders: [],
+  });
   const [emailReason, setEmailReason] = useState('');
   const [savingEmailSettings, setSavingEmailSettings] = useState(false);
+
+  const isEmailDirty = useMemo(() => {
+    const sortStr = (arr) => [...(arr || [])].sort().join(',');
+    return (
+      emailEnabled !== savedEmailBaseline.enabled ||
+      emailDefaultLang !== savedEmailBaseline.defaultLanguage ||
+      sortStr(disabledTemplates) !== sortStr(savedEmailBaseline.disabledTemplates) ||
+      sortStr(disabledSenders) !== sortStr(savedEmailBaseline.disabledSenders)
+    );
+  }, [emailEnabled, emailDefaultLang, disabledTemplates, disabledSenders, savedEmailBaseline]);
 
   const refreshEmailGateway = useCallback(
     async (statusFilterOverride = emailLogStatusFilter) => {
@@ -177,10 +190,17 @@ export function AdminSystemConfigPanel({ onNotify }) {
         setEmailStatus(st);
         setEmailLogs(lg?.logs || []);
         if (st?.settings) {
-          setEmailEnabled(st.settings.enabled !== false);
-          setEmailDefaultLang(st.settings.defaultLanguage || 'en');
-          setDisabledTemplates(st.settings.disabledTemplates || []);
-          setDisabledSenders(st.settings.disabledSenders || []);
+          const next = {
+            enabled: st.settings.enabled !== false,
+            defaultLanguage: st.settings.defaultLanguage || 'en',
+            disabledTemplates: st.settings.disabledTemplates || [],
+            disabledSenders: st.settings.disabledSenders || [],
+          };
+          setEmailEnabled(next.enabled);
+          setEmailDefaultLang(next.defaultLanguage);
+          setDisabledTemplates(next.disabledTemplates);
+          setDisabledSenders(next.disabledSenders);
+          setSavedEmailBaseline(next);
         }
       } finally {
         setLoadingEmailData(false);
@@ -191,25 +211,23 @@ export function AdminSystemConfigPanel({ onNotify }) {
 
   useEffect(() => {
     if (!db || !isAdminOrAbove) return undefined;
-    const unsubPolicy = subscribeTrackedDoc(doc(db, 'system_config', 'platform_policy'), {
-      onData: (cfg) => {
-        if (!cfg) return;
-        if (cfg.minWithdrawalInr !== undefined) setMinWithdrawalInr(String(cfg.minWithdrawalInr));
-        if (cfg.defaultTrainingDays !== undefined) setDefaultTrainingDays(String(cfg.defaultTrainingDays));
-        if (cfg.defaultMinHours !== undefined) setDefaultMinHours(String(cfg.defaultMinHours));
-      },
-    });
     const unsubEmail = subscribeTrackedDoc(doc(db, 'system_config', 'email_settings'), {
       onData: (cfg) => {
         if (!cfg) return;
-        setEmailEnabled(cfg.enabled !== false);
-        setEmailDefaultLang(cfg.defaultLanguage === 'hi' ? 'hi' : 'en');
-        setDisabledTemplates(Array.isArray(cfg.disabledTemplates) ? cfg.disabledTemplates : []);
-        setDisabledSenders(Array.isArray(cfg.disabledSenders) ? cfg.disabledSenders : []);
+        const next = {
+          enabled: cfg.enabled !== false,
+          defaultLanguage: cfg.defaultLanguage === 'hi' ? 'hi' : 'en',
+          disabledTemplates: Array.isArray(cfg.disabledTemplates) ? cfg.disabledTemplates : [],
+          disabledSenders: Array.isArray(cfg.disabledSenders) ? cfg.disabledSenders : [],
+        };
+        setEmailEnabled(next.enabled);
+        setEmailDefaultLang(next.defaultLanguage);
+        setDisabledTemplates(next.disabledTemplates);
+        setDisabledSenders(next.disabledSenders);
+        setSavedEmailBaseline(next);
       },
     });
     return () => {
-      unsubPolicy();
       unsubEmail();
     };
   }, [isAdminOrAbove]);
@@ -238,6 +256,10 @@ export function AdminSystemConfigPanel({ onNotify }) {
       onNotify?.('Permission denied: Only Super Admin can update email configuration.');
       return;
     }
+    if (!isEmailDirty) {
+      onNotify?.('No email configuration changes to save.');
+      return;
+    }
     if (emailReason.trim().length < 5) {
       onNotify?.('Audit reason (min 5 characters) is required to update email configuration.');
       return;
@@ -252,7 +274,7 @@ export function AdminSystemConfigPanel({ onNotify }) {
         reason: emailReason.trim(),
       });
       setEmailReason('');
-      onNotify?.('Non-secret email gateway settings saved securely to system_config/email_settings.');
+      onNotify?.('Email gateway settings saved securely with audit logging.');
       refreshEmailGateway();
     } catch (err) {
       onNotify?.(err?.message || 'Unable to save email settings.');
@@ -261,117 +283,26 @@ export function AdminSystemConfigPanel({ onNotify }) {
     }
   };
 
-  const handleSave = async (e) => {
-    e.preventDefault();
-    if (reason.trim().length < 5) {
-      onNotify?.('Mandatory audit reason (min 5 chars) is required to update system_config.');
-      return;
-    }
-    if (!isSuperAdmin) {
-      onNotify?.('Permission denied: Only an authenticated Super Admin Custom Claim can write system_config.');
-      return;
-    }
-    try {
-      const res = await callUpdateSystemConfig({
-        configId: 'platform_policy',
-        reason: reason.trim(),
-        settings: {
-          minWithdrawalInr: Number(minWithdrawalInr) || 500,
-          defaultTrainingDays: Number(defaultTrainingDays) || 7,
-          defaultMinHours: Number(defaultMinHours) || 50,
-          appCheckEnforcedInProd: true,
-        },
-      });
-      setReason('');
-      onNotify?.(
-        res?.mode === 'firestore_spark'
-          ? 'System configuration persisted securely to Cloud Firestore (Super Admin verified).'
-          : 'System configuration updated and logged to immutable audit_logs.'
-      );
-    } catch (err) {
-      onNotify?.(err?.message || 'Unable to save system config.');
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-extrabold text-[#16324F]">
-            System Configuration &amp; Security Monitoring
-          </h1>
-          <p className="mt-1 text-sm text-[#64748B]">
-            Strict separation: <code className="rounded bg-[#F5F8FA] px-1">admin</code> has read-only visibility;{' '}
-            <code className="rounded bg-[#F5F8FA] px-1">super_admin</code> holds audited write control over{' '}
-            <code className="rounded bg-[#F5F8FA] px-1">system_config</code> and reads <code className="rounded bg-[#F5F8FA] px-1">audit_logs</code>.
-          </p>
-        </div>
-        <Badge variant={isSuperAdmin ? 'success' : 'navy'}>
-          <Lock className="mr-1 inline h-3 w-3" /> {isSuperAdmin ? 'Super Admin Write Enabled' : 'Super Admin Required for Writes'}
-        </Badge>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {[
-          { label: 'Bank Vault KMS Envelope', status: 'Fail-Closed Adapter Ready', note: 'Requires GCP KMS Key Resource in Prod' },
-          { label: 'OTP HMAC Secret Pepper', status: 'Secret Manager Backed', note: 'AGREEMENT_OTP_HMAC_PEPPER (>=32 chars)' },
-          { label: 'KYC Malware Approval Gate', status: 'Fail-Closed in Prod', note: 'Requires verified CLEAN scanner verdict' },
-        ].map((item) => (
-          <Card key={item.label} padding="p-4">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#159BD7]">
-              <ShieldAlert className="h-4 w-4" /> {item.label}
-            </div>
-            <div className="mt-1.5 font-display text-sm font-bold text-[#16324F]">{item.status}</div>
-            <div className="mt-1 text-xs text-[#64748B]">{item.note}</div>
-          </Card>
-        ))}
-      </div>
-
-      <Card className="max-w-2xl">
-        <div className="flex items-center gap-2 font-display text-lg font-bold text-[#16324F]">
-          <Settings className="h-5 w-5 text-[#159BD7]" /> Platform Policy Controls (Non-Secret)
-        </div>
-        <form onSubmit={handleSave} className="mt-4 space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <FormInput label="Min Withdrawal (₹)" type="number" min="500" value={minWithdrawalInr} onChange={(e) => setMinWithdrawalInr(e.target.value)} />
-            <FormInput label="Default Training Days" type="number" min="1" max="60" value={defaultTrainingDays} onChange={(e) => setDefaultTrainingDays(e.target.value)} />
-            <FormInput label="Min Training Hours" type="number" min="1" max="100" value={defaultMinHours} onChange={(e) => setDefaultMinHours(e.target.value)} />
-          </div>
-          <FormInput
-            label="Audit Change Reason"
-            required
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason for platform policy update..."
-          />
-          <Button type="submit" variant="primary" size="sm" disabled={!isSuperAdmin}>
-            <CheckCircle2 className="h-4 w-4" />{' '}
-            {isSuperAdmin ? 'Save Policy (Super Admin Audited)' : 'Locked — Super Admin Only'}
-          </Button>
-        </form>
-      </Card>
-
-      {/* EMAIL INFRASTRUCTURE, TEMPLATES & DELIVERY MONITORING (STAGE 2 / PHASE 6) */}
+    <div className="space-y-4">
       <Card>
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5EAF0] pb-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
-              <Mail className="h-5 w-5" />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5EAF0] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+              <Mail className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <h2 className="font-display text-lg font-bold text-[#16324F]">
-                Email Infrastructure &amp; Delivery Monitoring
-              </h2>
-              <p className="mt-0.5 text-xs text-[#64748B]">
-                Centralized Cloudflare Worker email gateway. Provider API secrets live exclusively in Cloudflare Worker Secrets (never stored in Firestore or exposed here).
-              </p>
-            </div>
+            <h2 className="font-display text-base font-bold text-[#16324F] sm:text-lg">
+              Email &amp; Communications
+            </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant={emailStatus?.configured ? 'success' : 'warning'}>
               {emailStatus?.configured
-                ? `Provider Ready: ${String(emailStatus.provider || '').toUpperCase()}`
-                : 'Provider Secrets Pending'}
+                ? `Active (${String(emailStatus.provider || '').toUpperCase()})`
+                : 'Provider Pending'}
+            </Badge>
+            <Badge variant={isSuperAdmin ? 'success' : 'navy'}>
+              <Lock className="mr-1 inline h-3 w-3" /> {isSuperAdmin ? 'Write Enabled' : 'Read-Only'}
             </Badge>
             <Button
               size="sm"
@@ -384,41 +315,8 @@ export function AdminSystemConfigPanel({ onNotify }) {
           </div>
         </div>
 
-        {/* Provider & DNS Readiness Summary */}
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs">
-            <div className="font-bold text-[#16324F]">Recommended Provider</div>
-            <div className="mt-1 text-sm font-extrabold text-[#159BD7]">
-              {emailStatus?.configured
-                ? String(emailStatus.provider || 'resend').toUpperCase()
-                : 'Resend (Worker Fetch REST)'}
-            </div>
-            <div className="mt-1 text-[11px] text-[#64748B]">
-              {emailStatus?.configured
-                ? `Timeout: ${emailStatus.timeoutMs || 8000}ms • Max Retries: ${emailStatus.maxRetries ?? 2}`
-                : `Missing Worker Secrets: ${(emailStatus?.missingSecrets || ['EMAIL_PROVIDER', 'EMAIL_API_KEY']).join(', ')}`}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs">
-            <div className="font-bold text-[#16324F]">Sender Domain &amp; DNS Auth</div>
-            <div className="mt-1 font-mono text-xs font-bold text-[#16324F]">thefuturezar.ai</div>
-            <div className="mt-1 text-[11px] text-[#64748B]">
-              Requires provider-verified SPF, DKIM, DMARC &amp; Return-Path records before live delivery.
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 text-xs">
-            <div className="font-bold text-[#16324F]">Template Languages</div>
-            <div className="mt-1 text-sm font-bold text-[#16324F]">English (en) • Hindi (hi)</div>
-            <div className="mt-1 text-[11px] text-[#64748B]">
-              12 transactional templates (including Calendly hooks) with HTML + plain-text fallback.
-            </div>
-          </div>
-        </div>
-
         {/* Non-Secret Email Settings Form */}
-        <form onSubmit={handleSaveEmailSettings} className="mt-5 space-y-4">
+        <form onSubmit={handleSaveEmailSettings} className="mt-4 space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormSelect
               label="Gateway Dispatch Status"
@@ -481,70 +379,49 @@ export function AdminSystemConfigPanel({ onNotify }) {
             </div>
           </div>
 
-          {/* Template Activation Toggles */}
-          {emailStatus?.templates?.length > 0 && (
-            <div>
-              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                Email Template Activation ({emailStatus.templates.length} Templates)
+          {isSuperAdmin && isEmailDirty && (
+            <div className="flex flex-col gap-3 rounded-xl border border-[#159BD7]/25 bg-[#F4FAFF] p-3.5 sm:flex-row sm:items-end">
+              <div className="flex-1">
+                <FormInput
+                  label="Audit Change Reason (Mandatory)"
+                  required
+                  value={emailReason}
+                  onChange={(e) => setEmailReason(e.target.value)}
+                  placeholder="Enter reason for updating email gateway settings (min 5 characters)..."
+                />
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {emailStatus.templates.map((tpl) => {
-                  const isDisabled = disabledTemplates.includes(tpl.key);
-                  return (
-                    <label
-                      key={tpl.key}
-                      className={`flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
-                        isDisabled ? 'border-amber-200 bg-amber-50/50' : 'border-[#E5EAF0] bg-[#F8FAFC]'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={!isDisabled}
-                        disabled={!isSuperAdmin}
-                        onChange={() => toggleDisabledTemplate(tpl.key)}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#159BD7]"
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-[#16324F]">{tpl.label}</div>
-                        <div className="text-[10px] text-[#64748B]">
-                          {tpl.defaultSenderAlias}@ • {(tpl.languagesImplemented || ['en', 'hi']).join(', ')}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
+              <Button type="submit" variant="primary" size="sm" disabled={savingEmailSettings}>
+                <CheckCircle2 className="h-4 w-4" />{' '}
+                {savingEmailSettings ? 'Saving...' : 'Save Email Settings'}
+              </Button>
             </div>
           )}
-
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1">
-              <FormInput
-                label="Audit Change Reason"
-                value={emailReason}
-                disabled={!isSuperAdmin}
-                onChange={(e) => setEmailReason(e.target.value)}
-                placeholder="Reason for updating email gateway toggles..."
-              />
-            </div>
-            <Button type="submit" variant="primary" size="sm" disabled={!isSuperAdmin || savingEmailSettings}>
-              <CheckCircle2 className="h-4 w-4" />{' '}
-              {savingEmailSettings ? 'Saving...' : isSuperAdmin ? 'Save Email Settings' : 'Read-Only'}
-            </Button>
-          </div>
         </form>
+
+        {/* COMPLETE VISUAL EMAIL TEMPLATE DESIGN STUDIO (ALL 41 TEMPLATES) */}
+        <div className="mt-6 border-t border-[#E5EAF0] pt-5">
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" /> Loading Email Template Design Studio...
+              </div>
+            }
+          >
+            <EmailTemplateStudio
+              disabledTemplates={disabledTemplates}
+              onToggleTemplate={toggleDisabledTemplate}
+              isSuperAdmin={isSuperAdmin}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        </div>
 
         {/* Structured Delivery Logs */}
         <div className="mt-6 border-t border-[#E5EAF0] pt-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-display text-sm font-bold text-[#16324F]">
-                Recent Email Delivery Logs ({emailLogs.length})
-              </h3>
-              <p className="text-[11px] text-[#64748B]">
-                Structured Worker audit logs — OTPs, reset links, passwords, and API secrets are strictly redacted.
-              </p>
-            </div>
+            <h3 className="font-display text-sm font-bold text-[#16324F]">
+              Recent Email Delivery Logs ({emailLogs.length})
+            </h3>
             <div className="flex flex-wrap gap-1.5">
               {[
                 { value: '', label: 'All' },

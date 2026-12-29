@@ -177,4 +177,39 @@ describe('FutureZar — Admin Command Center Navigation, Fast Search & UID Priva
     expect(dashSrc).toContain('candidates={workspace.candidates}');
     expect(dashSrc).toContain('enableCommandNavigation');
   });
+
+  it('removes technical security cards from Platform Settings, moves policy controls to Finance & Project Config, and shows Audit Change Reason only when modified', () => {
+    const root = process.cwd();
+    const govSrc = fs.readFileSync(path.join(root, 'src/pages/management/AdminGovernancePanel.jsx'), 'utf8');
+    const finTabsSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/SuperAdminFinanceKycTabs.jsx'), 'utf8');
+    const projSrc = fs.readFileSync(path.join(root, 'src/pages/superadmin/DatasetProjectsTasksPanel.jsx'), 'utf8');
+    const hrAdminSvcSrc = fs.readFileSync(path.join(root, 'src/services/hrAndAdminService.js'), 'utf8');
+
+    // Technical infrastructure status cards MUST NOT appear in normal Platform Settings UI
+    expect(govSrc).not.toContain('Bank Vault KMS Envelope');
+    expect(govSrc).not.toContain('OTP HMAC Secret Pepper');
+    expect(govSrc).not.toContain('KYC Malware Approval Gate');
+    expect(govSrc).not.toContain('AGREEMENT_OTP_HMAC_PEPPER');
+
+    // Policy controls are NOT duplicated in Platform Settings form
+    expect(govSrc).not.toContain('label="Min Withdrawal');
+    expect(govSrc).not.toContain('label="Default Training Days"');
+    expect(govSrc).not.toContain('label="Min Training Hours"');
+
+    // Policy controls live in their proper functional homes with dirty-only Audit Change Reason
+    expect(govSrc).toContain('{isSuperAdmin && isEmailDirty && (');
+    expect(finTabsSrc).toContain('Minimum Withdrawal');
+    expect(finTabsSrc).toContain('{isPolicyDirty && (');
+    expect(finTabsSrc).toContain('Audit Change Reason (Mandatory)');
+    expect(projSrc).toContain('label="Default Training Days"');
+    expect(projSrc).toContain('label="Minimum Training Hours"');
+    expect(projSrc).toContain('{isTrainingPolicyDirty && (');
+    expect(projSrc).toContain('Audit Change Reason (Mandatory)');
+
+    // Audit logging preserves actor, timestamp, previousValues, newValues, and reason
+    expect(hrAdminSvcSrc).toContain('previousValues');
+    expect(hrAdminSvcSrc).toContain('newValues');
+    expect(hrAdminSvcSrc).toContain('actorEmail');
+    expect(hrAdminSvcSrc).toContain('SYSTEM_CONFIG_UPDATED');
+  });
 });

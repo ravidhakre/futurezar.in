@@ -266,6 +266,93 @@ export async function lookupFirebaseUserByEmail({ env = {}, email = '', fetchImp
 }
 
 /**
+ * Looks up authoritative Firebase Auth metadata by UID via Identity Toolkit REST API.
+ */
+export async function lookupFirebaseUserByUid({ env = {}, uid = '', fetchImpl = fetch }) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return { exists: false };
+  const { token, projectId } = await getIdentityToolkitAccessToken({ env, fetchImpl });
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`;
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ localId: [cleanUid] }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw Object.assign(new Error(data?.error?.message || 'Unable to look up Firebase Auth account.'), {
+      code: 'AUTH_LOOKUP_FAILED',
+      httpStatus: resp.status || 502,
+    });
+  }
+  const user = Array.isArray(data.users) ? data.users[0] : null;
+  if (!user || !user.localId) return { exists: false };
+  return {
+    exists: true,
+    uid: String(user.localId),
+    email: String(user.email || '').toLowerCase(),
+    displayName: String(user.displayName || ''),
+    emailVerified: Boolean(user.emailVerified),
+    disabled: Boolean(user.disabled),
+    createdAtMs: user.createdAt ? Number(user.createdAt) : null,
+    lastLoginAtMs: user.lastLoginAt ? Number(user.lastLoginAt) : null,
+    validSinceSec: user.validSince ? Number(user.validSince) : null,
+    providerIds: Array.isArray(user.providerUserInfo)
+      ? user.providerUserInfo.map((p) => p.providerId).filter(Boolean)
+      : [],
+  };
+}
+
+/**
+ * Revokes all Firebase Auth refresh tokens for a UID via Identity Toolkit REST API
+ * (`accounts:update` with `validSince` — the exact underlying API used by Admin SDK `revokeRefreshTokens`).
+ */
+export async function revokeFirebaseUserRefreshTokens({
+  env = {},
+  uid = '',
+  validSinceSec = Math.floor(Date.now() / 1000),
+  fetchImpl = fetch,
+}) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) {
+    throw Object.assign(new Error('Target UID is required for token revocation.'), {
+      code: 'INVALID_ARGUMENT',
+      httpStatus: 400,
+    });
+  }
+  const { token, projectId } = await getIdentityToolkitAccessToken({ env, fetchImpl });
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:update`;
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      localId: cleanUid,
+      validSince: String(Math.floor(Number(validSinceSec) || Math.floor(Date.now() / 1000))),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.localId) {
+    throw Object.assign(
+      new Error(data?.error?.message || 'Unable to revoke Firebase refresh tokens.'),
+      { code: 'TOKEN_REVOCATION_FAILED', httpStatus: resp.status || 502 }
+    );
+  }
+  return {
+    revoked: true,
+    uid: String(data.localId),
+    validSinceSec: Math.floor(Number(validSinceSec)),
+  };
+}
+
+/**
  * Creates a brand-new Firebase Auth user via Identity Toolkit REST API (Spark-compatible,
  * zero Node-only Admin SDK required). Called ONLY after server-side staff invitation token validation.
  */

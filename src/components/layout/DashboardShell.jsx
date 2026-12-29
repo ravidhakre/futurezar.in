@@ -769,26 +769,16 @@ export default function DashboardShell({
               <Menu className="h-4 w-4" />
             </button>
 
-            {/* Breadcrumbs */}
+            {/* Clean Concise Breadcrumb (Category > Active Page) */}
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs sm:text-[13px] min-w-0">
-              <span className="hidden xl:inline font-medium text-[#64748B] truncate">{roleLabel}</span>
               {breadcrumb.categoryTitle && (
                 <>
-                  <ChevronRight className="hidden xl:inline h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
-                  <span className="hidden sm:inline font-medium text-[#475569] truncate">
+                  <span className="hidden md:inline whitespace-nowrap font-medium text-[#64748B]">
                     {breadcrumb.categoryTitle}
                   </span>
-                </>
-              )}
-              {breadcrumb.section && (
-                <>
                   <ChevronRight className="hidden md:inline h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
-                  <span className="hidden md:inline font-medium text-[#64748B] truncate">
-                    {breadcrumb.section}
-                  </span>
                 </>
               )}
-              <ChevronRight className="hidden sm:inline h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
               <span className="font-display font-bold text-[#16324F] truncate">
                 {breadcrumb.itemLabel || 'Overview'}
               </span>
@@ -796,17 +786,17 @@ export default function DashboardShell({
           </div>
 
           {/* Right Header Controls */}
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             {enableCommandNavigation && (
               <button
                 type="button"
                 onClick={openQuickSearch}
-                className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/85 px-2.5 py-1.5 text-xs font-medium text-[#64748B] shadow-xs transition hover:border-[#159BD7]/50 hover:text-[#16324F]"
+                className="hidden sm:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-2.5 py-1.5 text-xs font-medium text-[#64748B] shadow-xs transition hover:border-[#159BD7]/50 hover:text-[#16324F]"
                 title="Search Admin Menus (Ctrl+K)"
               >
-                <Search className="h-3.5 w-3.5 text-[#159BD7]" />
-                <span className="hidden md:inline">Jump to menu...</span>
-                <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#64748B]">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[#159BD7]" />
+                <span className="hidden lg:inline">Search</span>
+                <kbd className="whitespace-nowrap rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#64748B]">
                   Ctrl K
                 </kbd>
               </button>

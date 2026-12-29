@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,6 +19,7 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import { FormCheckbox, FormInput, FormSelect } from '../../components/common/FormControls';
+import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import {
   fetchAdminBankQueue,
   fetchAdminFinanceAuditLogs,
@@ -295,6 +296,24 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
   const [tdsRate, setTdsRate] = useState(String(overview?.policy?.tdsRatePercent ?? 2));
   const [minInr, setMinInr] = useState(String(overview?.policy?.minimumWithdrawalInr || 1000));
   const [payoutMode, setPayoutMode] = useState(overview?.policy?.defaultPayoutMode || 'IMPS');
+  const [policyAuditReason, setPolicyAuditReason] = useState('');
+  const [savedPolicyBaseline, setSavedPolicyBaseline] = useState({
+    requirePan: overview?.policy?.requireVerifiedPanForWithdrawal ?? true,
+    requirePanNameMatch: overview?.policy?.requirePanNameMatchForBank ?? true,
+    tdsRate: String(overview?.policy?.tdsRatePercent ?? 2),
+    minInr: String(overview?.policy?.minimumWithdrawalInr || 1000),
+    payoutMode: overview?.policy?.defaultPayoutMode || 'IMPS',
+  });
+
+  const isPolicyDirty = useMemo(
+    () =>
+      requirePan !== savedPolicyBaseline.requirePan ||
+      requirePanNameMatch !== savedPolicyBaseline.requirePanNameMatch ||
+      String(tdsRate) !== String(savedPolicyBaseline.tdsRate) ||
+      String(minInr) !== String(savedPolicyBaseline.minInr) ||
+      payoutMode !== savedPolicyBaseline.payoutMode,
+    [requirePan, requirePanNameMatch, tdsRate, minInr, payoutMode, savedPolicyBaseline]
+  );
 
   // Super Admin PAN & Bank Verification API Config State (Write-Only Secrets)
   const [panApiForm, setPanApiForm] = useState({
@@ -316,11 +335,19 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
 
   useEffect(() => {
     if (overview?.policy) {
-      setRequirePan(Boolean(overview.policy.requireVerifiedPanForWithdrawal));
-      setRequirePanNameMatch(overview.policy.requirePanNameMatchForBank !== false);
-      setTdsRate(String(overview.policy.tdsRatePercent ?? 2));
-      setMinInr(String(overview.policy.minimumWithdrawalInr || 1000));
-      setPayoutMode(overview.policy.defaultPayoutMode || 'IMPS');
+      const nextBaseline = {
+        requirePan: Boolean(overview.policy.requireVerifiedPanForWithdrawal),
+        requirePanNameMatch: overview.policy.requirePanNameMatchForBank !== false,
+        tdsRate: String(overview.policy.tdsRatePercent ?? 2),
+        minInr: String(overview.policy.minimumWithdrawalInr || 1000),
+        payoutMode: overview.policy.defaultPayoutMode || 'IMPS',
+      };
+      setRequirePan(nextBaseline.requirePan);
+      setRequirePanNameMatch(nextBaseline.requirePanNameMatch);
+      setTdsRate(nextBaseline.tdsRate);
+      setMinInr(nextBaseline.minInr);
+      setPayoutMode(nextBaseline.payoutMode);
+      setSavedPolicyBaseline(nextBaseline);
     }
     if (overview?.providers?.pan) {
       setPanApiForm((prev) => ({
@@ -358,16 +385,49 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
 
   const handleSavePolicy = async (e) => {
     e.preventDefault();
+    if (!isPolicyDirty) {
+      if (onNotify) onNotify('No finance policy changes to save.');
+      return;
+    }
+    const cleanReason = policyAuditReason.trim();
+    if (cleanReason.length < 5) {
+      if (onNotify) onNotify('Audit Change Reason (min 5 characters) is mandatory when updating Finance policy.');
+      return;
+    }
     setSavingPolicy(true);
     try {
+      const nextMin = Math.max(1000, Number(minInr || 1000));
+      const nextTds = Math.max(0, Math.min(30, Number(tdsRate || 0)));
       await updateCandidateFinancePolicy({
         requireVerifiedPanForWithdrawal: requirePan,
         requirePanNameMatchForBank: requirePanNameMatch,
-        tdsRatePercent: Math.max(0, Math.min(30, Number(tdsRate || 0))),
-        minimumWithdrawalInr: Math.max(1000, Number(minInr || 1000)),
+        tdsRatePercent: nextTds,
+        minimumWithdrawalInr: nextMin,
         defaultPayoutMode: payoutMode,
+        auditReason: cleanReason,
       });
-      if (onNotify) onNotify('Candidate finance & TDS policy updated.');
+      // Sync Minimum Withdrawal + mandatory audit record (actor, timestamp, previous, new, reason)
+      await callUpdateSystemConfig({
+        configId: 'platform_policy',
+        reason: cleanReason,
+        previousSettings: {
+          minWithdrawalInr: Number(savedPolicyBaseline.minInr) || 1000,
+          tdsRatePercent: Number(savedPolicyBaseline.tdsRate) || 2,
+          defaultPayoutMode: savedPolicyBaseline.payoutMode,
+        },
+        settings: {
+          minWithdrawalInr: nextMin,
+        },
+      }).catch(() => {});
+      setSavedPolicyBaseline({
+        requirePan,
+        requirePanNameMatch,
+        tdsRate: String(nextTds),
+        minInr: String(nextMin),
+        payoutMode,
+      });
+      setPolicyAuditReason('');
+      if (onNotify) onNotify('Candidate finance & withdrawal policy saved with audit log.');
       if (onRefreshOverview) onRefreshOverview();
     } catch (err) {
       if (onNotify) onNotify(err?.message || 'Unable to save policy.');
@@ -472,9 +532,37 @@ export function AdminReconciliationAndPolicyTab({ overview, onRefreshOverview, o
               onChange={(e) => setRequirePanNameMatch(e.target.checked)}
               label="Verify Bank Account holder name against Verified PAN number & name"
             />
-            <Button type="submit" size="sm" variant="primary" disabled={savingPolicy}>
-              {savingPolicy ? 'Saving...' : 'Save Policy'}
-            </Button>
+            {isPolicyDirty && (
+              <div className="space-y-3 rounded-xl border border-[#159BD7]/25 bg-[#F4FAFF] p-3">
+                <FormInput
+                  label="Audit Change Reason (Mandatory)"
+                  required
+                  value={policyAuditReason}
+                  onChange={(e) => setPolicyAuditReason(e.target.value)}
+                  placeholder="Enter reason for updating withdrawal / finance policy (min 5 chars)..."
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="submit" size="sm" variant="primary" disabled={savingPolicy}>
+                    {savingPolicy ? 'Saving...' : 'Save Finance Policy'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setRequirePan(savedPolicyBaseline.requirePan);
+                      setRequirePanNameMatch(savedPolicyBaseline.requirePanNameMatch);
+                      setTdsRate(savedPolicyBaseline.tdsRate);
+                      setMinInr(savedPolicyBaseline.minInr);
+                      setPayoutMode(savedPolicyBaseline.payoutMode);
+                      setPolicyAuditReason('');
+                    }}
+                  >
+                    Discard Changes
+                  </Button>
+                </div>
+              </div>
+            )}
           </form>
         </Card>
 

@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   doc,
   getDoc,
@@ -11,7 +12,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../lib/firebase';
+import { auth, db, functions } from '../lib/firebase';
 
 export async function callGetHrCandidateQueue() {
   if (functions) {
@@ -147,15 +148,59 @@ export async function callUpdateSystemConfig(payload) {
   }
   if (!db) throw new Error('Firebase backend is not initialized.');
   const configId = String(payload?.configId || 'platform_policy').trim();
+  const reason = String(payload?.reason || '').trim();
+  const nextSettings = payload?.settings || {};
+  const actor = auth?.currentUser;
+  const nowIso = new Date().toISOString();
+
+  let previousValues = payload?.previousSettings || null;
+  if (!previousValues) {
+    try {
+      const existingSnap = await getDoc(doc(db, 'system_config', configId));
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() || {};
+        previousValues = {};
+        for (const key of Object.keys(nextSettings)) {
+          if (existingData[key] !== undefined) previousValues[key] = existingData[key];
+        }
+      }
+    } catch {
+      previousValues = null;
+    }
+  }
+
   // Enforced directly by firestore.rules: `allow write: if isSuperAdmin();`
   await setDoc(
     doc(db, 'system_config', configId),
     {
-      ...(payload?.settings || {}),
-      lastAuditReason: String(payload?.reason || '').trim(),
+      ...nextSettings,
+      lastAuditReason: reason,
+      updatedByUid: actor?.uid || '',
+      updatedByEmail: actor?.email || '',
+      updatedAtIso: nowIso,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
   );
+
+  // Record mandatory immutable policy audit entry (actor, timestamp, previous, new, reason)
+  try {
+    await addDoc(collection(db, 'platform_activity_logs'), {
+      action: 'SYSTEM_CONFIG_UPDATED',
+      category: 'platform_policy',
+      configId,
+      actorUid: actor?.uid || 'super_admin',
+      actorEmail: actor?.email || '',
+      previousValues: previousValues || {},
+      newValues: nextSettings,
+      reason,
+      summary: `Updated ${configId} policy (${Object.keys(nextSettings).join(', ')}): ${reason}`,
+      createdAtIso: nowIso,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking on environments where activity log collection is restricted
+  }
+
   return { ok: true, mode: 'firestore_spark', configId };
 }

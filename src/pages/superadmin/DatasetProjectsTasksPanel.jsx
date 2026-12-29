@@ -35,6 +35,7 @@ import {
 } from '../../components/common/FormControls';
 import { db } from '../../lib/firebase';
 import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
+import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import { clearStorageStatusCache } from '../../services/videoStorageAdapter';
 import { TASK_QUALITY_PROFILE_OPTIONS } from '../../services/videoQualityAnalyzer';
 import { SUPPORTED_LANGUAGES } from '../../data/indianLanguages';
@@ -82,6 +83,7 @@ const INITIAL_DATASET_DATA = {
   assignments: [],
   restrictionPresetsDoc: null,
   videoUploadSettingsDoc: null,
+  platformPolicyDoc: null,
 };
 
 function createEmptyProjectForm() {
@@ -202,6 +204,14 @@ export default function DatasetProjectsTasksPanel({
   const [savingUploadConfig, setSavingUploadConfig] = useState(false);
   const [uploadConfigError, setUploadConfigError] = useState('');
 
+  // Training & Project Policy Defaults (Default Training Days & Minimum Training Hours)
+  const [defaultTrainingDays, setDefaultTrainingDays] = useState('7');
+  const [defaultMinHours, setDefaultMinHours] = useState('50');
+  const [trainingBaseline, setTrainingBaseline] = useState({ days: '7', hours: '50' });
+  const [trainingAuditReason, setTrainingAuditReason] = useState('');
+  const [savingTrainingPolicy, setSavingTrainingPolicy] = useState(false);
+  const [trainingPolicyError, setTrainingPolicyError] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState('');
 
@@ -233,6 +243,10 @@ export default function DatasetProjectsTasksPanel({
           type: 'doc',
           ref: doc(db, 'system_config', 'video_upload_settings'),
         },
+        platformPolicyDoc: {
+          type: 'doc',
+          ref: doc(db, 'system_config', 'platform_policy'),
+        },
       };
     },
     INITIAL_DATASET_DATA,
@@ -246,6 +260,57 @@ export default function DatasetProjectsTasksPanel({
     () => normalizeVideoUploadConfig(data.videoUploadSettingsDoc),
     [data.videoUploadSettingsDoc]
   );
+
+  useEffect(() => {
+    const cfg = data.platformPolicyDoc;
+    if (!cfg) return;
+    const nextDays = cfg.defaultTrainingDays !== undefined ? String(cfg.defaultTrainingDays) : '7';
+    const nextHours = cfg.defaultMinHours !== undefined ? String(cfg.defaultMinHours) : '50';
+    setDefaultTrainingDays(nextDays);
+    setDefaultMinHours(nextHours);
+    setTrainingBaseline({ days: nextDays, hours: nextHours });
+  }, [data.platformPolicyDoc]);
+
+  const isTrainingPolicyDirty =
+    String(defaultTrainingDays) !== String(trainingBaseline.days) ||
+    String(defaultMinHours) !== String(trainingBaseline.hours);
+
+  const handleSaveTrainingPolicy = async (e) => {
+    e.preventDefault();
+    setTrainingPolicyError('');
+    if (!isTrainingPolicyDirty) return;
+    const cleanReason = trainingAuditReason.trim();
+    if (cleanReason.length < 5) {
+      setTrainingPolicyError('Audit Change Reason (minimum 5 characters) is mandatory when changing training policy.');
+      return;
+    }
+    const parsedDays = Math.max(1, Math.min(60, Math.round(Number(defaultTrainingDays) || 7)));
+    const parsedHours = Math.max(1, Math.min(100, Math.round(Number(defaultMinHours) || 50)));
+    setSavingTrainingPolicy(true);
+    try {
+      await callUpdateSystemConfig({
+        configId: 'platform_policy',
+        reason: cleanReason,
+        previousSettings: {
+          defaultTrainingDays: Number(trainingBaseline.days) || 7,
+          defaultMinHours: Number(trainingBaseline.hours) || 50,
+        },
+        settings: {
+          defaultTrainingDays: parsedDays,
+          defaultMinHours: parsedHours,
+        },
+      });
+      setDefaultTrainingDays(String(parsedDays));
+      setDefaultMinHours(String(parsedHours));
+      setTrainingBaseline({ days: String(parsedDays), hours: String(parsedHours) });
+      setTrainingAuditReason('');
+      onNotify?.(`Training defaults updated (${parsedDays} days, ${parsedHours} min hours) and logged to audit trail.`);
+    } catch (err) {
+      setTrainingPolicyError(err?.message || 'Unable to update training configuration.');
+    } finally {
+      setSavingTrainingPolicy(false);
+    }
+  };
 
   useEffect(() => {
     if (uploadConfig.maxVideoFileSizeGb > 0) {
@@ -1259,6 +1324,95 @@ export default function DatasetProjectsTasksPanel({
                 {uploadConfigError && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 lg:col-span-12">
                     {uploadConfigError}
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* TRAINING & PROJECT CONFIGURATION (Moved from Platform Settings — Audited) */}
+            <div className="rounded-2xl border border-[#E5EAF0] bg-white p-4 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5EAF0] pb-3.5">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#0E76A8]">
+                    <SlidersHorizontal className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-[#16324F]">
+                      Training &amp; Project Configuration
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-[#64748B]">
+                      Default onboarding training duration and minimum hours applied to new project schedules. Changes are audit-logged with actor, timestamp, old/new values, and reason.
+                    </p>
+                  </div>
+                </div>
+                <Badge variant="sky">
+                  Active: {trainingBaseline.days} days • {trainingBaseline.hours} hrs
+                </Badge>
+              </div>
+
+              <form onSubmit={handleSaveTrainingPolicy} className="mt-4 space-y-3.5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:max-w-xl">
+                  <FormInput
+                    label="Default Training Days"
+                    type="number"
+                    min="1"
+                    max="60"
+                    value={defaultTrainingDays}
+                    onChange={(e) => {
+                      setDefaultTrainingDays(e.target.value);
+                      setTrainingPolicyError('');
+                    }}
+                  />
+                  <FormInput
+                    label="Minimum Training Hours"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={defaultMinHours}
+                    onChange={(e) => {
+                      setDefaultMinHours(e.target.value);
+                      setTrainingPolicyError('');
+                    }}
+                  />
+                </div>
+
+                {isTrainingPolicyDirty && (
+                  <div className="space-y-3 rounded-xl border border-[#159BD7]/25 bg-[#F4FAFF] p-3.5">
+                    <FormInput
+                      label="Audit Change Reason (Mandatory)"
+                      required
+                      value={trainingAuditReason}
+                      onChange={(e) => {
+                        setTrainingAuditReason(e.target.value);
+                        setTrainingPolicyError('');
+                      }}
+                      placeholder="Enter reason for changing training policy defaults (min 5 characters)..."
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="submit" size="sm" variant="primary" disabled={savingTrainingPolicy}>
+                        <Save className="h-3.5 w-3.5" />
+                        {savingTrainingPolicy ? 'Saving...' : 'Save Training Configuration'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setDefaultTrainingDays(trainingBaseline.days);
+                          setDefaultMinHours(trainingBaseline.hours);
+                          setTrainingAuditReason('');
+                          setTrainingPolicyError('');
+                        }}
+                      >
+                        Discard Changes
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {trainingPolicyError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                    {trainingPolicyError}
                   </div>
                 )}
               </form>

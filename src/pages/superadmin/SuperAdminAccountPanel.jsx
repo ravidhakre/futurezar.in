@@ -31,14 +31,14 @@ import { FormInput } from '../../components/common/FormControls';
 import { useAuth } from '../../context/AuthContext';
 import { evaluatePasswordStrength, mapAuthError } from '../../lib/firebaseAuth';
 import {
-  buildSuperAdminPersonalExport,
-  evaluateRootAccountDeletionSafeguard,
   executeSuperAdminEmailChange,
   executeSuperAdminPasswordChange,
   executeSuperAdminPasswordResetEmail,
   fetchSuperAdminAccountProfile,
   updateSuperAdminPersonalProfile,
 } from '../../services/superAdminAccountService';
+import SuperAdminSecurityCenter from './SuperAdminSecurityCenter';
+import SuperAdminLifecycleCenter from './SuperAdminLifecycleCenter';
 
 function PasswordInput({ id, label, value, onChange, show, onToggleShow, placeholder, autoComplete }) {
   return (
@@ -119,15 +119,6 @@ export default function SuperAdminAccountPanel({
   // Session refresh
   const [refreshingToken, setRefreshingToken] = useState(false);
   const [sessionFeedback, setSessionFeedback] = useState(null);
-
-  // Account Management (Export + Root Deactivation/Deletion Safeguards)
-  const [exporting, setExporting] = useState(false);
-  const [safeguardAction, setSafeguardAction] = useState('delete');
-  const [safeguardPassword, setSafeguardPassword] = useState('');
-  const [showSafeguardPw, setShowSafeguardPw] = useState(false);
-  const [typedConfirm, setTypedConfirm] = useState('');
-  const [submittingSafeguard, setSubmittingSafeguard] = useState(false);
-  const [safeguardResult, setSafeguardResult] = useState(null);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -301,47 +292,6 @@ export default function SuperAdminAccountPanel({
     navigate('/login', { replace: true });
   };
 
-  const handleExportProfile = async () => {
-    setExporting(true);
-    try {
-      const data = await buildSuperAdminPersonalExport();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `futurezar-super-admin-profile-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      onNotify?.('Permitted personal profile JSON exported.');
-    } catch (err) {
-      onNotify?.(err?.message || 'Unable to export personal data.');
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const handleSafeguardSubmit = async (e) => {
-    e.preventDefault();
-    setSubmittingSafeguard(true);
-    setSafeguardResult(null);
-    try {
-      const res = await evaluateRootAccountDeletionSafeguard({
-        actionType: safeguardAction,
-        currentPassword: safeguardPassword,
-        typedConfirmation: typedConfirm,
-      });
-      setSafeguardPassword('');
-      setTypedConfirm('');
-      setSafeguardResult({ type: 'blocked', text: res.message });
-    } catch (err) {
-      setSafeguardResult({ type: 'error', text: mapAuthError(err) });
-    } finally {
-      setSubmittingSafeguard(false);
-    }
-  };
-
   if (loading || !profile) {
     return (
       <Card>
@@ -360,11 +310,6 @@ export default function SuperAdminAccountPanel({
     .slice(0, 2)
     .join('')
     .toUpperCase();
-
-  const expectedSafeguardPhrase =
-    safeguardAction === 'deactivate'
-      ? `DEACTIVATE ROOT ${profile.email}`
-      : `DELETE ROOT ACCOUNT ${profile.email}`;
 
   return (
     <div className="space-y-6">
@@ -455,7 +400,7 @@ export default function SuperAdminAccountPanel({
                   <Clock className="h-4 w-4" /> Login Activity
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => onSelectTab('account-management')}>
-                  <UserCog className="h-4 w-4" /> Account Management
+                  <UserCog className="h-4 w-4" /> Account Lifecycle &amp; Data Control
                 </Button>
               </div>
             </Card>
@@ -791,230 +736,21 @@ export default function SuperAdminAccountPanel({
         </div>
       )}
 
-      {/* 4. LOGIN ACTIVITY & SESSION SECURITY */}
+      {/* 4. SECURITY & LOGIN ACTIVITY CENTER */}
       {activeTab === 'account-activity' && (
-        <div className="space-y-6">
-          <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5EAF0] pb-4">
-              <div>
-                <h1 className="font-display text-2xl font-extrabold text-[#16324F]">
-                  Login Activity &amp; Session Security
-                </h1>
-                <p className="mt-1 text-xs text-[#64748B]">
-                  Authoritative session metadata provided directly by Firebase Authentication. No IP addresses, locations, or device records are fabricated.
-                </p>
-              </div>
-              <Badge variant="success">Session Active</Badge>
-            </div>
-
-            {sessionFeedback && (
-              <div
-                role="status"
-                className={`mt-4 rounded-xl border px-4 py-3 text-xs font-semibold ${
-                  sessionFeedback.type === 'success'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-rose-200 bg-rose-50 text-rose-700'
-                }`}
-              >
-                {sessionFeedback.text}
-              </div>
-            )}
-
-            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Last Sign-In Time
-                </div>
-                <div className="mt-1 text-sm font-bold text-[#16324F]">
-                  {profile.lastSignInTime ? new Date(profile.lastSignInTime).toLocaleString() : 'Not available'}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Registered Email
-                </div>
-                <div className="mt-1 text-sm font-bold text-[#16324F] break-all">{profile.email}</div>
-              </div>
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Account Status &amp; Verification
-                </div>
-                <div className="mt-1 text-sm font-bold text-emerald-700">
-                  {profile.accountStatus} • {profile.emailVerified ? 'Email Verified' : 'Unverified'}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Authentication Provider
-                </div>
-                <div className="mt-1 text-sm font-bold text-[#16324F]">
-                  {profile.providerIds.join(', ') || 'password'}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Account Created
-                </div>
-                <div className="mt-1 text-sm font-bold text-[#16324F]">
-                  {profile.creationTime ? new Date(profile.creationTime).toLocaleString() : 'Not available'}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F5F8FA] p-4">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  Session Controls
-                </div>
-                <div className="mt-1 text-sm font-bold text-[#16324F]">Current Browser Session</div>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-wrap gap-3">
-              <Button variant="primary" size="sm" disabled={refreshingToken} onClick={handleRefreshToken}>
-                <RefreshCw className={`h-4 w-4 ${refreshingToken ? 'animate-spin' : ''}`} />
-                {refreshingToken ? 'Refreshing Token...' : 'Refresh & Verify Session Token'}
-              </Button>
-              <Button variant="cta" size="sm" onClick={handleSignOutCurrent}>
-                <LogOut className="h-4 w-4" /> Sign Out Current Session
-              </Button>
-            </div>
-          </Card>
-
-          <Card>
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
-                <ShieldAlert className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="font-display text-base font-bold text-[#16324F]">
-                  Global Multi-Device Session Revocation &amp; IP Audit Logs (Spark-Limited)
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
-                  Force-revoking refresh tokens across all other browsers/devices (`admin.auth().revokeRefreshTokens`) and recording verified server-side IP/User-Agent login history require Firebase Admin SDK / Cloud Functions v2 (Blaze plan). To immediately invalidate compromised credentials on Spark, change your password under <strong>Password &amp; Security</strong> and sign out.
-                </p>
-              </div>
-            </div>
-          </Card>
-        </div>
+        <SuperAdminSecurityCenter
+          profile={profile}
+          onSelectTab={onSelectTab}
+          onRefreshToken={handleRefreshToken}
+          refreshingToken={refreshingToken}
+          onSignOutComplete={handleSignOutCurrent}
+          onNotify={onNotify}
+        />
       )}
 
-      {/* 5. ACCOUNT MANAGEMENT & ROOT SAFEGUARDS */}
+      {/* 5. ACCOUNT LIFECYCLE & DATA CONTROL */}
       {activeTab === 'account-management' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <Card>
-              <div className="flex items-center gap-2 font-display text-lg font-bold text-[#16324F]">
-                <Shield className="h-5 w-5 text-[#159BD7]" /> Account Status &amp; Data Export
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">
-                Current status: <strong className="text-emerald-700">{profile.accountStatus}</strong> ({profile.roleLabel}). Download a JSON copy of your permitted personal profile metadata (excludes tokens, keys, and internal secrets).
-              </p>
-              <Button
-                variant="primary"
-                size="sm"
-                className="mt-4"
-                disabled={exporting}
-                onClick={handleExportProfile}
-              >
-                <Download className="h-4 w-4" />
-                {exporting ? 'Preparing Export...' : 'Export Personal Profile Data (JSON)'}
-              </Button>
-            </Card>
-
-            <Card>
-              <div className="flex items-center gap-2 font-display text-lg font-bold text-[#16324F]">
-                <Lock className="h-5 w-5 text-[#FF8A35]" /> Primary Root Super Admin Safeguard
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#64748B]">
-                <strong>{profile.email}</strong> is designated as the platform&apos;s Root Super Admin. FutureZar strictly blocks accidental self-deletion or self-deactivation when no verified secondary Root Super Admin exists and preserves all immutable audit records.
-              </p>
-            </Card>
-          </div>
-
-          <Card>
-            <div className="flex items-start gap-3 border-b border-[#E5EAF0] pb-4">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="font-display text-lg font-extrabold text-[#16324F]">
-                  Request Root Account Deactivation or Deletion
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
-                  Protected by mandatory password reauthentication, exact typed confirmation, secondary Root Super Admin verification, and server-side Admin SDK governance. Super Admin Custom Claims are never removed from the client browser.
-                </p>
-              </div>
-            </div>
-
-            {safeguardResult && (
-              <div
-                role="alert"
-                className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-semibold ${
-                  safeguardResult.type === 'blocked'
-                    ? 'border-amber-300 bg-amber-50 text-amber-950'
-                    : 'border-rose-200 bg-rose-50 text-rose-700'
-                }`}
-              >
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{safeguardResult.text}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSafeguardSubmit} className="mt-5 max-w-2xl space-y-4">
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={safeguardAction === 'deactivate' ? 'cta' : 'outline'}
-                  onClick={() => {
-                    setSafeguardAction('deactivate');
-                    setTypedConfirm('');
-                    setSafeguardResult(null);
-                  }}
-                >
-                  Request Deactivation
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={safeguardAction === 'delete' ? 'cta' : 'outline'}
-                  onClick={() => {
-                    setSafeguardAction('delete');
-                    setTypedConfirm('');
-                    setSafeguardResult(null);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Request Deletion
-                </Button>
-              </div>
-
-              <PasswordInput
-                id="sa-safeguard-pw"
-                label="Re-enter Current Password (Recent Authentication Required)"
-                autoComplete="current-password"
-                value={safeguardPassword}
-                onChange={(e) => setSafeguardPassword(e.target.value)}
-                show={showSafeguardPw}
-                onToggleShow={() => setShowSafeguardPw((s) => !s)}
-                placeholder="Enter current password"
-              />
-
-              <FormInput
-                label={`Type "${expectedSafeguardPhrase}" to Confirm`}
-                required
-                value={typedConfirm}
-                onChange={(e) => setTypedConfirm(e.target.value)}
-                placeholder={expectedSafeguardPhrase}
-              />
-
-              <Button type="submit" variant="outline" size="md" disabled={submittingSafeguard}>
-                {submittingSafeguard
-                  ? 'Evaluating Root Safeguards...'
-                  : safeguardAction === 'deactivate'
-                    ? 'Evaluate Deactivation Safeguard'
-                    : 'Evaluate Deletion Safeguard'}
-              </Button>
-            </form>
-          </Card>
-        </div>
+        <SuperAdminLifecycleCenter profile={profile} onNotify={onNotify} />
       )}
     </div>
   );

@@ -67,6 +67,7 @@ import {
   translateTaskFieldsWithProvider,
 } from './translationService.js';
 import {
+  EMAIL_TEMPLATE_CATALOG,
   PUBLIC_SUPPORT_EMAIL,
   sanitizeField as sanitizeEmailField,
 } from './emailTemplates.js';
@@ -74,11 +75,18 @@ import {
   authorizeEmailSendRequest,
   buildEmailStatusPayload,
   checkEmailRateLimit,
+  dispatchTestPreviewEmail,
   dispatchTransactionalEmail,
   getEmailProviderConfig,
   loadEmailSystemSettings,
   validateRecipientEmail,
 } from './emailService.js';
+import {
+  generateSampleVariablesForTemplate,
+  getTemplateAvailableVariables,
+  sanitizeEmailDesignOverride,
+  validateTemplateOverrideSafety,
+} from './emailTemplateStudioEngine.js';
 import {
   generateSecureOtpCode,
   handleCareersAdminRoutes,
@@ -107,6 +115,13 @@ import {
   handleStaffInvitationAdminRoutes,
   handleStaffInvitationPublicRoutes,
 } from './staffInvitationService.js';
+import {
+  enforceActiveSessionGate,
+  handleAccountSecurityRoutes,
+} from './accountSecurityService.js';
+import { handleAccountLifecycleRoutes } from './accountLifecycleService.js';
+import { handleLegalGovernanceRoutes } from './legalGovernanceService.js';
+import { handleFinanceOperationsRoutes } from './financeOperationsService.js';
 
 const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -352,8 +367,8 @@ function buildCorsHeaders(request, env = {}) {
 
   return {
     'Access-Control-Allow-Origin': matchedOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Session-Id',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -1571,6 +1586,95 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   const finishB2Multipart = deps.completeB2MultipartUpload || completeB2MultipartUpload;
   const cancelB2Multipart = deps.abortB2MultipartUpload || abortB2MultipartUpload;
   const now = deps.now instanceof Date ? deps.now : new Date();
+
+  // Enforce server-side session revocation on subsequent authenticated requests
+  const sessionGate = await enforceActiveSessionGate({ caller, request, firestore });
+  if (!sessionGate.allowed) {
+    return jsonResponse(
+      {
+        ok: false,
+        status: sessionGate.status || 'SESSION_REVOKED',
+        message: sessionGate.message || 'Session revoked. Please sign in again.',
+      },
+      sessionGate.httpStatus || 401,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // A2-SEC. Super Admin Account Security & Login Activity (`/api/admin/security/*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/security')) {
+    const secRes = await handleAccountSecurityRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      deps,
+      caller,
+      firestore,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (secRes) return secRes;
+  }
+
+  // ==========================================================================
+  // A2-LIFE. Super Admin Account Lifecycle & Data Control (`/api/admin/lifecycle/*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/lifecycle')) {
+    const lifeRes = await handleAccountLifecycleRoutes({
+      method,
+      pathname,
+      request,
+      env,
+      deps,
+      caller,
+      firestore,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (lifeRes) return lifeRes;
+  }
+
+  // ==========================================================================
+  // A2-LEG. Legal, Agreements & Compliance Governance Center (`/api/admin/legal/*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/legal')) {
+    const legalRes = await handleLegalGovernanceRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      deps,
+      caller,
+      firestore,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (legalRes) return legalRes;
+  }
+
+  // ==========================================================================
+  // A2-FINOPS. Finance Operations, Tax & Reconciliation Center (`/api/admin/finance-ops/*`)
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/finance-ops')) {
+    const finOpsRes = await handleFinanceOperationsRoutes({
+      method,
+      pathname,
+      request,
+      env,
+      deps,
+      caller,
+      firestore,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (finOpsRes) return finOpsRes;
+  }
 
   // ==========================================================================
   // A2-INV. Authenticated Staff Invitations Management (`/api/staff-invitations*`)
@@ -5392,6 +5496,337 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
     const settings = await loadEmailSystemSettings(firestore);
     return jsonResponse(buildEmailStatusPayload(env, settings), 200, request, env);
+  }
+
+  // ==========================================================================
+  // M1B. Email Template Design Studio Routes (`/api/email/templates*`)
+  //      Supports Draft, Preview, Test Email, Publish, Versioning & Rollback
+  //      across all 41 templates without affecting live emails until Published.
+  // ==========================================================================
+  if (pathname === '/api/email/templates' && method === 'GET') {
+    const isAdmin = caller.role === 'super_admin' || caller.role === 'admin';
+    if (!isAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Admin or Super Admin access required.' },
+        403,
+        request,
+        env
+      );
+    }
+    let storedDesigns = [];
+    if (typeof firestore.listDocs === 'function') {
+      storedDesigns = await firestore.listDocs('email_template_designs', { pageSize: 100 }).catch(() => []);
+    }
+    const designMap = new Map(storedDesigns.map((d) => [d.templateId || d.id, d]));
+    const templates = Object.values(EMAIL_TEMPLATE_CATALOG).map((meta) => {
+      const rec = designMap.get(meta.key) || null;
+      return {
+        ...meta,
+        availableVariables: getTemplateAvailableVariables(meta.key),
+        hasDraft: Boolean(rec?.draft?.design),
+        hasPublished: Boolean(rec?.currentPublished?.design),
+        currentPublishedVersion: Number(rec?.currentPublishedVersion || 0),
+        archivedVersionCount: Array.isArray(rec?.archivedVersions) ? rec.archivedVersions.length : 0,
+        updatedAtIso: rec?.updatedAtIso || '',
+        updatedByEmail: rec?.updatedByEmail || '',
+        publishedAtIso: rec?.publishedAtIso || '',
+      };
+    });
+    return jsonResponse({ ok: true, count: templates.length, templates }, 200, request, env);
+  }
+
+  const emailTplMatch = pathname.match(/^\/api\/email\/templates\/([a-z0-9_]+)(?:\/(draft|publish|restore|test-send))?$/);
+  if (emailTplMatch) {
+    const templateKey = emailTplMatch[1];
+    const subAction = emailTplMatch[2] || '';
+    const isSuperAdmin = caller.role === 'super_admin';
+    const isAdmin = isSuperAdmin || caller.role === 'admin';
+
+    if (!isAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Admin or Super Admin access required.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    const meta = EMAIL_TEMPLATE_CATALOG[templateKey];
+    if (!meta) {
+      return jsonResponse(
+        { ok: false, status: 'INVALID_TEMPLATE', message: `Unknown email template: "${templateKey}".` },
+        404,
+        request,
+        env
+      );
+    }
+
+    const existingDoc = await firestore.getDoc('email_template_designs', templateKey).catch(() => null);
+
+    // GET /api/email/templates/:key — full studio record
+    if (method === 'GET' && !subAction) {
+      return jsonResponse(
+        {
+          ok: true,
+          template: meta,
+          availableVariables: getTemplateAvailableVariables(templateKey),
+          sampleVariables: generateSampleVariablesForTemplate(templateKey),
+          record: existingDoc || {
+            templateId: templateKey,
+            currentPublishedVersion: 0,
+            previousVersion: 0,
+            draft: null,
+            currentPublished: null,
+            archivedVersions: [],
+            changeHistory: [],
+          },
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // POST /api/email/templates/:key/test-send — safe sample test email (Admin / Super Admin)
+    if (method === 'POST' && subAction === 'test-send') {
+      const body = (await parseBoundedJsonBody(request, 65536)) || {};
+      const source = String(body.source || 'draft').toLowerCase();
+      let overrideToUse = null;
+      if (body.designOverride && typeof body.designOverride === 'object') {
+        overrideToUse = body.designOverride;
+      } else if (source === 'draft' && existingDoc?.draft?.design) {
+        overrideToUse = existingDoc.draft.design;
+      } else if (existingDoc?.currentPublished?.design) {
+        overrideToUse = existingDoc.currentPublished.design;
+      }
+
+      const testRes = await dispatchTestPreviewEmail({
+        env,
+        firestore,
+        fetchImpl: deps.fetchImpl || fetch,
+        now,
+        templateKey,
+        to: body.to,
+        language: body.language || 'en',
+        designOverride: overrideToUse,
+        actorUid: caller.uid,
+        actorRole: caller.role,
+      });
+      return jsonResponse(testRes, testRes.httpStatus || (testRes.ok ? 200 : 500), request, env);
+    }
+
+    // Mutations (draft / publish / restore) require Super Admin
+    if (!isSuperAdmin) {
+      return jsonResponse(
+        { ok: false, status: 'FORBIDDEN', message: 'Only Super Admin may edit, publish, or restore email templates.' },
+        403,
+        request,
+        env
+      );
+    }
+
+    const body = (await parseBoundedJsonBody(request, 65536)) || {};
+    const nowIso = now.toISOString();
+
+    if (method === 'PUT' && subAction === 'draft') {
+      const safety = validateTemplateOverrideSafety({ templateKey, designOverride: body.design });
+      if (!safety.valid) {
+        return jsonResponse(
+          { ok: false, status: 'UNSAFE_TEMPLATE_OVERRIDE', errors: safety.errors, message: safety.errors[0] },
+          400,
+          request,
+          env
+        );
+      }
+      const cleanDesign = sanitizeEmailDesignOverride(body.design);
+      const nextDoc = {
+        templateId: templateKey,
+        createdByUid: existingDoc?.createdByUid || caller.uid,
+        createdByEmail: existingDoc?.createdByEmail || caller.email || '',
+        createdAtIso: existingDoc?.createdAtIso || nowIso,
+        updatedByUid: caller.uid,
+        updatedByEmail: caller.email || '',
+        updatedAtIso: nowIso,
+        publishedAtIso: existingDoc?.publishedAtIso || '',
+        currentPublishedVersion: Number(existingDoc?.currentPublishedVersion || 0),
+        previousVersion: Number(existingDoc?.previousVersion || 0),
+        currentPublished: existingDoc?.currentPublished || null,
+        archivedVersions: Array.isArray(existingDoc?.archivedVersions) ? existingDoc.archivedVersions : [],
+        draft: {
+          design: cleanDesign,
+          languageEdited: String(body.language || 'en'),
+          note: String(body.note || 'Draft saved').slice(0, 200),
+          updatedByUid: caller.uid,
+          updatedByEmail: caller.email || '',
+          updatedAtIso: nowIso,
+        },
+        changeHistory: [
+          {
+            action: 'DRAFT_SAVED',
+            versionNumber: Number(existingDoc?.currentPublishedVersion || 0),
+            language: String(body.language || 'en'),
+            actorUid: caller.uid,
+            actorEmail: caller.email || '',
+            note: String(body.note || 'Saved draft changes').slice(0, 200),
+            timestampIso: nowIso,
+          },
+          ...(Array.isArray(existingDoc?.changeHistory) ? existingDoc.changeHistory : []),
+        ].slice(0, 30),
+      };
+      await firestore.setDoc('email_template_designs', templateKey, nextDoc);
+      return jsonResponse({ ok: true, status: 'DRAFT_SAVED', safety, record: nextDoc }, 200, request, env);
+    }
+
+    if (method === 'POST' && subAction === 'publish') {
+      const candidateDesign = body.design || existingDoc?.draft?.design;
+      if (!candidateDesign) {
+        return jsonResponse(
+          { ok: false, status: 'NO_DRAFT_TO_PUBLISH', message: 'Save or provide a template design before publishing.' },
+          400,
+          request,
+          env
+        );
+      }
+      const safety = validateTemplateOverrideSafety({ templateKey, designOverride: candidateDesign });
+      if (!safety.valid) {
+        return jsonResponse(
+          { ok: false, status: 'UNSAFE_TEMPLATE_OVERRIDE', errors: safety.errors, message: safety.errors[0] },
+          400,
+          request,
+          env
+        );
+      }
+      const cleanDesign = sanitizeEmailDesignOverride(candidateDesign);
+      const prevVer = Number(existingDoc?.currentPublishedVersion || 0);
+      const nextVer = prevVer + 1;
+      const archived = Array.isArray(existingDoc?.archivedVersions) ? [...existingDoc.archivedVersions] : [];
+      if (existingDoc?.currentPublished) {
+        archived.unshift({
+          ...existingDoc.currentPublished,
+          archivedAtIso: nowIso,
+        });
+      }
+      const publishedSnapshot = {
+        versionNumber: nextVer,
+        language: String(body.language || 'en+hi'),
+        design: cleanDesign,
+        publishedByUid: caller.uid,
+        publishedByEmail: caller.email || '',
+        publishedAtIso: nowIso,
+        note: String(body.note || `Published v${nextVer}`).slice(0, 200),
+      };
+      const nextDoc = {
+        templateId: templateKey,
+        createdByUid: existingDoc?.createdByUid || caller.uid,
+        createdByEmail: existingDoc?.createdByEmail || caller.email || '',
+        createdAtIso: existingDoc?.createdAtIso || nowIso,
+        updatedByUid: caller.uid,
+        updatedByEmail: caller.email || '',
+        updatedAtIso: nowIso,
+        publishedAtIso: nowIso,
+        currentPublishedVersion: nextVer,
+        previousVersion: prevVer,
+        currentPublished: publishedSnapshot,
+        archivedVersions: archived.slice(0, 15),
+        draft: null,
+        changeHistory: [
+          {
+            action: 'PUBLISHED',
+            versionNumber: nextVer,
+            previousVersion: prevVer,
+            language: publishedSnapshot.language,
+            actorUid: caller.uid,
+            actorEmail: caller.email || '',
+            note: publishedSnapshot.note,
+            timestampIso: nowIso,
+          },
+          ...(Array.isArray(existingDoc?.changeHistory) ? existingDoc.changeHistory : []),
+        ].slice(0, 30),
+      };
+      await firestore.setDoc('email_template_designs', templateKey, nextDoc);
+      await firestore
+        .setDoc('platform_activity_logs', `etpl_pub_${now.getTime()}`, {
+          action: 'EMAIL_TEMPLATE_PUBLISHED',
+          templateId: templateKey,
+          versionNumber: nextVer,
+          previousVersion: prevVer,
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          summary: `Published email template "${templateKey}" v${nextVer}: ${publishedSnapshot.note}`,
+          createdAtIso: nowIso,
+        })
+        .catch(() => {});
+      return jsonResponse({ ok: true, status: 'PUBLISHED', versionNumber: nextVer, safety, record: nextDoc }, 200, request, env);
+    }
+
+    if (method === 'POST' && subAction === 'restore') {
+      const targetVersion = Number(body.versionNumber || 0);
+      const archived = Array.isArray(existingDoc?.archivedVersions) ? [...existingDoc.archivedVersions] : [];
+      const found = archived.find((v) => Number(v.versionNumber) === targetVersion);
+      if (!found || !found.design) {
+        return jsonResponse(
+          { ok: false, status: 'VERSION_NOT_FOUND', message: `Archived version v${targetVersion} was not found.` },
+          404,
+          request,
+          env
+        );
+      }
+      const prevVer = Number(existingDoc?.currentPublishedVersion || 0);
+      const nextVer = prevVer + 1;
+      if (existingDoc?.currentPublished) {
+        archived.unshift({ ...existingDoc.currentPublished, archivedAtIso: nowIso });
+      }
+      const restoredSnapshot = {
+        versionNumber: nextVer,
+        restoredFromVersion: targetVersion,
+        language: found.language || 'en+hi',
+        design: sanitizeEmailDesignOverride(found.design),
+        publishedByUid: caller.uid,
+        publishedByEmail: caller.email || '',
+        publishedAtIso: nowIso,
+        note: String(body.note || `Restored from v${targetVersion}`).slice(0, 200),
+      };
+      const nextDoc = {
+        ...existingDoc,
+        templateId: templateKey,
+        updatedByUid: caller.uid,
+        updatedByEmail: caller.email || '',
+        updatedAtIso: nowIso,
+        publishedAtIso: nowIso,
+        currentPublishedVersion: nextVer,
+        previousVersion: prevVer,
+        currentPublished: restoredSnapshot,
+        archivedVersions: archived.slice(0, 15),
+        changeHistory: [
+          {
+            action: 'RESTORED',
+            versionNumber: nextVer,
+            restoredFromVersion: targetVersion,
+            previousVersion: prevVer,
+            language: restoredSnapshot.language,
+            actorUid: caller.uid,
+            actorEmail: caller.email || '',
+            note: restoredSnapshot.note,
+            timestampIso: nowIso,
+          },
+          ...(Array.isArray(existingDoc?.changeHistory) ? existingDoc.changeHistory : []),
+        ].slice(0, 30),
+      };
+      await firestore.setDoc('email_template_designs', templateKey, nextDoc);
+      await firestore
+        .setDoc('platform_activity_logs', `etpl_rst_${now.getTime()}`, {
+          action: 'EMAIL_TEMPLATE_RESTORED',
+          templateId: templateKey,
+          versionNumber: nextVer,
+          restoredFromVersion: targetVersion,
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          summary: `Restored email template "${templateKey}" from v${targetVersion} as v${nextVer}`,
+          createdAtIso: nowIso,
+        })
+        .catch(() => {});
+      return jsonResponse({ ok: true, status: 'RESTORED', versionNumber: nextVer, record: nextDoc }, 200, request, env);
+    }
   }
 
   // ==========================================================================

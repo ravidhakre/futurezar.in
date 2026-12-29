@@ -41,6 +41,14 @@ describe('FutureZar Super Admin Account & Security Management Checks', () => {
       path.join(root, 'src/pages/superadmin/SuperAdminAccountPanel.jsx'),
       'utf8'
     );
+    const secCenter = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/SuperAdminSecurityCenter.jsx'),
+      'utf8'
+    );
+    const lifeCenter = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/SuperAdminLifecycleCenter.jsx'),
+      'utf8'
+    );
     const svc = fs.readFileSync(
       path.join(root, 'src/services/superAdminAccountService.js'),
       'utf8'
@@ -50,6 +58,7 @@ describe('FutureZar Super Admin Account & Security Management Checks', () => {
     expect(navConfig).toContain('Personal Information');
     expect(navConfig).toContain('Password & Security');
     expect(navConfig).toContain('Login Activity');
+    expect(navConfig).toContain('Account Lifecycle & Data Control');
     expect(navConfig).toContain('Account Management');
     expect(dash).toContain('View Profile');
     expect(dash).toContain('Edit Profile');
@@ -62,8 +71,13 @@ describe('FutureZar Super Admin Account & Security Management Checks', () => {
     expect(svc).toContain('ROOT SUPER ADMIN');
     expect(panel).toContain('profile.roleLabel');
     expect(panel).toContain('Firebase UID (Read-Only)');
-    expect(panel).toContain('Export Personal Profile Data (JSON)');
-    expect(panel).toContain('Spark-Limited');
+    expect(panel).toContain('SuperAdminSecurityCenter');
+    expect(panel).toContain('SuperAdminLifecycleCenter');
+    expect(lifeCenter).toContain('Account Lifecycle &amp; Data Control');
+    expect(lifeCenter).toContain('Export Personal Profile Data (JSON)');
+    expect(lifeCenter).not.toContain('Firebase Admin SDK');
+    expect(lifeCenter).not.toContain('deleteUser(');
+    expect(secCenter).toContain('Spark-Limited');
     expect(svc).toContain('PRIMARY_ROOT_SUPER_ADMIN_EMAIL');
     expect(svc).toContain('ROOT_SAFEGUARD_BLOCKED');
     expect(svc).toContain('reauthenticateCurrentUser');

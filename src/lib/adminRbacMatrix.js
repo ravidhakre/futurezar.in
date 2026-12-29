@@ -66,7 +66,28 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: FULL_ACCESS,
     email_communications: FULL_ACCESS,
     platform_settings: FULL_ACCESS,
+    legal_compliance: FULL_ACCESS,
     security_audit_logs: p({ view: true, export: true, sensitiveData: true }), // Immutable: never delete/edit
+  }),
+
+  // Dedicated Legal & Compliance Manager (scoped strictly to Legal Governance + immutable audit visibility)
+  legal_compliance_manager: Object.freeze({
+    overview: p({ view: true }),
+    candidates: DENY_ALL,
+    hr_staff: DENY_ALL,
+    work_reports: DENY_ALL,
+    dataset_tasks: DENY_ALL,
+    careers: DENY_ALL,
+    corporate_clients: DENY_ALL,
+    marketplace_quotes: DENY_ALL,
+    orders_payments: DENY_ALL,
+    candidate_finance: DENY_ALL,
+    kyc_verification: DENY_ALL,
+    meetings_calendly: DENY_ALL,
+    email_communications: DENY_ALL,
+    platform_settings: DENY_ALL,
+    legal_compliance: FULL_ACCESS,
+    security_audit_logs: p({ view: true }),
   }),
 
   // Firebase `admin` / `management` claim (broad operations, NO automatic sensitive KYC reveal or policy delete)
@@ -85,6 +106,7 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: p({ view: true, edit: true }),
     email_communications: p({ view: true }),
     platform_settings: p({ view: true }),
+    legal_compliance: p({ view: true, create: true, edit: true, approve: true, export: true }),
     security_audit_logs: p({ view: true }),
   }),
 
@@ -103,6 +125,7 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: DENY_ALL,
     email_communications: DENY_ALL,
     platform_settings: DENY_ALL,
+    legal_compliance: DENY_ALL,
     security_audit_logs: DENY_ALL,
   }),
 
@@ -121,6 +144,7 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: DENY_ALL,
     email_communications: DENY_ALL,
     platform_settings: DENY_ALL,
+    legal_compliance: DENY_ALL,
     security_audit_logs: p({ view: true }),
   }),
 
@@ -139,6 +163,7 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: DENY_ALL,
     email_communications: DENY_ALL,
     platform_settings: DENY_ALL,
+    legal_compliance: DENY_ALL,
     security_audit_logs: DENY_ALL,
   }),
 
@@ -157,13 +182,23 @@ export const ROLE_PERMISSION_MATRIX = Object.freeze({
     meetings_calendly: DENY_ALL,
     email_communications: DENY_ALL,
     platform_settings: DENY_ALL,
+    legal_compliance: DENY_ALL,
     security_audit_logs: DENY_ALL,
   }),
 
   // Isolated non-admin portals — zero Admin Command Center module access
-  candidate: Object.freeze(Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL]))),
-  vendor: Object.freeze(Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL]))),
-  corporate: Object.freeze(Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL]))),
+  candidate: Object.freeze({
+    ...Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL])),
+    legal_compliance: DENY_ALL,
+  }),
+  vendor: Object.freeze({
+    ...Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL])),
+    legal_compliance: DENY_ALL,
+  }),
+  corporate: Object.freeze({
+    ...Object.fromEntries(ADMIN_MODULES.map((m) => [m, DENY_ALL])),
+    legal_compliance: DENY_ALL,
+  }),
 });
 
 export const TAB_TO_RBAC_MODULE = Object.freeze({
@@ -204,7 +239,7 @@ export const TAB_TO_RBAC_MODULE = Object.freeze({
   'finance-reconciliation': 'candidate_finance',
   kyc: 'kyc_verification',
   'kyc-bank': 'kyc_verification',
-  'compliance-hub': 'kyc_verification',
+  'compliance-hub': 'legal_compliance',
   'email-comms': 'email_communications',
   settings: 'platform_settings',
   support: 'platform_settings',
@@ -220,6 +255,9 @@ export const TAB_TO_RBAC_MODULE = Object.freeze({
 export function resolveMatrixRoleKey(rawRole) {
   const norm = String(rawRole || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (norm === 'super_admin' || norm === 'superadmin') return 'super_admin';
+  if (norm === 'legal_compliance_manager' || norm === 'legal_manager' || norm === 'compliance_manager') {
+    return 'legal_compliance_manager';
+  }
   if (norm === 'admin' || norm === 'management') return 'admin';
   if (norm === 'hr' || norm === 'hr_executive' || norm === 'hr_manager') return 'hr';
   if (norm === 'finance_executive') return 'finance_executive';
