@@ -669,4 +669,53 @@ describe('Stage 2 — Worker Email Routes Security, RBAC, Admin Controls & Rate 
     expect(replayResp.status).toBe(409);
     expect((await replayResp.json()).status).toBe('OTP_ALREADY_USED');
   });
+
+  it('renders AI-themed FutureZar branded HTML email verification and dispatches via POST /api/email/send-verification', async () => {
+    const rendered = renderEmailTemplate({
+      templateKey: 'email_verification',
+      language: 'en',
+      variables: {
+        recipientName: 'Sryn',
+        verificationUrl: 'https://futurezar.ai/verify-email?oobCode=test123',
+      },
+    });
+    expect(rendered.subject).toContain('FutureZar AI');
+    expect(rendered.html).toContain('AI PLATFORM');
+    expect(rendered.html).toContain('Kickstart Vision to Reality Private Limited');
+    expect(rendered.html).toContain('www.futurezar.ai');
+    expect(rendered.html).toContain('Verify Email Address');
+    expect(rendered.html).toContain('Real-World Data');
+
+    const firestore = createMockFirestore();
+    const okFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 're_verify_1' }),
+    }));
+    const unverifiedVerifyToken = vi.fn(async () => ({
+      uid: 'new-user-1',
+      email: 'sryn@example.com',
+      name: 'Sryn',
+      role: 'candidate',
+      emailVerified: false,
+    }));
+
+    const resp = await handleWorkerRequest(
+      makeReq('/api/email/send-verification', {
+        token: 'unverified-jwt',
+        body: { recipientName: 'Sryn', continueUrl: 'https://futurezar.ai/verify-email' },
+      }),
+      BASE_ENV,
+      {
+        firestore,
+        verifyToken: unverifiedVerifyToken,
+        fetchImpl: okFetch,
+        generateEmailActionLink: async () => 'https://futurezar-b9ba2.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=abc',
+      }
+    );
+    expect(resp.status).toBe(200);
+    const data = await resp.json();
+    expect(data.ok).toBe(true);
+    expect(data.delivered).toBe(true);
+  });
 });

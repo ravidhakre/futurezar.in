@@ -451,12 +451,12 @@ export function formatSenderHeader(senderAlias = 'no-reply') {
 function renderDetailRowsHtml(rows = []) {
   const visible = rows.filter((r) => r && r.value);
   if (visible.length === 0) return '';
-  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;background:#F5F8FA;border:1px solid #E5EAF0;border-radius:12px;border-collapse:separate;">
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;background:#F8FBFF;border:1px solid #DCE7F3;border-radius:14px;border-collapse:separate;overflow:hidden;">
     ${visible
       .map(
-        (row) => `<tr>
-          <td style="padding:10px 14px;font-size:12px;font-weight:700;color:#64748B;width:38%;vertical-align:top;border-bottom:1px solid #E5EAF0;">${escapeHtml(row.label)}</td>
-          <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#16324F;vertical-align:top;border-bottom:1px solid #E5EAF0;word-break:break-word;">${escapeHtml(row.value)}</td>
+        (row, idx) => `<tr>
+          <td style="padding:11px 16px;font-size:12px;font-weight:700;color:#475569;width:38%;vertical-align:top;${idx < visible.length - 1 ? 'border-bottom:1px solid #E5EEF7;' : ''}">${escapeHtml(row.label)}</td>
+          <td style="padding:11px 16px;font-size:13px;font-weight:600;color:#0F243A;vertical-align:top;${idx < visible.length - 1 ? 'border-bottom:1px solid #E5EEF7;' : ''}word-break:break-word;">${escapeHtml(row.value)}</td>
         </tr>`
       )
       .join('')}
@@ -465,20 +465,45 @@ function renderDetailRowsHtml(rows = []) {
 
 function renderCtaButtonHtml(label, url, tone = '#FF8A35') {
   if (!label || !url) return '';
-  return `<div style="margin:22px 0;">
-    <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 24px;border-radius:10px;background:${tone};color:#FFFFFF;font-size:14px;font-weight:700;text-decoration:none;">${escapeHtml(label)}</a>
+  const gradientBg =
+    tone === '#159BD7'
+      ? 'linear-gradient(135deg,#159BD7 0%,#0E76A8 100%)'
+      : 'linear-gradient(135deg,#FF8A35 0%,#F97316 100%)';
+  return `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px 0 18px;">
+    <tr>
+      <td align="center" bgcolor="${tone}" style="border-radius:12px;background:${tone};background-image:${gradientBg};">
+        <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:14px 28px;border-radius:12px;color:#FFFFFF;font-size:14px;font-weight:800;letter-spacing:0.01em;text-decoration:none;font-family:Inter,'Segoe UI',Roboto,Arial,sans-serif;">${escapeHtml(label)} &rarr;</a>
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderFallbackLinkBoxHtml(url, lang = 'en') {
+  if (!url) return '';
+  const isHi = lang === 'hi';
+  const heading = isHi
+    ? 'यदि ऊपर दिया गया बटन काम नहीं करता है, तो इस सुरक्षित लिंक को कॉपी करके ब्राउज़र में खोलें:'
+    : 'If the button above does not open, copy and paste this secure link into your browser:';
+  return `<div style="margin:14px 0 18px;padding:12px 14px;border-radius:12px;background:#F8FAFC;border:1px solid #E2E8F0;">
+    <div style="font-size:11px;font-weight:600;color:#64748B;margin-bottom:6px;">${heading}</div>
+    <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="font-size:11px;line-height:1.5;color:#0E76A8;word-break:break-all;text-decoration:underline;font-family:monospace;">${escapeHtml(url)}</a>
   </div>`;
 }
 
 function wrapBrandedLayout({ lang, badge, badgeBg = '#EAF7FF', badgeColor = '#0E76A8', heading, bodyHtml, senderIdentity }) {
   const isHi = lang === 'hi';
-  const tagline = isHi ? 'वास्तविक दुनिया के AI के लिए प्रशिक्षण डेटा' : 'Training AI for the Real World';
+  const tagline = isHi
+    ? 'वास्तविक दुनिया के AI के लिए ह्यूमन इंटेलिजेंस और डेटा प्लेटफ़ॉर्म'
+    : 'AI Training Data & Human Intelligence Platform';
   const footerLine = isHi
     ? `यह <strong>${escapeHtml(senderIdentity.name)}</strong> (${escapeHtml(senderIdentity.email)}) से भेजा गया आधिकारिक संदेश है। सहायता के लिए संपर्क करें:`
-    : `This is an official communication from <strong>${escapeHtml(senderIdentity.name)}</strong> (${escapeHtml(senderIdentity.email)}). For assistance, contact`;
+    : `Official message from <strong>${escapeHtml(senderIdentity.name)}</strong> (${escapeHtml(senderIdentity.email)}). Need help? Contact`;
   const securityLine = isHi
-    ? 'सुरक्षा सूचना: FutureZar कभी भी ईमेल द्वारा आपका पासवर्ड या OTP नहीं मांगता।'
-    : 'Security Notice: FutureZar will never ask for your password by email.';
+    ? 'सुरक्षा सूचना: FutureZar कभी भी ईमेल या फ़ोन द्वारा आपका पासवर्ड या निजी OTP नहीं मांगता।'
+    : 'Security Notice: FutureZar will never ask for your password or private OTP by email or phone.';
+  const companyMeta = isHi
+    ? 'Kickstart Vision to Reality Private Limited द्वारा संचालित • हापुड़, उत्तर प्रदेश, भारत'
+    : 'Managed by Kickstart Vision to Reality Private Limited • Hapur, Uttar Pradesh, India';
 
   return `<!doctype html>
 <html lang="${lang}">
@@ -487,32 +512,98 @@ function wrapBrandedLayout({ lang, badge, badgeBg = '#EAF7FF', badgeColor = '#0E
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>${escapeHtml(heading)}</title>
 </head>
-<body style="margin:0;padding:16px;background:#F2F7FC;font-family:Inter,'Segoe UI',Roboto,Arial,sans-serif;color:#16324F;">
+<body style="margin:0;padding:20px 12px;background:#EEF4FA;font-family:Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16324F;-webkit-font-smoothing:antialiased;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#FFFFFF;border:1px solid #E5EAF0;border-radius:16px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#FFFFFF;border:1px solid #D8E4F0;border-radius:20px;overflow:hidden;box-shadow:0 16px 40px -20px rgba(15,36,58,0.22);">
+          <!-- AI Accent Energy Bar -->
           <tr>
-            <td style="background:#16324F;padding:22px 26px;color:#FFFFFF;">
-              <div style="font-size:21px;font-weight:800;letter-spacing:-0.02em;">Future<span style="color:#159BD7;">Zar</span></div>
-              <div style="font-size:12px;color:#CBD5E1;margin-top:4px;">${tagline}</div>
+            <td style="height:4px;line-height:4px;font-size:4px;background:#159BD7;background-image:linear-gradient(90deg,#159BD7 0%,#38BDF8 50%,#FF8A35 100%);">&nbsp;</td>
+          </tr>
+
+          <!-- Premium Dark-Navy AI Brand Header -->
+          <tr>
+            <td bgcolor="#0E243D" style="background:#0E243D;background-image:linear-gradient(135deg,#071324 0%,#102A47 55%,#0E436E 100%);padding:24px 28px;color:#FFFFFF;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td valign="middle">
+                    <table role="presentation" cellspacing="0" cellpadding="0">
+                      <tr>
+                        <!-- Custom Email-Safe FutureZar AI Emblem -->
+                        <td valign="middle" style="padding-right:12px;">
+                          <table role="presentation" cellspacing="0" cellpadding="0" style="width:44px;height:44px;border-radius:12px;background:#163B61;border:1px solid #2A6394;">
+                            <tr>
+                              <td align="center" valign="middle" style="font-size:17px;font-weight:900;letter-spacing:-0.04em;color:#FFFFFF;font-family:Inter,'Segoe UI',Arial,sans-serif;">
+                                FZ<span style="color:#FF8A35;font-size:18px;line-height:1;">&#8226;</span>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                        <td valign="middle">
+                          <div style="font-size:23px;font-weight:900;letter-spacing:-0.03em;line-height:1.1;color:#FFFFFF;">
+                            Future<span style="color:#38BDF8;">Zar</span>
+                          </div>
+                          <div style="font-size:11px;font-weight:600;letter-spacing:0.04em;color:#93C5FD;margin-top:3px;">
+                            ${tagline}
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                  <td align="right" valign="middle" style="padding-left:10px;">
+                    <span style="display:inline-block;padding:5px 11px;border-radius:999px;background:#14385C;border:1px solid #29699E;color:#7DD3FC;font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;white-space:nowrap;">
+                      &#10022; AI PLATFORM
+                    </span>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
+
+          <!-- Main Content Body -->
           <tr>
-            <td style="padding:26px;">
-              <span style="display:inline-block;padding:4px 12px;border-radius:999px;font-size:11px;font-weight:700;background:${badgeBg};color:${badgeColor};">${escapeHtml(badge)}</span>
-              <h1 style="margin:14px 0 12px;font-size:21px;line-height:1.35;color:#16324F;">${escapeHtml(heading)}</h1>
-              <div style="font-size:14px;line-height:1.65;color:#334155;">
+            <td style="padding:30px 28px 24px;">
+              <span style="display:inline-block;padding:5px 13px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:0.03em;background:${badgeBg};color:${badgeColor};border:1px solid #D8E8F5;">
+                &#9679;&nbsp; ${escapeHtml(badge)}
+              </span>
+              <h1 style="margin:16px 0 14px;font-size:23px;font-weight:800;line-height:1.3;letter-spacing:-0.02em;color:#0F243A;">
+                ${escapeHtml(heading)}
+              </h1>
+              <div style="font-size:14px;line-height:1.7;color:#334155;">
                 ${bodyHtml}
               </div>
-              <hr style="border:none;border-top:1px solid #E5EAF0;margin:24px 0 18px;" />
-              <p style="margin:0 0 8px;font-size:12px;line-height:1.6;color:#64748B;">
-                ${footerLine} <a href="mailto:${PUBLIC_SUPPORT_EMAIL}" style="color:#159BD7;font-weight:600;text-decoration:none;">${PUBLIC_SUPPORT_EMAIL}</a>.
-              </p>
-              <p style="margin:0 0 8px;font-size:11px;line-height:1.5;color:#64748B;">${securityLine}</p>
-              <p style="margin:0;font-size:11px;color:#94A3B8;">
-                FutureZar • Managed by Kickstart Vision to Reality Private Limited • ${PUBLIC_WEBSITE_DISPLAY}
-              </p>
+            </td>
+          </tr>
+
+          <!-- Corporate Identity & Security Footer -->
+          <tr>
+            <td style="background:#F4F8FC;border-top:1px solid #DCE7F3;padding:20px 28px 24px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="padding-bottom:12px;">
+                    <div style="font-size:13px;font-weight:800;color:#0F243A;">
+                      Future<span style="color:#159BD7;">Zar</span> &mdash; <span style="font-weight:600;color:#475569;">Training AI for the Real World</span>
+                    </div>
+                    <div style="font-size:11px;color:#64748B;margin-top:3px;">
+                      ${companyMeta}
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding-bottom:10px;font-size:12px;line-height:1.6;color:#475569;">
+                    ${footerLine}
+                    <a href="mailto:${PUBLIC_SUPPORT_EMAIL}" style="color:#159BD7;font-weight:700;text-decoration:none;">${PUBLIC_SUPPORT_EMAIL}</a>
+                    &nbsp;&bull;&nbsp;
+                    <a href="${PUBLIC_WEBSITE_DISPLAY}" target="_blank" rel="noopener noreferrer" style="color:#159BD7;font-weight:700;text-decoration:none;">www.futurezar.ai</a>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 12px;border-radius:10px;background:#FFFFFF;border:1px solid #E2ECF5;font-size:11px;line-height:1.5;color:#64748B;">
+                    &#128274;&nbsp; ${securityLine}
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
         </table>
@@ -582,21 +673,48 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       const name = sanitizeField(vars.recipientName, 120);
       const url = requireSafeUrl(vars.verificationUrl, 'verificationUrl', true);
       const expiresIn = sanitizeField(vars.expiresIn || (isHi ? '24 घंटे' : '24 hours'), 60);
-      subject = isHi ? 'FutureZar — अपना ईमेल पता सत्यापित करें' : 'FutureZar — Verify Your Email Address';
-      badge = isHi ? 'ईमेल सत्यापन आवश्यक' : 'Email Verification';
-      heading = isHi ? 'अपना FutureZar ईमेल पता सत्यापित करें' : 'Verify Your FutureZar Email Address';
+      subject = isHi
+        ? 'FutureZar AI — अपना ईमेल पता सत्यापित करें'
+        : 'FutureZar AI — Verify Your Email to Activate Your Workspace';
+      badge = isHi ? 'AI पोर्टल सत्यापन' : 'AI Workspace Verification';
+      heading = isHi
+        ? 'FutureZar AI में आपका स्वागत है — ईमेल सत्यापित करें'
+        : 'Welcome to FutureZar AI — Verify Your Email';
+      const nextStepsHtml = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0 14px;border-collapse:separate;border-spacing:8px 0;">
+        <tr>
+          <td width="33%" valign="top" style="padding:12px;border-radius:12px;background:#F4F9FF;border:1px solid #D9ECFA;">
+            <div style="font-size:11px;font-weight:800;color:#159BD7;">01 &bull; ${isHi ? 'सत्यापन' : 'VERIFY'}</div>
+            <div style="font-size:12px;font-weight:700;color:#0F243A;margin-top:4px;">${isHi ? 'ईमेल पुष्टि करें' : 'Confirm Email'}</div>
+            <div style="font-size:11px;color:#64748B;margin-top:2px;">${isHi ? 'तुरंत खाता सक्रिय करें' : 'Activate secure access'}</div>
+          </td>
+          <td width="33%" valign="top" style="padding:12px;border-radius:12px;background:#FFF8F2;border:1px solid #FDE2C8;">
+            <div style="font-size:11px;font-weight:800;color:#E67420;">02 &bull; ${isHi ? 'AI प्रोजेक्ट्स' : 'AI TASKS'}</div>
+            <div style="font-size:12px;font-weight:700;color:#0F243A;margin-top:4px;">${isHi ? 'डेटासेट कार्य' : 'Real-World Data'}</div>
+            <div style="font-size:11px;color:#64748B;margin-top:2px;">${isHi ? 'रोबोटिक्स व AI प्रशिक्षण' : 'Train smarter AI models'}</div>
+          </td>
+          <td width="33%" valign="top" style="padding:12px;border-radius:12px;background:#F0FDF6;border:1px solid #CCF0DC;">
+            <div style="font-size:11px;font-weight:800;color:#059669;">03 &bull; ${isHi ? 'डैशबोर्ड' : 'PORTAL'}</div>
+            <div style="font-size:12px;font-weight:700;color:#0F243A;margin-top:4px;">${isHi ? 'लाइव ट्रैकिंग' : 'Live Tracking'}</div>
+            <div style="font-size:11px;color:#64748B;margin-top:2px;">${isHi ? 'पारदर्शी समीक्षा व अपडेट' : 'Transparent QC & updates'}</div>
+          </td>
+        </tr>
+      </table>`;
       bodyHtml = isHi
-        ? `<p>नमस्ते <strong>${escapeHtml(name)}</strong>,</p>
-           <p>अपना FutureZar खाता सक्रिय करने के लिए कृपया नीचे दिए गए बटन पर क्लिक करके अपना ईमेल पता सत्यापित करें।</p>
+        ? `<p style="margin:0 0 12px;">नमस्ते <strong>${escapeHtml(name)}</strong>,</p>
+           <p style="margin:0 0 14px;"><strong>FutureZar</strong> — भारत के अग्रणी रियल-वर्ल्ड AI ट्रेनिंग डेटा प्लेटफ़ॉर्म से जुड़ने के लिए धन्यवाद। अपना खाता सक्रिय करने के लिए कृपया नीचे दिए गए बटन पर क्लिक करके अपना ईमेल पता सत्यापित करें।</p>
            ${renderCtaButtonHtml('ईमेल पता सत्यापित करें', url, '#FF8A35')}
-           <p style="font-size:12px;color:#64748B;">यह सत्यापन लिंक <strong>${escapeHtml(expiresIn)}</strong> में समाप्त हो जाएगा। यदि आपने यह खाता नहीं बनाया है, तो आप इस ईमेल को अनदेखा कर सकते हैं।</p>`
-        : `<p>Hello <strong>${escapeHtml(name)}</strong>,</p>
-           <p>Please verify your email address to activate your FutureZar account and continue to your portal.</p>
+           ${nextStepsHtml}
+           ${renderFallbackLinkBoxHtml(url, 'hi')}
+           <p style="margin:0;font-size:12px;color:#64748B;">यह सत्यापन लिंक <strong>${escapeHtml(expiresIn)}</strong> में समाप्त हो जाएगा। यदि आपने यह खाता नहीं बनाया है, तो आप इस ईमेल को सुरक्षित रूप से अनदेखा कर सकते हैं।</p>`
+        : `<p style="margin:0 0 12px;">Hello <strong>${escapeHtml(name)}</strong>,</p>
+           <p style="margin:0 0 14px;">Thank you for joining <strong>FutureZar</strong> — the real-world AI training data and human intelligence platform. Click the button below to verify your email address and activate your workspace.</p>
            ${renderCtaButtonHtml('Verify Email Address', url, '#FF8A35')}
-           <p style="font-size:12px;color:#64748B;">This verification link expires in <strong>${escapeHtml(expiresIn)}</strong>. If you did not create a FutureZar account, you may safely ignore this message.</p>`;
+           ${nextStepsHtml}
+           ${renderFallbackLinkBoxHtml(url, 'en')}
+           <p style="margin:0;font-size:12px;color:#64748B;">This verification link expires in <strong>${escapeHtml(expiresIn)}</strong>. If you did not create a FutureZar account, you can safely ignore this message.</p>`;
       textLines = isHi
-        ? [`नमस्ते ${name},`, '', 'अपना FutureZar ईमेल पता सत्यापित करने के लिए यह लिंक खोलें:', url, '', `यह लिंक ${expiresIn} में समाप्त हो जाएगा।`]
-        : [`Hello ${name},`, '', 'Open the link below to verify your FutureZar email address:', url, '', `This verification link expires in ${expiresIn}.`];
+        ? [`नमस्ते ${name},`, '', 'FutureZar AI में आपका स्वागत है। अपना ईमेल पता सत्यापित करने के लिए यह लिंक खोलें:', url, '', `यह लिंक ${expiresIn} में समाप्त हो जाएगा।`, '', 'FutureZar • Managed by Kickstart Vision to Reality Private Limited']
+        : [`Hello ${name},`, '', 'Welcome to FutureZar AI. Open the link below to verify your email address:', url, '', `This verification link expires in ${expiresIn}.`, '', 'FutureZar • Managed by Kickstart Vision to Reality Private Limited'];
       break;
     }
 
@@ -604,20 +722,22 @@ export function renderEmailTemplate({ templateKey, language = 'en', variables = 
       const name = sanitizeField(vars.recipientName, 120);
       const url = requireSafeUrl(vars.resetUrl, 'resetUrl', true);
       const expiresIn = sanitizeField(vars.expiresIn || (isHi ? '1 घंटा' : '1 hour'), 60);
-      subject = isHi ? 'FutureZar — पासवर्ड रीसेट अनुरोध' : 'FutureZar — Password Reset Request';
+      subject = isHi ? 'FutureZar AI — पासवर्ड रीसेट अनुरोध' : 'FutureZar AI — Password Reset Request';
       badge = isHi ? 'खाता सुरक्षा' : 'Account Security';
       badgeBg = '#FFF4EB';
       badgeColor = '#D96814';
       heading = isHi ? 'अपना FutureZar पासवर्ड रीसेट करें' : 'Reset Your FutureZar Password';
       bodyHtml = isHi
-        ? `<p>नमस्ते <strong>${escapeHtml(name)}</strong>,</p>
-           <p>हमें आपके FutureZar खाते का पासवर्ड रीसेट करने का अनुरोध मिला है। नया पासवर्ड सेट करने के लिए नीचे क्लिक करें।</p>
+        ? `<p style="margin:0 0 12px;">नमस्ते <strong>${escapeHtml(name)}</strong>,</p>
+           <p style="margin:0 0 14px;">हमें आपके FutureZar खाते का पासवर्ड रीसेट करने का अनुरोध मिला है। नया सुरक्षित पासवर्ड सेट करने के लिए नीचे क्लिक करें।</p>
            ${renderCtaButtonHtml('नया पासवर्ड सेट करें', url, '#159BD7')}
-           <p style="font-size:12px;color:#64748B;">सुरक्षा के लिए यह लिंक <strong>${escapeHtml(expiresIn)}</strong> में समाप्त हो जाएगा। यदि आपने यह अनुरोध नहीं किया है, तो कृपया इस ईमेल को अनदेखा करें—आपका पासवर्ड नहीं बदलेगा।</p>`
-        : `<p>Hello <strong>${escapeHtml(name)}</strong>,</p>
-           <p>We received a request to reset the password for your FutureZar account. Click below to choose a new password.</p>
+           ${renderFallbackLinkBoxHtml(url, 'hi')}
+           <p style="margin:0;font-size:12px;color:#64748B;">सुरक्षा के लिए यह लिंक <strong>${escapeHtml(expiresIn)}</strong> में समाप्त हो जाएगा। यदि आपने यह अनुरोध नहीं किया है, तो कृपया इस ईमेल को अनदेखा करें—आपका पासवर्ड नहीं बदलेगा।</p>`
+        : `<p style="margin:0 0 12px;">Hello <strong>${escapeHtml(name)}</strong>,</p>
+           <p style="margin:0 0 14px;">We received a request to reset the password for your FutureZar AI workspace account. Click below to choose a new password.</p>
            ${renderCtaButtonHtml('Reset Password', url, '#159BD7')}
-           <p style="font-size:12px;color:#64748B;">For your security, this reset link expires in <strong>${escapeHtml(expiresIn)}</strong>. If you did not request a password reset, you can safely ignore this email—your password will remain unchanged.</p>`;
+           ${renderFallbackLinkBoxHtml(url, 'en')}
+           <p style="margin:0;font-size:12px;color:#64748B;">For your security, this reset link expires in <strong>${escapeHtml(expiresIn)}</strong>. If you did not request a password reset, you can safely ignore this email—your password will remain unchanged.</p>`;
       textLines = isHi
         ? [`नमस्ते ${name},`, '', 'अपना FutureZar पासवर्ड रीसेट करने के लिए यह लिंक खोलें:', url, '', `यह लिंक ${expiresIn} में समाप्त हो जाएगा।`]
         : [`Hello ${name},`, '', 'Open the link below to reset your FutureZar password:', url, '', `This reset link expires in ${expiresIn}.`];

@@ -23,6 +23,7 @@ import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured, isUsingEmulators } from './firebase';
 import { normalizeRole } from './roleRouting';
 import { evaluatePasswordRules, validateStrongPassword } from '../utils/validation';
+import { sendBrandedVerificationEmailViaWorker } from '../services/emailGatewayService';
 
 function assertAuthReady() {
   if (!isFirebaseConfigured || !auth) {
@@ -52,6 +53,22 @@ function buildResetPasswordActionSettings() {
 
 async function sendVerificationEmailSafe(user) {
   const settings = buildVerifyEmailActionSettings();
+
+  // Prefer FutureZar's branded AI-themed HTML verification email via Cloudflare Worker when active;
+  // seamlessly fall back to Firebase Auth's built-in email verification if the email gateway isn't active yet.
+  try {
+    const brandedRes = await sendBrandedVerificationEmailViaWorker({
+      user,
+      recipientName: user?.displayName || '',
+      continueUrl: settings?.url || '',
+    });
+    if (brandedRes?.delivered || brandedRes?.alreadyVerified) {
+      return true;
+    }
+  } catch {
+    // Non-fatal: fall through to Firebase Auth verification email
+  }
+
   if (settings) {
     try {
       await sendEmailVerification(user, settings);

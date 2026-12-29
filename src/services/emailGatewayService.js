@@ -144,6 +144,41 @@ export async function sendTransactionalEmailViaWorker({
   }
 }
 
+export async function sendBrandedVerificationEmailViaWorker({
+  user,
+  recipientName = '',
+  continueUrl = '',
+  language = 'en',
+  fetchImpl = fetch,
+  apiBaseUrl = '',
+} = {}) {
+  const base = (apiBaseUrl || getEmailApiBaseUrl()).replace(/\/+$/, '');
+  if (!base || !user || typeof user.getIdToken !== 'function') {
+    return { ok: false, delivered: false, status: 'WORKER_NOT_CONFIGURED' };
+  }
+
+  try {
+    const token = await user.getIdToken();
+    const resp = await fetchImpl(`${base}/api/email/send-verification`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        recipientName: recipientName || user.displayName || '',
+        continueUrl,
+        language,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { ...data, httpStatus: resp.status };
+  } catch {
+    return { ok: false, delivered: false, status: 'NETWORK_ERROR' };
+  }
+}
+
 export async function requestContactEmailOtp({
   email,
   fullName = '',

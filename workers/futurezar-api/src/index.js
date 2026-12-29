@@ -45,6 +45,7 @@ import {
 } from './b2Signer.js';
 import {
   createFirestoreRestClient,
+  generateFirebaseEmailActionLink,
   getFirebaseServiceAccountConfig,
 } from './firestoreRest.js';
 import {
@@ -1520,8 +1521,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     );
   }
 
-  // Allow freshly registered unverified accounts ONLY for their own onboarding self-confirmation email
-  const isSelfConfirmationEmailRoute = method === 'POST' && pathname === '/api/email/send';
+  // Allow freshly registered unverified accounts ONLY for their own onboarding & verification emails
+  const isSelfConfirmationEmailRoute =
+    method === 'POST' && (pathname === '/api/email/send' || pathname === '/api/email/send-verification');
   if (!caller.emailVerified && !isSelfConfirmationEmailRoute) {
     return jsonResponse(
       {
@@ -5174,6 +5176,144 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     return jsonResponse(
       { ok: true, count: filtered.length, logs: filtered },
       200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // M2B. POST /api/email/send-verification — Branded AI-Themed HTML Email Verification
+  // ==========================================================================
+  if (method === 'POST' && pathname === '/api/email/send-verification') {
+    let body = {};
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch {
+      body = {};
+    }
+
+    if (caller.emailVerified) {
+      return jsonResponse(
+        {
+          ok: true,
+          delivered: false,
+          alreadyVerified: true,
+          status: 'ALREADY_VERIFIED',
+          message: 'Your email address is already verified.',
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    const emailCheck = validateRecipientEmail(caller.email);
+    if (!emailCheck.valid) {
+      return jsonResponse(
+        { ok: false, delivered: false, status: 'INVALID_ACCOUNT_EMAIL', message: 'Account email is missing or invalid.' },
+        400,
+        request,
+        env
+      );
+    }
+
+    const providerCfg = getEmailProviderConfig(env);
+    if (!providerCfg.configured) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'EMAIL_PROVIDER_NOT_CONFIGURED',
+          message: 'Branded email gateway is not yet configured; fallback to Firebase verification recommended.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    const verifyLimit = await checkEmailRateLimit({
+      firestore,
+      scopeKey: `verify_email_uid:${caller.uid}`,
+      maxRequests: 5,
+      windowSeconds: 900,
+      now,
+    });
+    if (!verifyLimit.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: 'RATE_LIMIT_EXCEEDED',
+          retryAfterSeconds: verifyLimit.retryAfterSeconds,
+          message: 'Too many verification emails requested recently. Please wait a few minutes.',
+        },
+        429,
+        request,
+        env
+      );
+    }
+
+    const rawContinue = String(body.continueUrl || '').trim();
+    const safeContinueUrl =
+      rawContinue && /^https?:\/\//i.test(rawContinue) ? rawContinue.slice(0, 300) : 'https://www.futurezar.ai/verify-email';
+    const recipientName = sanitizeEmailField(body.recipientName || caller.name || emailCheck.email.split('@')[0] || 'there', 120);
+    const language = sanitizeEmailField(body.language || 'en', 10);
+
+    let verificationUrl = '';
+    try {
+      const linkGenerator = deps.generateEmailActionLink || generateFirebaseEmailActionLink;
+      verificationUrl = await linkGenerator({
+        env,
+        requestType: 'VERIFY_EMAIL',
+        email: emailCheck.email,
+        continueUrl: safeContinueUrl,
+        fetchImpl: deps.fetchImpl || fetch,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          delivered: false,
+          status: err?.code || 'OOB_LINK_GENERATION_FAILED',
+          message: err?.message || 'Unable to generate verification link.',
+        },
+        err?.httpStatus || 502,
+        request,
+        env
+      );
+    }
+
+    const dispatchRes = await dispatchTransactionalEmail({
+      env,
+      firestore,
+      fetchImpl: deps.fetchImpl || fetch,
+      sleepImpl: deps.sleepImpl,
+      now,
+      templateKey: 'email_verification',
+      to: emailCheck.email,
+      language,
+      senderAlias: 'no-reply',
+      variables: {
+        recipientName,
+        verificationUrl,
+      },
+      idempotencyKey: `verify_email:${caller.uid}:${Math.floor(now.getTime() / 60000)}`,
+      workflowRef: `VERIFY-${caller.uid.slice(0, 12)}`,
+      actorUid: caller.uid,
+      actorRole: caller.role || 'user',
+    });
+
+    return jsonResponse(
+      {
+        ok: dispatchRes.ok,
+        delivered: dispatchRes.delivered,
+        status: dispatchRes.status,
+        message: dispatchRes.delivered
+          ? 'Branded verification email sent successfully.'
+          : dispatchRes.message,
+      },
+      dispatchRes.delivered ? 200 : dispatchRes.httpStatus || 503,
       request,
       env
     );

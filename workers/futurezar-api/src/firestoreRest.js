@@ -8,9 +8,12 @@
 
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const FIRESTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
+const IDENTITY_TOOLKIT_SCOPE = 'https://www.googleapis.com/auth/identitytoolkit';
 
 let cachedAccessToken = '';
 let cachedTokenExpirySec = 0;
+let cachedIdentityToken = '';
+let cachedIdentityTokenExpirySec = 0;
 
 function uint8ArrayToBase64Url(bytes) {
   let binary = '';
@@ -89,6 +92,119 @@ export function getFirebaseServiceAccountConfig(env = {}) {
 export function resetAccessTokenCacheForTests() {
   cachedAccessToken = '';
   cachedTokenExpirySec = 0;
+  cachedIdentityToken = '';
+  cachedIdentityTokenExpirySec = 0;
+}
+
+async function mintScopedGoogleAccessToken({
+  clientEmail,
+  privateKey,
+  scope,
+  fetchImpl = fetch,
+  nowSec = Math.floor(Date.now() / 1000),
+}) {
+  const headerB64 = jsonToBase64Url({ alg: 'RS256', typ: 'JWT' });
+  const claimB64 = jsonToBase64Url({
+    iss: clientEmail,
+    scope,
+    aud: GOOGLE_TOKEN_URL,
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+
+  const signingInput = `${headerB64}.${claimB64}`;
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(privateKey),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+
+  const sigBuf = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    new TextEncoder().encode(signingInput)
+  );
+  const assertion = `${signingInput}.${uint8ArrayToBase64Url(new Uint8Array(sigBuf))}`;
+
+  const resp = await fetchImpl(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.access_token) {
+    throw new Error('Failed to authenticate Worker service account with Google API.');
+  }
+
+  return {
+    accessToken: data.access_token,
+    expirySec: nowSec + Number(data.expires_in || 3600),
+  };
+}
+
+/**
+ * Generates an official Firebase Auth email verification / password reset action link
+ * (`returnOobLink: true`) via Identity Toolkit REST API using Service Account OAuth2,
+ * enabling FutureZar to send fully branded AI-themed HTML emails instead of Firebase plain text.
+ */
+export async function generateFirebaseEmailActionLink({
+  env = {},
+  requestType = 'VERIFY_EMAIL',
+  email = '',
+  continueUrl = '',
+  fetchImpl = fetch,
+  nowSec = Math.floor(Date.now() / 1000),
+}) {
+  const cfg = getFirebaseServiceAccountConfig(env);
+  if (!cfg.configured) {
+    throw Object.assign(new Error('Firebase service account is not configured.'), {
+      code: 'FIREBASE_NOT_CONFIGURED',
+      httpStatus: 503,
+    });
+  }
+
+  let token = cachedIdentityToken;
+  if (!token || nowSec >= cachedIdentityTokenExpirySec - 60) {
+    const minted = await mintScopedGoogleAccessToken({
+      clientEmail: cfg.clientEmail,
+      privateKey: cfg.privateKey,
+      scope: IDENTITY_TOOLKIT_SCOPE,
+      fetchImpl,
+      nowSec,
+    });
+    cachedIdentityToken = minted.accessToken;
+    cachedIdentityTokenExpirySec = minted.expirySec;
+    token = cachedIdentityToken;
+  }
+
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/accounts:sendOobCode`;
+  const payload = {
+    requestType,
+    email: String(email || '').trim().toLowerCase(),
+    returnOobLink: true,
+    ...(continueUrl ? { continueUrl, canHandleCodeInApp: true } : {}),
+  };
+
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.oobLink) {
+    throw Object.assign(
+      new Error(data?.error?.message || 'Unable to generate Firebase email verification link.'),
+      { code: 'OOB_LINK_GENERATION_FAILED', httpStatus: resp.status || 502 }
+    );
+  }
+  return String(data.oobLink);
 }
 
 async function mintGoogleAccessToken({ clientEmail, privateKey, fetchImpl = fetch, nowSec = Math.floor(Date.now() / 1000) }) {
