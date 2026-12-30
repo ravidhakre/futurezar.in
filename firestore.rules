@@ -612,6 +612,43 @@ service cloud.firestore {
       allow read, create, update, delete: if isSuperAdmin();
     }
 
+    // Assumed Data Model — system_config/qc_rejection_reasons:
+    //   - reasons: list (required, <= 100 items) — configurable QC rejection reason objects
+    //   - updatedByUid: string (optional, <= 128, bound to caller uid)
+    //   - updatedByEmail: string (optional, <= 254)
+    //   - updatedAtIso: string (optional, <= 64)
+    //   - updatedAt: timestamp | string (optional, <= 64)
+    function isValidQcRejectionReasonsConfig(data) {
+      return hasOnlyKeys([
+          'reasons',
+          'updatedByUid',
+          'updatedByEmail',
+          'updatedAtIso',
+          'updatedAt'
+        ])
+        && data.reasons is list
+        && data.reasons.size() <= 100
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128 && data.updatedByUid == uid()))
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 254))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /system_config/qc_rejection_reasons {
+      allow read: if isAdminOrAbove() || hasStaffPermission('qc.review');
+      allow create, update: if isAdminOrAbove()
+        && isValidQcRejectionReasonsConfig(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    // Assumed Data Model — system_config/fx_rates_daily:
+    //   Non-PII daily INR-base currency exchange rates (written by Worker / Super Admin;
+    //   readable by any signed-in user for multi-currency hourly rate display).
+    match /system_config/fx_rates_daily {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
     match /system_config/{configId} {
       allow read: if configId != 'recording_restriction_presets'
         && configId != 'video_upload_settings'
@@ -1501,6 +1538,13 @@ service cloud.firestore {
     //       candidates read only their own assignments and can NEVER edit ownershipType,
     //       approvalStatus, qcStatus, or mark tasks Completed/Submitted.
     // -------------------------------------------------------------------------
+    function isValidDatasetProjectRateAndPolicy(data) {
+      return (!('hourlyRateInr' in data) || (data.hourlyRateInr is number && data.hourlyRateInr >= 0 && data.hourlyRateInr <= 1000000))
+        && (!('unitRateInr' in data) || (data.unitRateInr is number && data.unitRateInr >= 0 && data.unitRateInr <= 1000000))
+        && (!('paymentModel' in data) || data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
+        && (!('qcPolicy' in data) || data.qcPolicy == null || (data.qcPolicy is map && data.qcPolicy.size() <= 20));
+    }
+
     match /dataset_projects/{projectId} {
       allow read: if isAdminOrAbove();
 
@@ -1508,6 +1552,7 @@ service cloud.firestore {
         && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
         && request.resource.data.createdByUid == uid()
+        && isValidDatasetProjectRateAndPolicy(request.resource.data)
         && hasOnlyKeys([
           'name',
           'description',
@@ -1522,6 +1567,10 @@ service cloud.firestore {
           'recordingRequirements',
           'deadline',
           'status',
+          'hourlyRateInr',
+          'paymentModel',
+          'unitRateInr',
+          'qcPolicy',
           'createdByUid',
           'createdByEmail',
           'updatedByUid',
@@ -1533,6 +1582,7 @@ service cloud.firestore {
         && resource != null
         && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && isValidDatasetProjectRateAndPolicy(request.resource.data)
         && changedKeysExclude(['createdAt', 'createdByUid', 'createdByEmail']);
 
       allow delete: if false;
@@ -1603,6 +1653,8 @@ service cloud.firestore {
         && request.resource.data.qcStatus == 'NOT_SUBMITTED'
         && request.resource.data.approvalStatus == 'Pending'
         && request.resource.data.assignedByUid == uid()
+        && (!('hourlyRateInr' in request.resource.data) || (request.resource.data.hourlyRateInr is number && request.resource.data.hourlyRateInr >= 0 && request.resource.data.hourlyRateInr <= 1000000))
+        && (!('paymentModel' in request.resource.data) || request.resource.data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
         && hasOnlyKeys([
           'projectId',
           'projectName',
@@ -1612,6 +1664,8 @@ service cloud.firestore {
           'generalGuidelines',
           'projectStatus',
           'ownershipType',
+          'hourlyRateInr',
+          'paymentModel',
           'taskId',
           'taskVersion',
           'taskTitle',
@@ -1649,6 +1703,8 @@ service cloud.firestore {
           && request.resource.data.taskId == resource.data.taskId
           && request.resource.data.projectId == resource.data.projectId
           && request.resource.data.get('ownershipType', 'CLIENT_PROJECT') == resource.data.get('ownershipType', 'CLIENT_PROJECT')
+          && (!('hourlyRateInr' in request.resource.data) || (request.resource.data.hourlyRateInr is number && request.resource.data.hourlyRateInr >= 0 && request.resource.data.hourlyRateInr <= 1000000))
+          && (!('paymentModel' in request.resource.data) || request.resource.data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
           && request.resource.data.status in [
             'Pending',
             'Assigned',
@@ -2018,6 +2074,103 @@ service cloud.firestore {
         ]);
 
       allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 18C. Advanced Video QC Segment Approval (`dataset_qc_segments`)
+    //      Assumed Data Model — dataset_qc_segments/{submissionId}:
+    //      - submissionId: string (required, == submissionId, 1..256)
+    //      - originalDurationMs: number (required, > 0 && <= 86400000)
+    //      - segments: list (required, <= 500 items)
+    //      - assignmentId, candidateUid, candidateId, projectId, taskId: bounded optional strings
+    //        (candidateUid is immutable once set to a non-empty string)
+    //      - totals, paymentCalculationSnapshot: bounded optional maps (<= 30 / <= 40 keys)
+    //      - finalQcStatus, qcNotes, updatedByUid, updatedByEmail, finalizedByUid,
+    //        finalizedByEmail, finalizedAtIso, updatedAtIso, createdAtIso: bounded optional strings
+    //      - draftSaved, finalized: optional booleans
+    //      - version: optional number (1..1000); versions: optional list (<= 50)
+    //      - createdAt (immutable if set), updatedAt: optional timestamp or ISO string (<= 64)
+    //      Access:
+    //      - Admin / Super Admin and QC reviewers (`qc.review`) may read, create, and update.
+    //      - Candidates may read ONLY their own submission segments (`candidateUid == uid()`).
+    //      - Delete is permanently denied (`allow delete: if false`).
+    // -------------------------------------------------------------------------
+    function isValidDatasetQcSegments(data, submissionId) {
+      return hasOnlyKeys([
+          'submissionId',
+          'assignmentId',
+          'candidateUid',
+          'candidateId',
+          'projectId',
+          'taskId',
+          'originalDurationMs',
+          'segments',
+          'totals',
+          'finalQcStatus',
+          'paymentCalculationSnapshot',
+          'draftSaved',
+          'finalized',
+          'version',
+          'versions',
+          'qcNotes',
+          'updatedByUid',
+          'updatedByEmail',
+          'finalizedByUid',
+          'finalizedByEmail',
+          'finalizedAtIso',
+          'updatedAtIso',
+          'createdAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.submissionId is string
+        && data.submissionId == submissionId
+        && data.submissionId.size() >= 1
+        && data.submissionId.size() <= 256
+        && data.originalDurationMs is number
+        && data.originalDurationMs > 0
+        && data.originalDurationMs <= 86400000
+        && data.segments is list
+        && data.segments.size() <= 500
+        && (!('assignmentId' in data) || (data.assignmentId is string && data.assignmentId.size() <= 256))
+        && (!('candidateUid' in data) || (data.candidateUid is string && data.candidateUid.size() <= 128))
+        && (!('candidateId' in data) || (data.candidateId is string && data.candidateId.size() <= 64))
+        && (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128))
+        && (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128))
+        && (!('totals' in data) || (data.totals is map && data.totals.size() <= 30))
+        && (!('finalQcStatus' in data) || (data.finalQcStatus is string && data.finalQcStatus.size() <= 40))
+        && (!('paymentCalculationSnapshot' in data) || (data.paymentCalculationSnapshot is map && data.paymentCalculationSnapshot.size() <= 40))
+        && (!('draftSaved' in data) || data.draftSaved is bool)
+        && (!('finalized' in data) || data.finalized is bool)
+        && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000))
+        && (!('versions' in data) || (data.versions is list && data.versions.size() <= 50))
+        && (!('qcNotes' in data) || (data.qcNotes is string && data.qcNotes.size() <= 2000))
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 254))
+        && (!('finalizedByUid' in data) || (data.finalizedByUid is string && data.finalizedByUid.size() <= 128))
+        && (!('finalizedByEmail' in data) || (data.finalizedByEmail is string && data.finalizedByEmail.size() <= 254))
+        && (!('finalizedAtIso' in data) || (data.finalizedAtIso is string && data.finalizedAtIso.size() <= 64))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /dataset_qc_segments/{submissionId} {
+      allow read: if isAdminOrAbove()
+        || hasStaffPermission('qc.review')
+        || (isSignedIn() && resource != null && resource.data.candidateUid == uid());
+
+      allow create: if (isAdminOrAbove() || hasStaffPermission('qc.review'))
+        && isValidDatasetQcSegments(request.resource.data, submissionId);
+
+      allow update: if (isAdminOrAbove() || hasStaffPermission('qc.review'))
+        && resource != null
+        && isValidDatasetQcSegments(request.resource.data, submissionId)
+        && (!('candidateUid' in resource.data) || resource.data.candidateUid == '' || request.resource.data.get('candidateUid', '') == resource.data.candidateUid)
+        && (!('createdAt' in resource.data) || request.resource.data.get('createdAt', null) == resource.data.createdAt);
+
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------

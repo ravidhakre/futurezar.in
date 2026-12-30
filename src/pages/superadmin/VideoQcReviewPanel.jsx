@@ -14,10 +14,14 @@ import {
   History,
   Loader2,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
   UserCheck,
   Users,
   Video,
@@ -29,7 +33,13 @@ import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
 import QcVideoPlayer from '../../components/video/QcVideoPlayer';
+import SegmentQcStudioModal from '../../components/video/SegmentQcStudioModal';
 import { FormCheckbox, FormInput, FormSelect, FormTextarea } from '../../components/common/FormControls';
+import {
+  DEFAULT_QC_REJECTION_REASONS,
+  fetchQcRejectionReasons,
+  saveQcRejectionReasons,
+} from '../../services/videoQcSegmentClient';
 import { db } from '../../lib/firebase';
 import { serializeSnapshotTimestamp, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import {
@@ -134,8 +144,14 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
     dateFilter,
   ]);
 
-  // Active QC Review Modal
+  // Active QC Review Modal & Segment QC Studio
+  const [quickQueueView, setQuickQueueView] = useState('all');
   const [selectedSub, setSelectedSub] = useState(null);
+  const [segmentStudioSub, setSegmentStudioSub] = useState(null);
+  const [reasonsModalOpen, setReasonsModalOpen] = useState(false);
+  const [reasonsList, setReasonsList] = useState(DEFAULT_QC_REJECTION_REASONS);
+  const [newReasonLabel, setNewReasonLabel] = useState('');
+  const [savingReasons, setSavingReasons] = useState(false);
   const [playbackState, setPlaybackState] = useState({
     loading: false,
     url: '',
@@ -309,6 +325,15 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
       if (assignmentStatusFilter !== 'ALL' && aStatus !== assignmentStatusFilter) {
         return false;
       }
+      const st = String(s.qcStatus || 'PENDING_QC').toUpperCase();
+      if (quickQueueView === 'unassigned' && s.assignedQcUid) return false;
+      if (quickQueueView === 'in_progress' && aStatus !== QC_ASSIGNMENT_STATUSES.IN_REVIEW && st !== 'UNDER_REVIEW') return false;
+      if (quickQueueView === 'awaiting_qc' && st !== 'PENDING_QC') return false;
+      if (quickQueueView === 'partially_approved' && st !== 'PARTIALLY_APPROVED') return false;
+      if (quickQueueView === 'rejected' && st !== 'REJECTED') return false;
+      if (quickQueueView === 'resubmitted' && Number(s.revisionNumber || 1) < 2 && st !== 'RE_SUBMITTED') return false;
+      if (quickQueueView === 're_review' && st !== 'RE_REVIEW_REQUIRED') return false;
+      if (quickQueueView === 'completed' && !['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'].includes(st)) return false;
       return true;
     });
   }, [
@@ -320,6 +345,7 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
     statusFilter,
     reviewerFilter,
     assignmentStatusFilter,
+    quickQueueView,
     candidateSearch,
     dateFilter,
   ]);
@@ -468,6 +494,35 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
     loadPlaybackUrl(sub.id);
   };
 
+  const openSegmentStudio = (sub) => {
+    setSelectedSub(null);
+    setSegmentStudioSub(sub);
+    loadPlaybackUrl(sub.id);
+  };
+
+  const openRejectionReasonsManager = async () => {
+    setReasonsModalOpen(true);
+    try {
+      const list = await fetchQcRejectionReasons();
+      setReasonsList(list);
+    } catch {
+      setReasonsList(DEFAULT_QC_REJECTION_REASONS);
+    }
+  };
+
+  const handleSaveRejectionReasons = async (nextList) => {
+    setSavingReasons(true);
+    try {
+      await saveQcRejectionReasons(nextList);
+      setReasonsList(nextList);
+      onNotify?.({ type: 'success', text: 'Updated configurable QC rejection reasons.' });
+    } catch (err) {
+      onNotify?.({ type: 'error', text: err?.message || 'Unable to save rejection reasons.' });
+    } finally {
+      setSavingReasons(false);
+    }
+  };
+
   const handleSubmitDecision = async (e) => {
     e.preventDefault();
     if (!selectedSub) return;
@@ -506,6 +561,7 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
   };
 
   const resetFilters = () => {
+    setQuickQueueView('all');
     setProjectFilter('ALL');
     setTaskFilter('ALL');
     setOwnershipFilter('ALL');
@@ -721,6 +777,37 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
           </select>
         </div>
 
+        {/* Quick Queue Views */}
+        <div className="flex flex-wrap items-center gap-1.5 pb-1">
+          {[
+            { id: 'all', label: 'All Submissions' },
+            { id: 'unassigned', label: 'Unassigned' },
+            { id: 'awaiting_qc', label: 'Awaiting QC' },
+            { id: 'in_progress', label: 'In Progress' },
+            { id: 'partially_approved', label: 'Partially Approved' },
+            { id: 'rejected', label: 'Rejected' },
+            { id: 'resubmitted', label: 'Re-submitted' },
+            { id: 're_review', label: 'Re-review Required' },
+            { id: 'completed', label: 'Completed' },
+          ].map((qv) => (
+            <button
+              key={qv.id}
+              type="button"
+              onClick={() => {
+                setQuickQueueView(qv.id);
+                setQcPage(1);
+              }}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                quickQueueView === qv.id
+                  ? 'bg-[#16324F] text-white'
+                  : 'border border-[#E5EAF0] bg-[#F8FAFC] text-[#475569] hover:border-[#159BD7]'
+              }`}
+            >
+              {qv.label}
+            </button>
+          ))}
+        </div>
+
         {/* Bulk Assignment Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#159BD7]/20 bg-[#EAF7FF]/55 px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -738,6 +825,9 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={openRejectionReasonsManager}>
+              <SlidersHorizontal className="h-3.5 w-3.5" /> Rejection Reasons
+            </Button>
             <Button size="sm" variant="primary" disabled={selectedIds.size === 0} onClick={() => openBulkModal('assign')}>
               Bulk Assign
             </Button>
@@ -904,8 +994,11 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                               <Button size="sm" variant="outline" onClick={() => openSingleAssignModal(sub)}>
                                 {sub.assignedQcUid ? 'Reassign' : 'Assign'}
                               </Button>
+                              <Button size="sm" variant="cta" onClick={() => openSegmentStudio(sub)}>
+                                <Scissors className="h-3.5 w-3.5" /> Segment QC
+                              </Button>
                               <Button size="sm" variant="primary" onClick={() => openQcReview(sub)}>
-                                <Eye className="h-3.5 w-3.5" /> Review
+                                <Eye className="h-3.5 w-3.5" /> Quick Review
                               </Button>
                             </div>
                           </td>
@@ -1268,41 +1361,97 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                 </Button>
               </div>
             </form>
-
-            {/* Immutable QC History Timeline */}
-            <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
-              <div className="flex items-center gap-1.5 font-bold text-[#16324F]">
-                <History className="h-4 w-4 text-[#159BD7]" /> Immutable QC History ({selectedHistory.length})
-              </div>
-              {selectedHistory.length === 0 ? (
-                <p className="mt-2 text-[11px] text-[#64748B]">No QC review actions recorded yet.</p>
-              ) : (
-                <div className="mt-3 space-y-2">
-                  {selectedHistory.map((h) => (
-                    <div key={h.id} className="rounded-xl border border-[#E5EAF0] bg-white p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-[#16324F]">
-                          {h.action} ({h.previousQcStatus || '—'} → {h.newQcStatus || '—'})
-                        </span>
-                        <span className="text-[11px] text-[#64748B]">{formatIsoDisplay(h.createdAtIso)}</span>
-                      </div>
-                      {(h.reason || h.qcNotes) && (
-                        <p className="mt-1 text-[11px] text-[#334155]">
-                          {h.reason ? `Reason: ${h.reason}` : ''}
-                          {h.reason && h.qcNotes ? ' • ' : ''}
-                          {h.qcNotes ? `Notes: ${h.qcNotes}` : ''}
-                        </p>
-                      )}
-                      <div className="mt-1 text-[10px] text-[#64748B]">
-                        Actor: {h.actorEmail || h.actorUid} ({h.actorRole || 'admin'})
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
         )}
+      </Modal>
+
+      {/* ADVANCED 3-COLUMN SEGMENT VIDEO QC STUDIO */}
+      <SegmentQcStudioModal
+        isOpen={Boolean(segmentStudioSub)}
+        onClose={() => setSegmentStudioSub(null)}
+        submission={segmentStudioSub}
+        project={
+          segmentStudioSub
+            ? (raw.projectsRaw || []).find((p) => p.id === segmentStudioSub.projectId) || null
+            : null
+        }
+        playbackState={playbackState}
+        onRefreshPlayback={() => segmentStudioSub && loadPlaybackUrl(segmentStudioSub.id)}
+        qcHistory={segmentStudioSub ? historyBySubmission.get(segmentStudioSub.id) || [] : []}
+        onFinalized={(res) => {
+          const payText = res?.payment?.credited
+            ? ` • Credited ₹${Number(res.payment.payableAmountInr || 0).toFixed(2)} (${Number(
+                res.totals?.approvedHours || 0
+              ).toFixed(3)} approved hr) to wallet`
+            : '';
+          onNotify?.({
+            type: 'success',
+            text: `Segment QC finalized: ${res?.qcResult?.qcStatus || 'COMPLETED'} (${res?.totals?.approvedPct || 0}% approved)${payText}.`,
+          });
+        }}
+      />
+
+      {/* CONFIGURABLE QC REJECTION REASONS MANAGER MODAL */}
+      <Modal
+        isOpen={reasonsModalOpen}
+        onClose={() => !savingReasons && setReasonsModalOpen(false)}
+        title="Configure QC Rejection Reasons"
+        subtitle="Add, activate, or deactivate rejection reasons available in the Segment QC Studio."
+        size="md"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newReasonLabel}
+              onChange={(e) => setNewReasonLabel(e.target.value)}
+              placeholder="Add new rejection reason (e.g., Obstruction in Frame)..."
+              className="flex-1 rounded-xl border border-[#E5EAF0] bg-white px-3 py-2 text-xs text-[#16324F]"
+            />
+            <Button
+              size="sm"
+              variant="cta"
+              disabled={savingReasons || newReasonLabel.trim().length < 2}
+              onClick={() => {
+                const next = [
+                  ...reasonsList,
+                  {
+                    id: `rej_${Date.now().toString(36)}`,
+                    label: newReasonLabel.trim(),
+                    active: true,
+                    projectId: '',
+                  },
+                ];
+                setNewReasonLabel('');
+                handleSaveRejectionReasons(next);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> Add
+            </Button>
+          </div>
+          <div className="max-h-72 divide-y divide-[#E5EAF0] overflow-y-auto rounded-xl border border-[#E5EAF0]">
+            {reasonsList.map((r) => (
+              <div key={r.id} className="flex items-center justify-between gap-2 bg-white px-3 py-2">
+                <span className={`font-semibold ${r.active === false ? 'line-through text-[#94A3B8]' : 'text-[#16324F]'}`}>
+                  {r.label}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingReasons}
+                  onClick={() => {
+                    const next = reasonsList.map((item) =>
+                      item.id === r.id ? { ...item, active: item.active === false } : item
+                    );
+                    handleSaveRejectionReasons(next);
+                  }}
+                >
+                  {r.active === false ? 'Activate' : 'Deactivate'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
       </Modal>
 
       {/* BULK ASSIGNMENT / REASSIGNMENT / AUTO-ASSIGN MODAL */}

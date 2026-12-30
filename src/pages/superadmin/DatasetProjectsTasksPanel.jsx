@@ -39,6 +39,7 @@ import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import { clearStorageStatusCache } from '../../services/videoStorageAdapter';
 import { TASK_QUALITY_PROFILE_OPTIONS } from '../../services/videoQualityAnalyzer';
+import { PAYMENT_MODELS } from '../../services/videoQcSegmentClient';
 import {
   DATASET_ASSIGNMENT_STATUSES,
   DATASET_CATEGORIES,
@@ -98,6 +99,15 @@ function createEmptyProjectForm() {
     customCategory: '',
     language: 'English',
     languageCodes: ['en'],
+    hourlyRateInr: '',
+    paymentModel: 'PER_APPROVED_HOUR',
+    qcPolicy: {
+      minApprovedPct: 50,
+      minApprovedDurationSec: 0,
+      allowPartialApproval: true,
+      partialApprovalEarnsPayment: true,
+      maxQcAttempts: 3,
+    },
     instructions: '',
     generalGuidelines: '',
     ownershipType: 'FUTUREZAR_OWNED_DATASET',
@@ -453,6 +463,15 @@ export default function DatasetProjectsTasksPanel({
       customCategory: isCustomCategory ? savedCategory : '',
       language: formatProjectLanguagesString(parsedLangCodes) || proj.language || 'English',
       languageCodes: parsedLangCodes,
+      hourlyRateInr: proj.hourlyRateInr !== undefined && proj.hourlyRateInr !== null ? String(proj.hourlyRateInr) : '',
+      paymentModel: proj.paymentModel || 'PER_APPROVED_HOUR',
+      qcPolicy: {
+        minApprovedPct: proj.qcPolicy?.minApprovedPct ?? 50,
+        minApprovedDurationSec: proj.qcPolicy?.minApprovedDurationSec ?? 0,
+        allowPartialApproval: proj.qcPolicy?.allowPartialApproval !== false,
+        partialApprovalEarnsPayment: proj.qcPolicy?.partialApprovalEarnsPayment !== false,
+        maxQcAttempts: proj.qcPolicy?.maxQcAttempts ?? 3,
+      },
       instructions: proj.instructions || '',
       generalGuidelines: proj.generalGuidelines || '',
       ownershipType: resolveProjectOwnershipType(proj),
@@ -1025,7 +1044,14 @@ export default function DatasetProjectsTasksPanel({
                         </td>
                         <td className="px-3.5 py-3">
                           <div className="font-medium text-[#16324F]">{p.ownerOrganization || p.ownerName || '—'}</div>
-                          <div className="text-[11px] text-[#64748B]">{p.language}</div>
+                          <div className="text-[11px] text-[#64748B]">
+                            {p.language}
+                            {Number(p.hourlyRateInr) > 0 && (
+                              <span className="ml-1.5 font-bold text-emerald-700">
+                                • ₹{Number(p.hourlyRateInr).toLocaleString('en-IN')}/hr
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3.5 py-3">
                           <button
@@ -1729,6 +1755,70 @@ export default function DatasetProjectsTasksPanel({
               onChange={(e) => setProjectForm((p) => ({ ...p, status: e.target.value }))}
               options={DATASET_PROJECT_STATUSES}
             />
+          </div>
+
+          {/* Hourly Rate (INR) & Segment QC Payout Policy */}
+          <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/45 p-4">
+            <div className="mb-2.5 font-bold text-[#16324F]">
+              Candidate Payout Rate (INR ₹) &amp; Segment QC Policy
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <FormInput
+                label="Rate per Approved Hour (INR ₹)"
+                type="number"
+                min="0"
+                step="0.01"
+                value={projectForm.hourlyRateInr}
+                onChange={(e) => setProjectForm((p) => ({ ...p, hourlyRateInr: e.target.value }))}
+                placeholder="e.g., 300 (INR/hr)"
+              />
+              <FormSelect
+                label="Payment Calculation Model"
+                value={projectForm.paymentModel}
+                onChange={(e) => setProjectForm((p) => ({ ...p, paymentModel: e.target.value }))}
+                options={PAYMENT_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+              />
+              <FormInput
+                label="Min Approved % for Partial Approval"
+                type="number"
+                min="0"
+                max="100"
+                value={projectForm.qcPolicy?.minApprovedPct ?? 50}
+                onChange={(e) =>
+                  setProjectForm((p) => ({
+                    ...p,
+                    qcPolicy: { ...(p.qcPolicy || {}), minApprovedPct: e.target.value },
+                  }))
+                }
+              />
+            </div>
+            <p className="mt-2 text-[11px] text-[#475569]">
+              Rates are entered in <strong>Indian Rupees (₹ INR)</strong> per approved hour and displayed to international candidates in their local currency using daily exchange rates. Payouts are calculated strictly from QC-approved hours across minute-based tasks.
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-4">
+              <FormCheckbox
+                id="proj-allow-partial"
+                checked={projectForm.qcPolicy?.allowPartialApproval !== false}
+                onChange={(e) =>
+                  setProjectForm((p) => ({
+                    ...p,
+                    qcPolicy: { ...(p.qcPolicy || {}), allowPartialApproval: e.target.checked },
+                  }))
+                }
+                label="Allow Partial Segment Approval"
+              />
+              <FormCheckbox
+                id="proj-partial-pays"
+                checked={projectForm.qcPolicy?.partialApprovalEarnsPayment !== false}
+                onChange={(e) =>
+                  setProjectForm((p) => ({
+                    ...p,
+                    qcPolicy: { ...(p.qcPolicy || {}), partialApprovalEarnsPayment: e.target.checked },
+                  }))
+                }
+                label="Partial Approval Earns Pro-Rata Payment"
+              />
+            </div>
           </div>
 
           {/* Admin-Only Owner Information */}

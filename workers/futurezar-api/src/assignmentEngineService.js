@@ -116,6 +116,12 @@ function buildSanitizedAssignmentDoc({
     projectInstructions: String(project.instructions || '').trim().slice(0, 3000),
     generalGuidelines: String(project.generalGuidelines || '').trim().slice(0, 2000),
     projectStatus: String(project.status || 'ACTIVE').trim(),
+    ...(Number(project.hourlyRateInr) > 0
+      ? {
+          hourlyRateInr: Math.round(Number(project.hourlyRateInr) * 100) / 100,
+          paymentModel: String(project.paymentModel || 'PER_APPROVED_HOUR').trim(),
+        }
+      : {}),
     ownershipType,
     taskId: task.id,
     taskVersion: Math.max(1, Math.floor(Number(task.taskVersion || 1))),

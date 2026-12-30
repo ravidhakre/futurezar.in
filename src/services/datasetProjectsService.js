@@ -708,6 +708,12 @@ export function buildCandidateSafeAssignmentPayload({
     projectInstructions: String(project.instructions || '').trim().slice(0, 3000),
     generalGuidelines: String(project.generalGuidelines || '').trim().slice(0, 2000),
     projectStatus: String(project.status || 'ACTIVE').trim(),
+    ...(Number(project.hourlyRateInr) > 0
+      ? {
+          hourlyRateInr: Math.round(Number(project.hourlyRateInr) * 100) / 100,
+          paymentModel: String(project.paymentModel || 'PER_APPROVED_HOUR').trim(),
+        }
+      : {}),
     ownershipType,
     taskId: task.id,
     taskVersion: Math.max(1, Math.floor(Number(task.taskVersion || 1))),
@@ -803,6 +809,20 @@ export async function createDatasetProject(input) {
   }
 
   const ownershipType = input.ownershipType;
+  const parsedHourlyRateInr = Math.max(0, Math.round((Number(input.hourlyRateInr) || 0) * 100) / 100);
+  const paymentModel = String(input.paymentModel || 'PER_APPROVED_HOUR').trim();
+  const qcPolicy =
+    input.qcPolicy && typeof input.qcPolicy === 'object'
+      ? {
+          minApprovedPct: Math.max(0, Math.min(100, Number(input.qcPolicy.minApprovedPct ?? 50))),
+          minApprovedDurationSec: Math.max(0, Math.round(Number(input.qcPolicy.minApprovedDurationSec || 0))),
+          allowPartialApproval: input.qcPolicy.allowPartialApproval !== false,
+          partialApprovalEarnsPayment: input.qcPolicy.partialApprovalEarnsPayment !== false,
+          allowRejectedResubmit: input.qcPolicy.allowRejectedResubmit !== false,
+          maxQcAttempts: Math.max(1, Math.round(Number(input.qcPolicy.maxQcAttempts || 3))),
+        }
+      : null;
+
   const payload = {
     name: String(input.name).trim(),
     description: String(input.description).trim(),
@@ -811,6 +831,8 @@ export async function createDatasetProject(input) {
     instructions: String(input.instructions).trim(),
     generalGuidelines: String(input.generalGuidelines || '').trim().slice(0, 2000),
     ownershipType,
+    ...(parsedHourlyRateInr > 0 ? { hourlyRateInr: parsedHourlyRateInr, paymentModel } : {}),
+    ...(qcPolicy ? { qcPolicy } : {}),
     ownerName:
       ownershipType === 'FUTUREZAR_OWNED_DATASET'
         ? String(input.ownerName || 'FutureZar Dataset Operations').trim()
@@ -853,6 +875,20 @@ export async function updateDatasetProject(projectId, input) {
   }
 
   const ownershipType = input.ownershipType;
+  const parsedHourlyRateInr = Math.max(0, Math.round((Number(input.hourlyRateInr) || 0) * 100) / 100);
+  const paymentModel = String(input.paymentModel || 'PER_APPROVED_HOUR').trim();
+  const qcPolicy =
+    input.qcPolicy && typeof input.qcPolicy === 'object'
+      ? {
+          minApprovedPct: Math.max(0, Math.min(100, Number(input.qcPolicy.minApprovedPct ?? 50))),
+          minApprovedDurationSec: Math.max(0, Math.round(Number(input.qcPolicy.minApprovedDurationSec || 0))),
+          allowPartialApproval: input.qcPolicy.allowPartialApproval !== false,
+          partialApprovalEarnsPayment: input.qcPolicy.partialApprovalEarnsPayment !== false,
+          allowRejectedResubmit: input.qcPolicy.allowRejectedResubmit !== false,
+          maxQcAttempts: Math.max(1, Math.round(Number(input.qcPolicy.maxQcAttempts || 3))),
+        }
+      : null;
+
   await updateDoc(doc(db, 'dataset_projects', projectId), {
     name: String(input.name).trim(),
     description: String(input.description).trim(),
@@ -861,6 +897,9 @@ export async function updateDatasetProject(projectId, input) {
     instructions: String(input.instructions).trim(),
     generalGuidelines: String(input.generalGuidelines || '').trim().slice(0, 2000),
     ownershipType,
+    hourlyRateInr: parsedHourlyRateInr,
+    paymentModel,
+    ...(qcPolicy ? { qcPolicy } : {}),
     ownerName:
       ownershipType === 'FUTUREZAR_OWNED_DATASET'
         ? String(input.ownerName || 'FutureZar Dataset Operations').trim()

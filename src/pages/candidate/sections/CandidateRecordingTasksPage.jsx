@@ -43,6 +43,10 @@ import {
   resolveTaskAppealState,
   submitCandidateTaskAppeal,
 } from '../../../services/videoQcService';
+import {
+  formatHourlyRateForCountry,
+  getDailyInrFxRates,
+} from '../../../services/currencyExchangeService';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 const INITIAL_TASKS_STATE = {
@@ -190,7 +194,7 @@ export function getDevDemoAssignmentById(assignmentId) {
   return buildDevDemoAssignments().find((a) => a.id === assignmentId) || null;
 }
 
-export default function CandidateRecordingTasksPage({ authUid }) {
+export default function CandidateRecordingTasksPage({ authUid, candidateCountryCode = 'IN' }) {
   const navigate = useNavigate();
   const { projectId: selectedProjectId } = useParams();
   const { isDevDemoAllowed, isDemoActive } = useDemoCandidate();
@@ -203,6 +207,13 @@ export default function CandidateRecordingTasksPage({ authUid }) {
   const [appealingTaskId, setAppealingTaskId] = useState('');
   const [appealNotice, setAppealNotice] = useState(null);
   const [localAppeals, setLocalAppeals] = useState({});
+  const [fxRates, setFxRates] = useState(null);
+
+  useEffect(() => {
+    getDailyInrFxRates()
+      .then((res) => setFxRates(res?.rates || null))
+      .catch(() => {});
+  }, []);
 
   // Lazy Firestore subscription — ONLY mounted when Candidate opens My Recording Tasks!
   const { data, loading, syncStatus } = useRealtimeBundle(
@@ -530,6 +541,11 @@ export default function CandidateRecordingTasksPage({ authUid }) {
                     )}
 
                     <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-[#475569]">
+                      {Number(task.hourlyRateInr) > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 font-bold text-emerald-800">
+                          {formatHourlyRateForCountry(task.hourlyRateInr, candidateCountryCode, fxRates)}
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
                         <Globe className="h-3 w-3 text-[#159BD7]" /> {task.language || 'English'}
                       </span>

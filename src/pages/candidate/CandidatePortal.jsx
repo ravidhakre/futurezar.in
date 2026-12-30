@@ -502,7 +502,10 @@ function CandidatePortalShell({
             ) : isTaskInstructionsRoute ? (
               <CandidateTaskInstructionsPage authUid={user?.uid || null} />
             ) : (
-              <CandidateRecordingTasksPage authUid={user?.uid || null} />
+              <CandidateRecordingTasksPage
+                authUid={user?.uid || null}
+                candidateCountryCode={activeProfile.countryCode || 'IN'}
+              />
             )}
           </Suspense>
         )}

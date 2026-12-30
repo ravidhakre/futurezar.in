@@ -190,19 +190,27 @@ export async function submitCandidateTaskAppeal({
 }
 
 export const QC_STATUS_META = {
-  PENDING_QC: { label: 'Pending QC', variant: 'warning' },
-  UNDER_REVIEW: { label: 'Under Review', variant: 'sky' },
+  PENDING_QC: { label: 'Awaiting QC', variant: 'warning' },
+  ASSIGNED: { label: 'Assigned', variant: 'sky' },
+  UNDER_REVIEW: { label: 'In Review', variant: 'sky' },
+  PARTIALLY_APPROVED: { label: 'Partially Approved', variant: 'sky' },
   APPROVED: { label: 'Approved', variant: 'success' },
   REJECTED: { label: 'Rejected', variant: 'danger' },
   REVISION_REQUESTED: { label: 'Revision Requested', variant: 'orange' },
+  RE_SUBMITTED: { label: 'Re-submitted', variant: 'warning' },
+  RE_REVIEW_REQUIRED: { label: 'Re-review Required', variant: 'orange' },
 };
 
 export const QC_STATUS_FILTER_OPTIONS = [
   'ALL',
   'PENDING_QC',
+  'UNDER_REVIEW',
+  'PARTIALLY_APPROVED',
   'APPROVED',
   'REJECTED',
   'REVISION_REQUESTED',
+  'RE_SUBMITTED',
+  'RE_REVIEW_REQUIRED',
 ];
 
 function extractDateKey(isoOrTimestamp) {

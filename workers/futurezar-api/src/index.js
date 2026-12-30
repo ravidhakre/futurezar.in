@@ -123,6 +123,10 @@ import { handleAccountLifecycleRoutes } from './accountLifecycleService.js';
 import { handleLegalGovernanceRoutes } from './legalGovernanceService.js';
 import { handleFinanceOperationsRoutes } from './financeOperationsService.js';
 import { handleAssignmentEngineRoutes } from './assignmentEngineService.js';
+import {
+  handlePublicFxRatesRoute,
+  handleVideoQcSegmentRoutes,
+} from './videoQcSegmentService.js';
 
 const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -666,6 +670,23 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       env,
       fetchImpl: deps.fetchImpl || fetch,
     });
+
+  // ==========================================================================
+  // A0. GET /api/fx-rates — Daily INR-Base Exchange Rates (24h Cached)
+  // ==========================================================================
+  if (method === 'GET' && pathname === '/api/fx-rates') {
+    const fxRes = await handlePublicFxRatesRoute({
+      method,
+      pathname,
+      request,
+      env,
+      firestore: firestoreForHealth,
+      deps,
+      now: deps.now instanceof Date ? deps.now : new Date(),
+      jsonResponse,
+    });
+    if (fxRes) return fxRes;
+  }
 
   // ==========================================================================
   // A. GET /api/health
@@ -4418,7 +4439,24 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
 
   // ==========================================================================
   // E. POST /api/qc/:submissionId/(approve|reject|request-revision)
+  //    & Advanced Segment QC Routes (/api/qc/queue, /api/qc/rejection-reasons, /api/qc/:id/segments*)
   // ==========================================================================
+  if (pathname.startsWith('/api/qc/')) {
+    const segQcRes = await handleVideoQcSegmentRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (segQcRes) return segQcRes;
+  }
+
   const qcMatch = pathname.match(/^\/api\/qc\/([^/]+)\/(approve|reject|request-revision)$/);
   if (method === 'POST' && qcMatch) {
     const submissionId = decodeURIComponent(qcMatch[1]);
