@@ -4563,8 +4563,28 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       updatedByUid: caller.uid,
       updatedAt: nowIso,
     };
+    const submissionPatch = {
+      qcStatus: transition.qcStatus,
+      approvalStatus: transition.approvalStatus,
+      qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.COMPLETED,
+      reviewedBy: caller.uid,
+      reviewedByEmail: caller.email,
+      reviewedAt: nowIso,
+      qcNotes,
+      qcReason: reason,
+      updatedAt: nowIso,
+    };
     if (actionKey === 'approve') {
       assignmentPatch.completedAt = nowIso;
+      if (submission.appealStatus === 'PENDING_APPROVAL') {
+        assignmentPatch.appealStatus = 'RESOLVED_APPROVED';
+        submissionPatch.appealStatus = 'RESOLVED_APPROVED';
+      }
+    } else if (actionKey === 'request-revision') {
+      if (submission.appealStatus === 'PENDING_APPROVAL') {
+        assignmentPatch.appealStatus = 'RESOLVED_REVISION';
+        submissionPatch.appealStatus = 'RESOLVED_REVISION';
+      }
     }
 
     const assignHistId = generateSafeId('qcah');
@@ -4573,17 +4593,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         type: 'patch',
         collection: 'dataset_video_submissions',
         docId: submissionId,
-        data: {
-          qcStatus: transition.qcStatus,
-          approvalStatus: transition.approvalStatus,
-          qcAssignmentStatus: QC_ASSIGNMENT_STATUSES.COMPLETED,
-          reviewedBy: caller.uid,
-          reviewedByEmail: caller.email,
-          reviewedAt: nowIso,
-          qcNotes,
-          qcReason: reason,
-          updatedAt: nowIso,
-        },
+        data: submissionPatch,
       },
       {
         type: 'patch',
@@ -4653,6 +4663,174 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         qcNotes,
         qcReason: reason,
         historyId,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // ==========================================================================
+  // E2. POST /api/candidate/tasks/:assignmentId/appeal
+  //     Candidate Single-Use Appeal on Rejected Task (1 Request Only, 1-Hour Pending Approval)
+  // ==========================================================================
+  const candidateAppealMatch =
+    method === 'POST' ? pathname.match(/^\/api\/candidate\/tasks\/([^/]+)\/appeal$/) : null;
+  if (candidateAppealMatch) {
+    const assignmentId = decodeURIComponent(candidateAppealMatch[1]);
+
+    let body = {};
+    try {
+      body = await parseBoundedJsonBody(request);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, status: err?.code || 'INVALID_REQUEST', message: err?.message },
+        err?.httpStatus || 400,
+        request,
+        env
+      );
+    }
+
+    if (!firestore.configured && !deps.firestore) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FIREBASE_NOT_CONFIGURED',
+          message: 'Firebase service account is not configured on Cloudflare Worker.',
+        },
+        503,
+        request,
+        env
+      );
+    }
+
+    const assignment = await firestore.getDoc('dataset_task_assignments', assignmentId);
+    if (!assignment) {
+      return jsonResponse(
+        { ok: false, status: 'ASSIGNMENT_NOT_FOUND', message: 'Task assignment not found.' },
+        404,
+        request,
+        env
+      );
+    }
+
+    if (assignment.candidateUid !== caller.uid) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'FORBIDDEN_APPEAL',
+          message: 'You can only appeal your own rejected task assignment.',
+        },
+        403,
+        request,
+        env
+      );
+    }
+
+    const submission = await firestore.getDoc('dataset_video_submissions', assignmentId);
+    const isRejected =
+      assignment.status === 'Rejected' ||
+      String(assignment.qcStatus || '').toUpperCase() === 'REJECTED' ||
+      String(submission?.qcStatus || '').toUpperCase() === 'REJECTED';
+
+    if (!isRejected) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'APPEAL_NOT_ELIGIBLE',
+          message: 'Only rejected tasks are eligible for an appeal request.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const existingAppealCount = Number(
+      assignment.appealCount ||
+        submission?.appealCount ||
+        (assignment.appealRequestedAtIso || submission?.appealRequestedAtIso ? 1 : 0)
+    );
+    if (existingAppealCount >= 1) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'APPEAL_ALREADY_USED',
+          message: 'Only 1 appeal request is allowed per rejected task.',
+        },
+        409,
+        request,
+        env
+      );
+    }
+
+    const APPEAL_WINDOW_MS = 60 * 60 * 1000; // Exact 1 hour pending approval window
+    const nowIso = now.toISOString();
+    const appealExpiresAtIso = new Date(now.getTime() + APPEAL_WINDOW_MS).toISOString();
+    const appealReason = String(body?.reason || '').trim().slice(0, 500);
+    const historyId = generateSafeId('qch');
+
+    const appealFields = {
+      appealStatus: 'PENDING_APPROVAL',
+      appealCount: 1,
+      appealRequestedAtIso: nowIso,
+      appealExpiresAtIso,
+      appealReason,
+      updatedAt: nowIso,
+    };
+
+    const writes = [
+      {
+        type: 'patch',
+        collection: 'dataset_task_assignments',
+        docId: assignmentId,
+        data: appealFields,
+      },
+      {
+        type: 'create',
+        collection: 'dataset_qc_history',
+        docId: historyId,
+        data: {
+          submissionId: submission ? assignmentId : '',
+          assignmentId,
+          projectId: assignment.projectId || '',
+          taskId: assignment.taskId || '',
+          candidateUid: caller.uid,
+          action: 'CANDIDATE_APPEAL_SUBMITTED',
+          previousQcStatus: 'REJECTED',
+          newQcStatus: 'REJECTED',
+          reason: appealReason || 'Candidate submitted single appeal request (1-hour Pending Approval window).',
+          qcNotes: `Pending Approval until ${appealExpiresAtIso}`,
+          actorUid: caller.uid,
+          actorEmail: caller.email || '',
+          actorRole: 'candidate',
+          revisionNumber: Number(submission?.revisionNumber || 1),
+          createdAt: nowIso,
+        },
+      },
+    ];
+
+    if (submission) {
+      writes.push({
+        type: 'patch',
+        collection: 'dataset_video_submissions',
+        docId: assignmentId,
+        data: appealFields,
+      });
+    }
+
+    await firestore.commitWrites(writes);
+
+    return jsonResponse(
+      {
+        ok: true,
+        assignmentId,
+        appealStatus: 'PENDING_APPROVAL',
+        appealCount: 1,
+        appealRequestedAtIso: nowIso,
+        appealExpiresAtIso,
+        appealWindowMinutes: 60,
+        message: 'Appeal request submitted. Status will show Pending Approval for 1 hour.',
       },
       200,
       request,

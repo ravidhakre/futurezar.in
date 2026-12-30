@@ -74,7 +74,6 @@ import {
   loadMultipartSessionState,
 } from '../../../services/videoStorageAdapter';
 import {
-  QUALITY_STATES,
   buildPostRecordingQualityReport,
   createLiveQualityMonitor,
   resolveTaskQualityProfile,
@@ -83,7 +82,13 @@ import {
   getTaskVideoSubmission,
   submitTaskVideoRecording,
 } from '../../../services/videoSubmissionService';
-import { QC_STATUS_META, fetchAuthorizedPlaybackUrl } from '../../../services/videoQcService';
+import {
+  QC_STATUS_META,
+  fetchAuthorizedPlaybackUrl,
+  formatAppealRemainingLabel,
+  resolveTaskAppealState,
+  submitCandidateTaskAppeal,
+} from '../../../services/videoQcService';
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 
 const DEV_DEMO_ASSIGNMENT_ID = 'demo-recording-task';
@@ -250,6 +255,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pauseSec, setPauseSec] = useState(0);
   const [pauseError, setPauseError] = useState('');
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealError, setAppealError] = useState('');
+  const [appealNowMs, setAppealNowMs] = useState(() => Date.now());
   const [attemptMeta, setAttemptMeta] = useState({ attemptNumber: 0, retakeCount: 0 });
   const [recordedClip, setRecordedClip] = useState(null); // { blob, url, mimeType, codec, sizeBytes, durationSec, metadataDurationSec, width, height, hasAudio, cameraFacingMode, recordedAtClientIso, attemptSummary }
 
@@ -1118,7 +1126,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         ? Number(storageStatus.maxFileSizeBytes)
         : DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES;
 
-  // Live validation of the recorded clip
+  // Live validation of the recorded clip (computed silently; soft checks never block candidate submission)
   const validation = useMemo(() => {
     if (!recordedClip || !assignment) return null;
     return validateRecordedVideo({
@@ -1129,6 +1137,63 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       maxFileSizeBytes: activeMaxFileSizeBytes,
     });
   }, [recordedClip, assignment, effectiveUid, existingSubmission, activeMaxFileSizeBytes]);
+
+  const canSubmitRecording = useMemo(() => {
+    if (!recordedClip || !assignment || !validation) return false;
+    const hardCheckIds = new Set(['ownership', 'duplicate', 'taskStatus', 'format', 'fileSize']);
+    const hardBlockers = (validation.checks || []).filter(
+      (c) => !c.passed && hardCheckIds.has(c.id)
+    );
+    return hardBlockers.length === 0;
+  }, [recordedClip, assignment, validation]);
+
+  const assignmentAppealState = useMemo(
+    () =>
+      resolveTaskAppealState(
+        {
+          ...(existingSubmission || {}),
+          ...(assignment || {}),
+          status: assignment?.status,
+          qcStatus: existingSubmission?.qcStatus || assignment?.qcStatus,
+        },
+        appealNowMs
+      ),
+    [assignment, existingSubmission, appealNowMs]
+  );
+
+  useEffect(() => {
+    if (!assignmentAppealState.isPendingApproval) return undefined;
+    const id = window.setInterval(() => setAppealNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [assignmentAppealState.isPendingApproval]);
+
+  const handleCandidateAppeal = async () => {
+    if (!assignment || appealBusy || !assignmentAppealState.canAppeal) return;
+    setAppealBusy(true);
+    setAppealError('');
+    try {
+      const res = await submitCandidateTaskAppeal({
+        assignment,
+        storageAdapter,
+      });
+      setAssignment((prev) =>
+        prev
+          ? {
+              ...prev,
+              appealStatus: res.appealStatus || 'PENDING_APPROVAL',
+              appealCount: 1,
+              appealRequestedAtIso: res.appealRequestedAtIso,
+              appealExpiresAtIso: res.appealExpiresAtIso,
+            }
+          : prev
+      );
+      setAppealNowMs(Date.now());
+    } catch (err) {
+      setAppealError(err?.message || 'Unable to submit appeal request right now.');
+    } finally {
+      setAppealBusy(false);
+    }
+  };
 
   // Cancel an in-flight upload cleanly without discarding the recorded clip
   const handleCancelUpload = () => {
@@ -1163,7 +1228,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   // Ref-guarded against duplicate clicks or accidental double submission.
   const handleSubmitRecording = async () => {
     if (submittingRef.current || submitting) return;
-    if (!recordedClip || !assignment || !validation?.valid) return;
+    if (!recordedClip || !assignment || !canSubmitRecording) return;
     if (LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status)) return;
 
     if (isDevDemoTask) {
@@ -1213,6 +1278,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         candidateNotes,
         storageAdapter,
         maxFileSizeBytes: activeMaxFileSizeBytes,
+        allowQcReviewOnSoftChecks: true,
         onUploadProgress: (prog) => {
           setUploadProgress(prog?.percent ?? 0);
           if (prog?.uploadMode === 'MULTIPART') {
@@ -1329,7 +1395,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
             ? { label: 'Submission Completed • Pending QC', variant: 'success' }
             : uploadStage === 'failed'
               ? { label: 'Upload Failed', variant: 'danger' }
-              : validation?.valid
+              : canSubmitRecording
                 ? { label: 'Ready to Upload', variant: 'success' }
                 : { label: 'Action Needed', variant: 'danger' };
 
@@ -1746,25 +1812,99 @@ export default function CandidateTaskRecorderPage({ authUid }) {
 
       {/* Duplicate Submission / Approved / Rejected / Pending QC Lockout State */}
       {alreadySubmitted ? (
-        <Card className="border-emerald-200 bg-emerald-50/40 p-6 space-y-4">
+        <Card
+          className={`p-6 space-y-4 ${
+            assignmentAppealState.isPendingApproval
+              ? 'border-amber-200 bg-amber-50/40'
+              : assignmentAppealState.isRejected
+                ? 'border-rose-200 bg-rose-50/40'
+                : 'border-emerald-200 bg-emerald-50/40'
+          }`}
+        >
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
-                <CheckCircle2 className="h-6 w-6" />
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
+                  assignmentAppealState.isPendingApproval
+                    ? 'bg-amber-100 text-amber-700'
+                    : assignmentAppealState.isRejected
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                {assignmentAppealState.isPendingApproval ? (
+                  <Clock className="h-6 w-6" />
+                ) : assignmentAppealState.isRejected ? (
+                  <XCircle className="h-6 w-6" />
+                ) : (
+                  <CheckCircle2 className="h-6 w-6" />
+                )}
               </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-display text-lg font-bold text-[#16324F]">
-                    Submission Completed
+                    {assignmentAppealState.isPendingApproval
+                      ? 'Pending Approval'
+                      : assignmentAppealState.isRejected
+                        ? 'Submission Rejected'
+                        : 'Submission Completed'}
                   </h2>
-                  <Badge variant={submissionQcMeta.variant}>{submissionQcMeta.label}</Badge>
+                  <Badge
+                    variant={
+                      assignmentAppealState.isPendingApproval
+                        ? 'warning'
+                        : assignmentAppealState.isRejected
+                          ? 'danger'
+                          : submissionQcMeta.variant
+                    }
+                  >
+                    {assignmentAppealState.isPendingApproval
+                      ? 'Pending Approval'
+                      : assignmentAppealState.isRejected
+                        ? 'Rejected'
+                        : submissionQcMeta.label}
+                  </Badge>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                  This task assignment is currently marked <strong>{assignment.status}</strong> ({submissionQcMeta.label}). Duplicate video submissions are locked automatically unless QC requests a revision.
+                  {assignmentAppealState.isPendingApproval ? (
+                    <>
+                      Your appeal request has been submitted and is currently <strong>Pending Approval</strong> (
+                      {formatAppealRemainingLabel(assignmentAppealState.remainingMs)} remaining).
+                    </>
+                  ) : assignmentAppealState.isRejected ? (
+                    assignmentAppealState.isAppealExpired ? (
+                      <>Your appeal window has closed and this task remains <strong>Rejected</strong>.</>
+                    ) : (
+                      <>
+                        This task was rejected by QC. You may submit <strong>1 appeal request</strong> below.
+                      </>
+                    )
+                  ) : (
+                    <>
+                      This task assignment is currently marked <strong>{assignment.status}</strong> ({submissionQcMeta.label}). Duplicate video submissions are locked automatically unless QC requests a revision.
+                    </>
+                  )}
                 </p>
                 {existingSubmission?.qcReason && (
                   <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
                     <strong>QC Reviewer Feedback:</strong> {existingSubmission.qcReason}
+                  </div>
+                )}
+                {appealError && (
+                  <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-medium text-rose-800">
+                    {appealError}
+                  </div>
+                )}
+                {assignmentAppealState.canAppeal && (
+                  <div className="mt-3">
+                    <Button
+                      size="sm"
+                      variant="cta"
+                      disabled={appealBusy}
+                      onClick={handleCandidateAppeal}
+                    >
+                      {appealBusy ? 'Submitting Appeal...' : 'Appeal (1 Request)'}
+                    </Button>
                   </div>
                 )}
                 {existingSubmission && (
@@ -1960,111 +2100,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                   </Badge>
                 </div>
 
-                {/* Post-Recording Technical Video Quality Report (Original Video Preserved Unmodified) */}
-                {recordedClip.qualityReport && (
-                  <div
-                    data-testid="post-recording-quality-report"
-                    className={`rounded-2xl border p-3.5 text-xs ${
-                      recordedClip.qualityReport.state === QUALITY_STATES.GOOD
-                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
-                        : recordedClip.qualityReport.state === QUALITY_STATES.WARNING
-                          ? 'border-amber-200 bg-amber-50/80 text-amber-950'
-                          : 'border-rose-200 bg-rose-50/85 text-rose-950'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold">Technical Video Quality</span>
-                        <Badge
-                          variant={
-                            recordedClip.qualityReport.state === QUALITY_STATES.GOOD
-                              ? 'success'
-                              : recordedClip.qualityReport.state === QUALITY_STATES.WARNING
-                                ? 'warning'
-                                : 'danger'
-                          }
-                        >
-                          {recordedClip.qualityReport.state} ({recordedClip.qualityReport.technicalQualityScore}/100)
-                        </Badge>
-                        <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-[#475569]">
-                          Profile: {recordedClip.qualityReport.profileLabel}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-semibold opacity-80">
-                        Original Video Preserved • Unmodified
-                      </span>
-                    </div>
-
-                    {recordedClip.qualityReport.reasons.length > 0 ? (
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px]">
-                        {recordedClip.qualityReport.reasons.map((r, idx) => (
-                          <li key={idx}>{r}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-1.5 text-[11px]">
-                        Technical checks (resolution, exposure, focus, stability, and audio) meet the configured quality targets for this task.
-                      </p>
-                    )}
-
-                    {recordedClip.qualityReport.recommendations.length > 0 && (
-                      <div className="mt-2 rounded-xl bg-white/75 px-3 py-2 text-[11px] text-[#334155]">
-                        <strong>Tips:</strong> {recordedClip.qualityReport.recommendations.join(' ')}
-                        {recordedClip.qualityReport.state === QUALITY_STATES.POOR && (
-                          <span className="ml-1 font-bold text-rose-700">
-                            A retake is recommended before submitting.
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-2 text-[10px] opacity-80">
-                      <span>
-                        <strong>Task Execution Quality:</strong> Verified separately by FutureZar QC reviewers.
-                      </span>
-                      <span>
-                        <strong>Dataset Suitability:</strong>{' '}
-                        {recordedClip.qualityReport.datasetSuitability.replace(/_/g, ' ')}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Validation Checklist */}
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {validation.checks.map((chk) => (
-                    <div
-                      key={chk.id}
-                      className={`flex items-start gap-2 rounded-xl border p-2.5 text-xs ${
-                        chk.passed
-                          ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
-                          : 'border-rose-200 bg-rose-50/80 text-rose-900'
-                      }`}
-                    >
-                      {chk.passed ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                      ) : (
-                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-bold">{chk.label}</div>
-                        <div className="text-[11px] opacity-90">{chk.detail}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Advisory Warnings */}
-                {validation.warnings.length > 0 && (
-                  <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
-                    {validation.warnings.map((w, idx) => (
-                      <div key={idx} className="flex items-start gap-2">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                        <span>{w}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {/* Quality analysis is computed silently and sent exclusively to the QC team (never displayed to candidates). */}
 
                 {/* Candidate Notes */}
                 <FormTextarea
@@ -2178,7 +2214,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
                   <Button
                     variant="cta"
                     size="md"
-                    disabled={!validation.valid || submitting}
+                    disabled={!canSubmitRecording || submitting}
                     onClick={handleSubmitRecording}
                   >
                     <CloudUpload className="h-4 w-4" />

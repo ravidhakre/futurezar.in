@@ -47,6 +47,11 @@ import {
 } from '../../../services/videoRecordingEngine';
 import { createBackblazeB2StorageAdapter } from '../../../services/videoStorageAdapter';
 import { getTaskVideoSubmission } from '../../../services/videoSubmissionService';
+import {
+  formatAppealRemainingLabel,
+  resolveTaskAppealState,
+  submitCandidateTaskAppeal,
+} from '../../../services/videoQcService';
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 import { fetchTaskTranslation } from '../../../services/taskTranslationService';
@@ -80,6 +85,9 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [checkingDevice, setCheckingDevice] = useState(false);
   const [deviceResult, setDeviceResult] = useState(null);
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealError, setAppealError] = useState('');
+  const [appealNowMs, setAppealNowMs] = useState(() => Date.now());
   const storageAdapter = useMemo(() => createBackblazeB2StorageAdapter(), []);
   const [activeUploadLimit, setActiveUploadLimit] = useState({
     loaded: false,
@@ -237,6 +245,51 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
       setDeviceResult(res);
     } finally {
       setCheckingDevice(false);
+    }
+  };
+
+  const appealState = useMemo(
+    () =>
+      resolveTaskAppealState(
+        {
+          ...(existingSubmission || {}),
+          ...(assignment || {}),
+          status: assignment?.status,
+          qcStatus: existingSubmission?.qcStatus || assignment?.qcStatus,
+        },
+        appealNowMs
+      ),
+    [assignment, existingSubmission, appealNowMs]
+  );
+
+  useEffect(() => {
+    if (!appealState.isPendingApproval) return undefined;
+    const id = window.setInterval(() => setAppealNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [appealState.isPendingApproval]);
+
+  const handleSubmitAppeal = async () => {
+    if (!assignment || appealBusy || !appealState.canAppeal) return;
+    setAppealBusy(true);
+    setAppealError('');
+    try {
+      const res = await submitCandidateTaskAppeal({ assignment });
+      setAssignment((prev) =>
+        prev
+          ? {
+              ...prev,
+              appealStatus: res.appealStatus || 'PENDING_APPROVAL',
+              appealCount: 1,
+              appealRequestedAtIso: res.appealRequestedAtIso,
+              appealExpiresAtIso: res.appealExpiresAtIso,
+            }
+          : prev
+      );
+      setAppealNowMs(Date.now());
+    } catch (err) {
+      setAppealError(err?.message || 'Unable to submit appeal request right now.');
+    } finally {
+      setAppealBusy(false);
     }
   };
 
@@ -438,13 +491,54 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
       )}
 
       {isRejectedLocked && (
-        <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50/90 p-4 text-xs text-rose-950">
-          <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
-          <div>
-            <div className="font-display text-sm font-bold">Submission Rejected — Task Closed</div>
+        <div
+          className={`flex items-start gap-3 rounded-2xl border p-4 text-xs ${
+            appealState.isPendingApproval
+              ? 'border-amber-200 bg-amber-50/90 text-amber-950'
+              : 'border-rose-200 bg-rose-50/90 text-rose-950'
+          }`}
+        >
+          {appealState.isPendingApproval ? (
+            <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          ) : (
+            <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="font-display text-sm font-bold">
+                {appealState.isPendingApproval
+                  ? 'Appeal Submitted — Pending Approval'
+                  : appealState.isAppealExpired
+                    ? 'Submission Rejected — Appeal Window Closed'
+                    : 'Submission Rejected'}
+              </div>
+              <Badge variant={appealState.isPendingApproval ? 'warning' : 'danger'}>
+                {appealState.effectiveStatus}
+              </Badge>
+            </div>
             <p className="mt-1 leading-relaxed">
-              {assignment.qcNotes || 'This submission was rejected by QC. Contact your coordinator if you have questions.'}
+              {assignment.qcNotes || 'This submission was rejected by QC.'}
             </p>
+            {appealState.isPendingApproval && (
+              <p className="mt-1.5 font-semibold text-amber-800">
+                Your single appeal request is Pending Approval ({formatAppealRemainingLabel(appealState.remainingMs)} remaining).
+              </p>
+            )}
+            {appealError && (
+              <p className="mt-1.5 font-semibold text-rose-700">{appealError}</p>
+            )}
+            {appealState.canAppeal && (
+              <div className="mt-3">
+                <Button
+                  size="sm"
+                  variant="cta"
+                  disabled={appealBusy}
+                  onClick={handleSubmitAppeal}
+                >
+                  {appealBusy ? 'Submitting Appeal...' : 'Appeal (1 Request)'}
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       )}

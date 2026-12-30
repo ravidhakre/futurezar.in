@@ -298,6 +298,8 @@ export function createBackblazeB2StorageAdapter({
     exportLinks: baseUrl ? `${baseUrl}/api/b2-export-links` : '',
     qc: (submissionId, action) =>
       baseUrl ? `${baseUrl}/api/qc/${encodeURIComponent(submissionId)}/${action}` : '',
+    candidateAppeal: (assignmentId) =>
+      baseUrl ? `${baseUrl}/api/candidate/tasks/${encodeURIComponent(assignmentId)}/appeal` : '',
   };
 
   function unconfiguredResponse(customMessage) {
@@ -1544,6 +1546,58 @@ export function createBackblazeB2StorageAdapter({
           ok: false,
           status: 'QC_NETWORK_ERROR',
           message: 'Network error while communicating with Cloudflare Worker QC API.',
+        };
+      }
+    },
+
+    /**
+     * Submits a candidate's single-use Appeal request for a rejected task (1-hour Pending Approval window).
+     */
+    async submitCandidateAppeal({ assignmentId, reason = '', idToken, signal }) {
+      if (!baseUrl || !fetchImpl) {
+        return unconfiguredResponse(
+          'Cloudflare Worker API (VITE_VIDEO_API_BASE_URL) is not configured yet.'
+        );
+      }
+      if (!assignmentId) {
+        return { ok: false, status: 'INVALID_ASSIGNMENT', message: 'Task assignment ID is required.' };
+      }
+      if (!idToken) {
+        return { ok: false, status: 'UNAUTHENTICATED', message: 'Authentication token is required.' };
+      }
+      try {
+        const resp = await fetchImpl(endpoints.candidateAppeal(assignmentId), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ reason: String(reason || '').trim().slice(0, 500) }),
+          signal,
+        });
+        const data = await safeParseJsonResponse(resp);
+        if (!data) {
+          return {
+            ok: false,
+            httpStatus: resp.status,
+            status: resp.status === 404 ? 'ENDPOINT_NOT_DEPLOYED' : 'APPEAL_API_ERROR',
+            message: 'Appeal API endpoint returned an unexpected response.',
+          };
+        }
+        if (!resp.ok || !data.ok) {
+          return {
+            ok: false,
+            httpStatus: resp.status,
+            status: data.status || (resp.status === 404 ? 'ENDPOINT_NOT_DEPLOYED' : 'APPEAL_FAILED'),
+            message: data.message || 'Unable to submit appeal request.',
+          };
+        }
+        return data;
+      } catch {
+        return {
+          ok: false,
+          status: 'APPEAL_NETWORK_ERROR',
+          message: 'Network error while submitting appeal request.',
         };
       }
     },

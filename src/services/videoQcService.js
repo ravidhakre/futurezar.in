@@ -11,11 +11,183 @@
  * 5. Maintains an immutable `dataset_qc_history` audit trail.
  */
 
-import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { resolveProjectOwnershipType } from './datasetProjectsService';
 import { createBackblazeB2StorageAdapter } from './videoStorageAdapter';
 import { logPlatformActivity } from './superAdminService';
+
+export const CANDIDATE_APPEAL_WINDOW_MS = 60 * 60 * 1000; // Exact 1 hour Pending Approval window
+
+/**
+ * Resolves the authoritative candidate-facing & QC-facing appeal state for a rejected task/submission.
+ * - Rejected + 0 appeals used -> `canAppeal: true`, `effectiveStatus: 'Rejected'`
+ * - Rejected + 1 appeal used & < 1 hour elapsed -> `isPendingApproval: true`, `effectiveStatus: 'Pending Approval'`
+ * - Rejected + 1 appeal used & >= 1 hour elapsed -> `isAppealExpired: true`, `effectiveStatus: 'Rejected'` (no 2nd appeal)
+ */
+export function resolveTaskAppealState(record = {}, nowMs = Date.now()) {
+  const statusStr = String(record?.status || '').trim();
+  const qcStatusStr = String(record?.qcStatus || '').trim().toUpperCase();
+  const isRejected = statusStr === 'Rejected' || qcStatusStr === 'REJECTED';
+
+  const appealCount = Number(
+    record?.appealCount || (record?.appealRequestedAtIso ? 1 : 0)
+  );
+  const appealUsed = appealCount >= 1;
+  const appealRequestedAtIso = String(record?.appealRequestedAtIso || '').trim();
+  const requestedMs = appealRequestedAtIso ? Date.parse(appealRequestedAtIso) : NaN;
+  const rawExpiresIso = String(record?.appealExpiresAtIso || '').trim();
+  const parsedExpiresMs = rawExpiresIso ? Date.parse(rawExpiresIso) : NaN;
+  const expiresMs = Number.isFinite(parsedExpiresMs)
+    ? parsedExpiresMs
+    : Number.isFinite(requestedMs)
+      ? requestedMs + CANDIDATE_APPEAL_WINDOW_MS
+      : NaN;
+  const appealExpiresAtIso = Number.isFinite(expiresMs)
+    ? new Date(expiresMs).toISOString()
+    : '';
+
+  if (!isRejected) {
+    return {
+      isRejected: false,
+      canAppeal: false,
+      isPendingApproval: false,
+      isAppealExpired: false,
+      appealUsed,
+      appealCount,
+      effectiveStatus: statusStr || 'Assigned',
+      remainingMs: 0,
+      remainingMinutes: 0,
+      appealRequestedAtIso,
+      appealExpiresAtIso,
+    };
+  }
+
+  if (!appealUsed) {
+    return {
+      isRejected: true,
+      canAppeal: true,
+      isPendingApproval: false,
+      isAppealExpired: false,
+      appealUsed: false,
+      appealCount: 0,
+      effectiveStatus: 'Rejected',
+      remainingMs: 0,
+      remainingMinutes: 0,
+      appealRequestedAtIso: '',
+      appealExpiresAtIso: '',
+    };
+  }
+
+  const remainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const isPendingApproval = remainingMs > 0;
+
+  return {
+    isRejected: true,
+    canAppeal: false,
+    isPendingApproval,
+    isAppealExpired: !isPendingApproval,
+    appealUsed: true,
+    appealCount,
+    effectiveStatus: isPendingApproval ? 'Pending Approval' : 'Rejected',
+    remainingMs,
+    remainingMinutes: isPendingApproval ? Math.max(1, Math.ceil(remainingMs / 60000)) : 0,
+    appealRequestedAtIso,
+    appealExpiresAtIso,
+  };
+}
+
+export function formatAppealRemainingLabel(remainingMs = 0) {
+  const safeMs = Math.max(0, Number(remainingMs) || 0);
+  if (safeMs <= 0) return '0 min';
+  const totalSec = Math.ceil(safeMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins >= 1) return `${mins}m ${secs > 0 ? `${secs}s` : ''}`.trim();
+  return `${secs}s`;
+}
+
+/**
+ * Submits a candidate's single-use Appeal request for a rejected task.
+ * Primary path: Cloudflare Worker (`POST /api/candidate/tasks/:id/appeal`).
+ * Fallback path: Rules-enforced direct Firestore update on `dataset_task_assignments/{id}`.
+ */
+export async function submitCandidateTaskAppeal({
+  assignment,
+  reason = '',
+  storageAdapter = createBackblazeB2StorageAdapter(),
+  firestoreDb = db,
+  authInstance = auth,
+  now = new Date(),
+} = {}) {
+  const actor = authInstance?.currentUser;
+  if (!actor) throw new Error('Please sign in with your candidate account to submit an appeal.');
+  if (!assignment?.id) throw new Error('Task assignment details are required.');
+
+  const currentAppeal = resolveTaskAppealState(assignment, now.getTime());
+  if (!currentAppeal.isRejected) {
+    throw new Error('Only rejected tasks are eligible for an appeal.');
+  }
+  if (!currentAppeal.canAppeal || currentAppeal.appealUsed) {
+    throw new Error('Only 1 appeal request is allowed per rejected task.');
+  }
+
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+
+  if (storageAdapter?.apiBaseUrl) {
+    const idToken = typeof actor.getIdToken === 'function' ? await actor.getIdToken() : '';
+    const workerRes = await storageAdapter.submitCandidateAppeal({
+      assignmentId: assignment.id,
+      reason: cleanReason,
+      idToken,
+    });
+    if (workerRes?.ok) {
+      return {
+        ok: true,
+        mode: 'cloudflare_worker',
+        appealStatus: workerRes.appealStatus || 'PENDING_APPROVAL',
+        appealCount: 1,
+        appealRequestedAtIso: workerRes.appealRequestedAtIso,
+        appealExpiresAtIso: workerRes.appealExpiresAtIso,
+        message: workerRes.message || 'Appeal submitted — Pending Approval for 1 hour.',
+      };
+    }
+    // If Worker explicitly rejected the appeal for business rules (e.g. already used / forbidden), propagate immediately
+    if (
+      workerRes?.status &&
+      !['ENDPOINT_NOT_DEPLOYED', 'STORAGE_NOT_CONFIGURED', 'APPEAL_NETWORK_ERROR'].includes(
+        workerRes.status
+      ) &&
+      workerRes?.httpStatus !== 404
+    ) {
+      throw new Error(workerRes.message || 'Unable to submit appeal request.');
+    }
+  }
+
+  // Fallback direct Firestore update (Spark-compatible, strictly enforced in firestore.rules)
+  if (!firestoreDb) throw new Error('Cloud Firestore is not initialized.');
+  const nowIso = now.toISOString();
+  const appealExpiresAtIso = new Date(now.getTime() + CANDIDATE_APPEAL_WINDOW_MS).toISOString();
+
+  await updateDoc(doc(firestoreDb, 'dataset_task_assignments', assignment.id), {
+    appealStatus: 'PENDING_APPROVAL',
+    appealCount: 1,
+    appealRequestedAtIso: nowIso,
+    appealExpiresAtIso,
+    appealReason: cleanReason,
+    updatedAt: serverTimestamp(),
+  });
+
+  return {
+    ok: true,
+    mode: 'firestore_spark_direct',
+    appealStatus: 'PENDING_APPROVAL',
+    appealCount: 1,
+    appealRequestedAtIso: nowIso,
+    appealExpiresAtIso,
+    message: 'Appeal submitted — Pending Approval for 1 hour.',
+  };
+}
 
 export const QC_STATUS_META = {
   PENDING_QC: { label: 'Pending QC', variant: 'warning' },
@@ -220,6 +392,11 @@ export async function executeManualQcDecision({
   };
   if (action === 'approve') {
     assignUpdate.completedAt = serverTimestamp();
+    if (submission.appealStatus === 'PENDING_APPROVAL') {
+      assignUpdate.appealStatus = 'RESOLVED_APPROVED';
+    }
+  } else if (action === 'request-revision' && submission.appealStatus === 'PENDING_APPROVAL') {
+    assignUpdate.appealStatus = 'RESOLVED_REVISION';
   }
   batch.update(doc(firestoreDb, 'dataset_task_assignments', assignmentId), assignUpdate);
 

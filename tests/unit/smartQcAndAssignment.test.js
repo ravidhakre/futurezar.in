@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   QUALITY_STATES,
@@ -8,6 +10,10 @@ import {
   createLiveQualityMonitor,
   resolveTaskQualityProfile,
 } from '../../src/services/videoQualityAnalyzer';
+import {
+  CANDIDATE_APPEAL_WINDOW_MS,
+  resolveTaskAppealState,
+} from '../../src/services/videoQcService';
 import {
   QC_ASSIGNMENT_STATUSES,
   computeActiveWorkloadsByReviewer,
@@ -821,5 +827,129 @@ describe('Module B — QC Assignment Engine, Auto-Assign, Bulk Assign & Staff Is
     expect(bulkData.results.find((r) => r.submissionId === 'sub-2')?.ok).toBe(true);
     expect(bulkData.results.find((r) => r.submissionId === 'sub-3')?.code).toBe('COMPLETED_REVIEW_LOCKED');
     expect(bulkData.results.find((r) => r.submissionId === 'sub-missing')?.code).toBe('NOT_FOUND');
+  });
+
+  it('enforces single-use candidate appeal on rejected tasks (1-hour Pending Approval -> auto-Rejected), hides quality cards from candidates, and displays quality ratio exclusively to QC', async () => {
+    const startMs = Date.parse('2026-12-30T12:00:00.000Z');
+    const now = new Date(startMs);
+    const tokens = createTokenVerifier({
+      cand1: { uid: 'cand-1', email: 'cand1@example.in', role: 'candidate' },
+      cand2: { uid: 'cand-2', email: 'cand2@example.in', role: 'candidate' },
+    });
+
+    const firestore = createSmartMockFirestore({
+      dataset_task_assignments: {
+        'task-1_cand-1': {
+          projectId: 'proj-1',
+          taskId: 'task-1',
+          candidateUid: 'cand-1',
+          status: 'Rejected',
+          qcStatus: 'REJECTED',
+        },
+        'task-2_cand-1': {
+          projectId: 'proj-1',
+          taskId: 'task-2',
+          candidateUid: 'cand-1',
+          status: 'Submitted',
+          qcStatus: 'PENDING_QC',
+        },
+      },
+      dataset_video_submissions: {
+        'task-1_cand-1': {
+          assignmentId: 'task-1_cand-1',
+          projectId: 'proj-1',
+          taskId: 'task-1',
+          candidateUid: 'cand-1',
+          qcStatus: 'REJECTED',
+          revisionNumber: 1,
+        },
+      },
+    });
+    const deps = { firestore, verifyToken: tokens, now };
+
+    // 1. Before appeal: candidate can appeal once
+    const beforeState = resolveTaskAppealState(
+      await firestore.getDoc('dataset_task_assignments', 'task-1_cand-1'),
+      startMs
+    );
+    expect(beforeState.canAppeal).toBe(true);
+    expect(beforeState.effectiveStatus).toBe('Rejected');
+
+    // 2. Non-owner candidate cannot appeal someone else's task
+    const crossUserRes = await handleWorkerRequest(
+      makeWorkerRequest('/api/candidate/tasks/task-1_cand-1/appeal', { token: 'cand2', body: {} }),
+      TEST_ENV,
+      deps
+    );
+    expect(crossUserRes.status).toBe(403);
+
+    // 3. Non-rejected task cannot be appealed
+    const nonRejectedRes = await handleWorkerRequest(
+      makeWorkerRequest('/api/candidate/tasks/task-2_cand-1/appeal', { token: 'cand1', body: {} }),
+      TEST_ENV,
+      deps
+    );
+    expect(nonRejectedRes.status).toBe(409);
+
+    // 4. First appeal succeeds -> sets PENDING_APPROVAL for exact 1 hour
+    const appealRes = await handleWorkerRequest(
+      makeWorkerRequest('/api/candidate/tasks/task-1_cand-1/appeal', {
+        token: 'cand1',
+        body: { reason: 'Lighting was clear during cutting.' },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(appealRes.status).toBe(200);
+    const appealData = await appealRes.json();
+    expect(appealData.ok).toBe(true);
+    expect(appealData.appealCount).toBe(1);
+    expect(appealData.appealStatus).toBe('PENDING_APPROVAL');
+    expect(Date.parse(appealData.appealExpiresAtIso) - Date.parse(appealData.appealRequestedAtIso)).toBe(
+      CANDIDATE_APPEAL_WINDOW_MS
+    );
+
+    const updatedAssign = await firestore.getDoc('dataset_task_assignments', 'task-1_cand-1');
+    const updatedSub = await firestore.getDoc('dataset_video_submissions', 'task-1_cand-1');
+    expect(updatedAssign.appealCount).toBe(1);
+    expect(updatedSub.appealStatus).toBe('PENDING_APPROVAL');
+
+    // 5. During 1 hour (+30 min): shows Pending Approval and blocks 2nd appeal
+    const duringState = resolveTaskAppealState(updatedAssign, startMs + 30 * 60 * 1000);
+    expect(duringState.isPendingApproval).toBe(true);
+    expect(duringState.canAppeal).toBe(false);
+    expect(duringState.effectiveStatus).toBe('Pending Approval');
+
+    const secondAppealRes = await handleWorkerRequest(
+      makeWorkerRequest('/api/candidate/tasks/task-1_cand-1/appeal', { token: 'cand1', body: {} }),
+      TEST_ENV,
+      deps
+    );
+    expect(secondAppealRes.status).toBe(409);
+    const secondAppealData = await secondAppealRes.json();
+    expect(secondAppealData.status).toBe('APPEAL_ALREADY_USED');
+
+    // 6. After exactly 1 hour (+60 min): automatically returns to Rejected with no further appeal allowed
+    const expiredState = resolveTaskAppealState(updatedAssign, startMs + CANDIDATE_APPEAL_WINDOW_MS);
+    expect(expiredState.isPendingApproval).toBe(false);
+    expect(expiredState.isAppealExpired).toBe(true);
+    expect(expiredState.canAppeal).toBe(false);
+    expect(expiredState.effectiveStatus).toBe('Rejected');
+
+    // 7. Candidate review UI hides technical quality report & validation checklist, while QC UI shows Video Quality Ratio
+    const root = process.cwd();
+    const recorderSrc = fs.readFileSync(
+      path.join(root, 'src/pages/candidate/sections/CandidateTaskRecorderPage.jsx'),
+      'utf8'
+    );
+    const qcPanelSrc = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/VideoQcReviewPanel.jsx'),
+      'utf8'
+    );
+    expect(recorderSrc).not.toContain('data-testid="post-recording-quality-report"');
+    expect(recorderSrc).not.toContain('Technical Video Quality');
+    expect(recorderSrc).toContain('allowQcReviewOnSoftChecks: true');
+    expect(qcPanelSrc).toContain('data-testid="qc-only-quality-ratio"');
+    expect(qcPanelSrc).toContain('Video Quality Ratio (QC Team Only — Hidden from Candidate)');
   });
 });

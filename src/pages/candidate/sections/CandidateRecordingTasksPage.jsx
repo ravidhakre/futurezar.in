@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { collection, limit, query, where } from 'firebase/firestore';
 import {
@@ -38,6 +38,11 @@ import {
   resolveTaskRequiredDuration,
 } from '../../../services/datasetProjectsService';
 import { LOCKED_ASSIGNMENT_STATUSES } from '../../../services/videoRecordingEngine';
+import {
+  formatAppealRemainingLabel,
+  resolveTaskAppealState,
+  submitCandidateTaskAppeal,
+} from '../../../services/videoQcService';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 const INITIAL_TASKS_STATE = {
@@ -194,6 +199,10 @@ export default function CandidateRecordingTasksPage({ authUid }) {
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [appealNowMs, setAppealNowMs] = useState(() => Date.now());
+  const [appealingTaskId, setAppealingTaskId] = useState('');
+  const [appealNotice, setAppealNotice] = useState(null);
+  const [localAppeals, setLocalAppeals] = useState({});
 
   // Lazy Firestore subscription — ONLY mounted when Candidate opens My Recording Tasks!
   const { data, loading, syncStatus } = useRealtimeBundle(
@@ -217,9 +226,51 @@ export default function CandidateRecordingTasksPage({ authUid }) {
 
   const assignments = useMemo(() => {
     const live = data.assignments || [];
-    if (live.length > 0 || !showDevDemoData) return live;
-    return buildDevDemoAssignments();
-  }, [data.assignments, showDevDemoData]);
+    const base = live.length > 0 || !showDevDemoData ? live : buildDevDemoAssignments();
+    if (Object.keys(localAppeals).length === 0) return base;
+    return base.map((item) => (localAppeals[item.id] ? { ...item, ...localAppeals[item.id] } : item));
+  }, [data.assignments, showDevDemoData, localAppeals]);
+
+  const hasActivePendingAppeal = useMemo(
+    () => assignments.some((a) => resolveTaskAppealState(a, appealNowMs).isPendingApproval),
+    [assignments, appealNowMs]
+  );
+
+  useEffect(() => {
+    if (!hasActivePendingAppeal) return undefined;
+    const id = window.setInterval(() => setAppealNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [hasActivePendingAppeal]);
+
+  const handleTaskAppeal = async (task) => {
+    if (!task?.id || appealingTaskId) return;
+    setAppealingTaskId(task.id);
+    setAppealNotice(null);
+    try {
+      const res = await submitCandidateTaskAppeal({ assignment: task });
+      setLocalAppeals((prev) => ({
+        ...prev,
+        [task.id]: {
+          appealStatus: res.appealStatus || 'PENDING_APPROVAL',
+          appealCount: 1,
+          appealRequestedAtIso: res.appealRequestedAtIso,
+          appealExpiresAtIso: res.appealExpiresAtIso,
+        },
+      }));
+      setAppealNowMs(Date.now());
+      setAppealNotice({
+        type: 'success',
+        text: `Appeal submitted for "${task.taskTitle}". Status will show Pending Approval for 1 hour.`,
+      });
+    } catch (err) {
+      setAppealNotice({
+        type: 'error',
+        text: err?.message || 'Unable to submit appeal request right now.',
+      });
+    } finally {
+      setAppealingTaskId('');
+    }
+  };
 
   const projectGroups = useMemo(
     () => groupCandidateAssignmentsByProject(assignments),
@@ -402,6 +453,19 @@ export default function CandidateRecordingTasksPage({ authUid }) {
         </Card>
 
         {/* STEP 3: ALL ASSIGNED TASK CARDS TOGETHER */}
+        {appealNotice && (
+          <div
+            role="status"
+            className={`rounded-2xl border px-4 py-3 text-xs font-medium ${
+              appealNotice.type === 'success'
+                ? 'border-amber-200 bg-amber-50 text-amber-950'
+                : 'border-rose-200 bg-rose-50 text-rose-900'
+            }`}
+          >
+            {appealNotice.text}
+          </div>
+        )}
+
         {projectTasksFiltered.length === 0 ? (
           <Card className="py-10 text-center text-xs text-[#64748B]">
             No tasks match your current status filter or search query.
@@ -412,10 +476,14 @@ export default function CandidateRecordingTasksPage({ authUid }) {
               const durMeta = resolveTaskRequiredDuration(task);
               const req = task.recordingRequirements || {};
               const isLocked = LOCKED_ASSIGNMENT_STATUSES.includes(task.status);
-              const isRejected = task.status === 'Rejected';
+              const appealState = resolveTaskAppealState(task, appealNowMs);
+              const isRejected = appealState.isRejected;
               const isRevision = task.status === 'Revision Requested';
-              const displayStatus =
-                task.status === 'Submitted' ? 'Submitted — Awaiting QC' : task.status || 'Assigned';
+              const displayStatus = appealState.isPendingApproval
+                ? 'Pending Approval'
+                : task.status === 'Submitted'
+                  ? 'Submitted — Awaiting QC'
+                  : task.status || 'Assigned';
 
               return (
                 <Card
@@ -496,16 +564,37 @@ export default function CandidateRecordingTasksPage({ authUid }) {
                       </>
                     ) : isRejected ? (
                       <>
-                        <span className="text-xs font-semibold text-rose-700">
-                          Submission Rejected
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(task.id)}`)}
-                        >
-                          View Details
-                        </Button>
+                        {appealState.isPendingApproval ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+                            <Clock className="h-3.5 w-3.5" />
+                            Pending Approval ({formatAppealRemainingLabel(appealState.remainingMs)} left)
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-rose-700">
+                            {appealState.isAppealExpired
+                              ? 'Rejected (Appeal Closed)'
+                              : 'Submission Rejected'}
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {appealState.canAppeal && (
+                            <Button
+                              size="sm"
+                              variant="cta"
+                              disabled={appealingTaskId === task.id}
+                              onClick={() => handleTaskAppeal(task)}
+                            >
+                              {appealingTaskId === task.id ? 'Submitting...' : 'Appeal'}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => navigate(`/candidate/tasks/${encodeURIComponent(task.id)}`)}
+                          >
+                            View Details
+                          </Button>
+                        </div>
                       </>
                     ) : (
                       <>

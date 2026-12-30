@@ -167,6 +167,7 @@ export async function submitTaskVideoRecording({
   candidateNotes = '',
   storageAdapter = createBackblazeB2StorageAdapter(),
   maxFileSizeBytes,
+  allowQcReviewOnSoftChecks = false,
   onUploadProgress,
   onStageChange,
   signal,
@@ -213,13 +214,24 @@ export async function submitTaskVideoRecording({
     ...(maxFileSizeBytes !== undefined ? { maxFileSizeBytes } : {}),
   });
 
-  if (!validation.valid) {
+  // When candidate submits for QC review (`allowQcReviewOnSoftChecks: true`), soft checks like
+  // audio track or max-duration cap never block submission — QC team reviews & decides using quality ratio.
+  const hardBlockingCheckIds = new Set(['ownership', 'duplicate', 'taskStatus', 'format', 'fileSize']);
+  const blockingChecks = allowQcReviewOnSoftChecks
+    ? (validation.checks || []).filter((c) => !c.passed && hardBlockingCheckIds.has(c.id))
+    : [];
+  const isBlocked = allowQcReviewOnSoftChecks ? blockingChecks.length > 0 : !validation.valid;
+
+  if (isBlocked) {
+    const firstErr = allowQcReviewOnSoftChecks
+      ? blockingChecks[0]?.detail || validation.errors[0]
+      : validation.errors[0];
     return {
       ok: false,
       submitted: false,
       uploaded: false,
       status: 'VALIDATION_FAILED',
-      message: validation.errors[0] || 'Recording failed validation checks.',
+      message: firstErr || 'Recording failed validation checks.',
       validation,
     };
   }

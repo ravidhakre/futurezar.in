@@ -1675,6 +1675,7 @@ service cloud.firestore {
             'status',
             'qcStatus',
             'approvalStatus',
+            'appealStatus',
             'qcNotes',
             'reviewedByUid',
             'reviewedByEmail',
@@ -1700,6 +1701,43 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId))
           && getAfter(/databases/$(database)/documents/dataset_video_submissions/$(assignmentId)).data.qcStatus == 'PENDING_QC'
           && changedKeysOnly(['status', 'candidateNotes', 'latestSubmissionId', 'submittedAt', 'updatedAt'])
+        ) || (
+          isSignedIn()
+          && resource.data.candidateUid == uid()
+          && (isCandidate() || tokenRole() == null)
+          && resource.data.status == 'Rejected'
+          && resource.data.get('appealCount', 0) == 0
+          && (!('appealRequestedAtIso' in resource.data) || resource.data.appealRequestedAtIso == '')
+          && request.resource.data.status == 'Rejected'
+          && request.resource.data.appealCount is int
+          && request.resource.data.appealCount == 1
+          && request.resource.data.appealStatus == 'PENDING_APPROVAL'
+          && request.resource.data.appealRequestedAtIso is string
+          && request.resource.data.appealRequestedAtIso.size() >= 10
+          && request.resource.data.appealRequestedAtIso.size() <= 64
+          && request.resource.data.appealExpiresAtIso is string
+          && request.resource.data.appealExpiresAtIso.size() >= 10
+          && request.resource.data.appealExpiresAtIso.size() <= 64
+          && (
+            !('appealReason' in request.resource.data)
+            || (
+              request.resource.data.appealReason is string
+              && request.resource.data.appealReason.size() <= 500
+            )
+          )
+          && (
+            !('updatedAt' in request.resource.data)
+            || request.resource.data.updatedAt == resource.data.get('updatedAt', null)
+            || request.resource.data.updatedAt is timestamp
+          )
+          && changedKeysOnly([
+            'appealStatus',
+            'appealCount',
+            'appealRequestedAtIso',
+            'appealExpiresAtIso',
+            'appealReason',
+            'updatedAt'
+          ])
         )
       );
 

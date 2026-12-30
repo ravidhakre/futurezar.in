@@ -46,6 +46,8 @@ import {
   executeManualQcDecision,
   fetchAuthorizedPlaybackUrl,
   filterQcSubmissions,
+  formatAppealRemainingLabel,
+  resolveTaskAppealState,
 } from '../../services/videoQcService';
 import {
   QC_ASSIGNMENT_STATUSES,
@@ -833,9 +835,9 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#475569]">
                             <div>{formatRecordingDuration(sub.durationSec || 0)} • {formatFileSize(sub.fileSizeBytes || 0)}</div>
-                            <div className="mt-0.5 flex items-center gap-1.5">
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
                               <span>{sub.width && sub.height ? `${sub.width}×${sub.height}` : sub.fileExtension?.toUpperCase() || 'VIDEO'}</span>
-                              {sub.qualityReport?.state && (
+                              {sub.qualityReport && (
                                 <Badge
                                   variant={
                                     sub.qualityReport.state === 'GOOD'
@@ -845,16 +847,57 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
                                         : 'warning'
                                   }
                                 >
-                                  {sub.qualityReport.state}
+                                  {sub.qualityReport.state === 'GOOD'
+                                    ? 'Good'
+                                    : sub.qualityReport.state === 'POOR'
+                                      ? 'Poor'
+                                      : 'Avg'}{' '}
+                                  • {Math.max(0, Math.min(100, Math.round(Number(sub.qualityReport.technicalQualityScore || 0))))}%
                                 </Badge>
                               )}
                             </div>
+                            {sub.qualityReport && (
+                              <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-slate-200">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    sub.qualityReport.state === 'GOOD'
+                                      ? 'bg-emerald-500'
+                                      : sub.qualityReport.state === 'POOR'
+                                        ? 'bg-rose-500'
+                                        : 'bg-amber-500'
+                                  }`}
+                                  style={{
+                                    width: `${Math.max(
+                                      0,
+                                      Math.min(100, Math.round(Number(sub.qualityReport.technicalQualityScore || 0)))
+                                    )}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-[#64748B]">
                             {formatIsoDisplay(sub.submittedAtIso)}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-3">
-                            <Badge variant={meta.variant}>{meta.label}</Badge>
+                            {(() => {
+                              const subAppeal = resolveTaskAppealState(sub);
+                              return (
+                                <div className="flex flex-col items-start gap-1">
+                                  <Badge variant={meta.variant}>{meta.label}</Badge>
+                                  {subAppeal.isPendingApproval && (
+                                    <Badge variant="warning">
+                                      Appeal • Pending ({formatAppealRemainingLabel(subAppeal.remainingMs)})
+                                    </Badge>
+                                  )}
+                                  {subAppeal.isAppealExpired && (
+                                    <span className="text-[10px] font-semibold text-rose-600">
+                                      Appeal Expired
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-3 text-right">
                             <div className="flex justify-end gap-1.5">
@@ -1026,40 +1069,124 @@ export default function VideoQcReviewPanel({ onNotify, onOpenQcTeam }) {
               </div>
             </div>
 
-            {selectedSub.qualityReport && (
-              <div className="rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                      Browser-Side Technical Video Quality Report
+            {(() => {
+              const selectedAppeal = resolveTaskAppealState(selectedSub);
+              if (!selectedAppeal.isPendingApproval && !selectedAppeal.isAppealExpired) return null;
+              return (
+                <div
+                  className={`rounded-2xl border p-3.5 text-xs ${
+                    selectedAppeal.isPendingApproval
+                      ? 'border-amber-200 bg-amber-50/85 text-amber-950'
+                      : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">
+                      {selectedAppeal.isPendingApproval
+                        ? 'Candidate Appeal Active — Pending Approval'
+                        : 'Candidate Appeal Window Closed (Auto-Rejected)'}
+                    </span>
+                    <Badge variant={selectedAppeal.isPendingApproval ? 'warning' : 'danger'}>
+                      {selectedAppeal.isPendingApproval
+                        ? `${formatAppealRemainingLabel(selectedAppeal.remainingMs)} remaining`
+                        : 'Appeal Expired'}
+                    </Badge>
+                  </div>
+                  {selectedSub.appealReason && (
+                    <p className="mt-1 text-[11px]">
+                      <strong>Appeal Note:</strong> {selectedSub.appealReason}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {selectedSub.qualityReport && (() => {
+              const ratioPct = Math.max(
+                0,
+                Math.min(100, Math.round(Number(selectedSub.qualityReport.technicalQualityScore || 0)))
+              );
+              const qState = selectedSub.qualityReport.state || 'WARNING';
+              const verdictLabel =
+                qState === 'GOOD'
+                  ? 'Good Quality Video'
+                  : qState === 'POOR'
+                    ? 'Poor Quality — Retake Recommended'
+                    : 'Average Quality — Review Carefully';
+              return (
+                <div
+                  data-testid="qc-only-quality-ratio"
+                  className={`rounded-2xl border p-4 ${
+                    qState === 'GOOD'
+                      ? 'border-emerald-200 bg-emerald-50/60'
+                      : qState === 'POOR'
+                        ? 'border-rose-200 bg-rose-50/65'
+                        : 'border-amber-200 bg-amber-50/65'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#16324F]">
+                        Video Quality Ratio (QC Team Only — Hidden from Candidate)
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#475569]">
+                        Profile:{' '}
+                        <strong className="text-[#16324F]">
+                          {selectedSub.qualityReport.profileLabel || selectedSub.qualityReport.profileId}
+                        </strong>{' '}
+                        • Suitability:{' '}
+                        <strong className="text-[#16324F]">
+                          {String(selectedSub.qualityReport.datasetSuitability || 'MANUAL_QC_REQUIRED').replace(
+                            /_/g,
+                            ' '
+                          )}
+                        </strong>
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#475569]">
-                      Profile: <strong className="text-[#16324F]">{selectedSub.qualityReport.profileLabel || selectedSub.qualityReport.profileId}</strong> •
-                      Task Execution Quality: <strong className="text-[#16324F]">Manual QC Required</strong> •
-                      Original Video Preserved
+                    <div className="flex items-center gap-2">
+                      <span className="font-display text-lg font-extrabold text-[#16324F]">
+                        {ratioPct}%
+                      </span>
+                      <Badge
+                        variant={
+                          qState === 'GOOD'
+                            ? 'success'
+                            : qState === 'POOR'
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
+                        {verdictLabel}
+                      </Badge>
                     </div>
                   </div>
-                  <Badge
-                    variant={
-                      selectedSub.qualityReport.state === 'GOOD'
-                        ? 'success'
-                        : selectedSub.qualityReport.state === 'POOR'
-                          ? 'danger'
-                          : 'warning'
-                    }
-                  >
-                    {selectedSub.qualityReport.state} • {selectedSub.qualityReport.technicalQualityScore}/100
-                  </Badge>
+                  <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-white/90">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        qState === 'GOOD'
+                          ? 'bg-emerald-500'
+                          : qState === 'POOR'
+                            ? 'bg-rose-500'
+                            : 'bg-amber-500'
+                      }`}
+                      style={{ width: `${ratioPct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[10px] font-semibold text-[#64748B]">
+                    <span>0% (Poor)</span>
+                    <span>Quality Score: {ratioPct} / 100</span>
+                    <span>100% (Excellent)</span>
+                  </div>
+                  {Array.isArray(selectedSub.qualityReport.reasons) && selectedSub.qualityReport.reasons.length > 0 && (
+                    <ul className="mt-2.5 list-disc space-y-0.5 pl-4 text-[11px] text-[#334155]">
+                      {selectedSub.qualityReport.reasons.map((reason, idx) => (
+                        <li key={idx}>{reason}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                {Array.isArray(selectedSub.qualityReport.reasons) && selectedSub.qualityReport.reasons.length > 0 && (
-                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-[#334155]">
-                    {selectedSub.qualityReport.reasons.map((reason, idx) => (
-                      <li key={idx}>{reason}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
+              );
+            })()}
 
             {/* Manual QC Decision Form */}
             <form onSubmit={handleSubmitDecision} className="space-y-4 rounded-2xl border border-[#E5EAF0] bg-white p-4">
