@@ -71,14 +71,14 @@ export default function AuthLayout() {
         </div>
       </header>
 
-      <main className="relative z-10 flex flex-1 flex-col justify-center py-7 sm:py-10 lg:py-12">
+      <main className="relative z-20 flex flex-1 flex-col justify-center py-7 pb-14 sm:py-10 sm:pb-16 lg:py-12 lg:pb-20">
         <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
           <Outlet />
         </div>
       </main>
 
-      <footer className="relative z-10 border-t border-white/70 bg-white/55 py-4 text-center text-[11px] font-medium text-[#64748B] backdrop-blur-md">
-        © {new Date().getFullYear()} FutureZar • Managed by Kickstart Vision to Reality Private Limited • www.futurezar.ai
+      <footer className="relative z-0 border-t border-white/70 bg-white/55 py-4 text-center text-[11px] font-medium text-[#64748B] backdrop-blur-md">
+        © {new Date().getFullYear()} FutureZar • Managed by Kickstart Vision to Reality Private Limited • Toll-Free: 18008901711
       </footer>
     </div>
   );

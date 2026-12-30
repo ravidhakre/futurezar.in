@@ -260,7 +260,11 @@ export default function SearchableLanguageSelect({
           role="listbox"
           aria-multiselectable={multiple || undefined}
           aria-label={label || 'Language Selector'}
-          className="absolute left-0 right-0 z-[70] mt-1.5 overflow-hidden rounded-2xl border border-[#DCE5EE] bg-white shadow-2xl"
+          className={
+            multiple
+              ? 'relative z-20 mt-2 overflow-hidden rounded-2xl border border-[#DCE5EE] bg-white shadow-lg'
+              : 'absolute left-0 right-0 z-[80] mt-1.5 overflow-hidden rounded-2xl border border-[#DCE5EE] bg-white shadow-2xl'
+          }
         >
           {/* Search Input */}
           <div className="border-b border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
