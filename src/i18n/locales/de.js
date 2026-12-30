@@ -3,7 +3,7 @@ const de = {
   navSectionTitle: 'KANDIDATENPORTAL',
   navDashboard: 'Übersicht',
   navRecordingApp: 'Aufnahme-App & Anleitungen',
-  navRecordingTasks: 'Meine Aufnahmeaufgaben',
+  navRecordingTasks: 'Meine Projekte',
   navReports: 'Berichte',
   navWallet: 'Guthaben',
   navProfile: 'Mein Profil',

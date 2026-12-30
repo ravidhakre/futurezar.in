@@ -1299,7 +1299,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         <p className="mt-2 text-sm text-[#64748B]">{taskError || 'Task assignment could not be loaded.'}</p>
         <div className="mt-6 flex justify-center">
           <Button variant="primary" size="sm" onClick={() => navigate('/candidate/tasks')}>
-            <ArrowLeft className="h-4 w-4" /> Back to My Recording Tasks
+            <ArrowLeft className="h-4 w-4" /> Back to My Projects
           </Button>
         </div>
       </Card>

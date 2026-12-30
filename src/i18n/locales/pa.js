@@ -3,12 +3,12 @@ const pa = {
   navSectionTitle: 'ਉਮੀਦਵਾਰ ਪੋਰਟਲ',
   navDashboard: 'ਡੈਸ਼ਬੋਰਡ',
   navRecordingApp: 'ਰਿਕਾਰਡਿੰਗ ਐਪ ਅਤੇ ਨਿਰਦੇਸ਼',
-  navRecordingTasks: 'ਮੇਰੇ ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ',
+  navRecordingTasks: 'ਮੇਰੇ ਪ੍ਰੋਜੈਕਟ',
   navReports: 'ਰਿਪੋਰਟਾਂ',
   navWallet: 'ਵਾਲਿਟ',
   navProfile: 'ਮੇਰਾ ਪ੍ਰੋਫਾਈਲ',
   menuMyProfile: 'ਮੇਰਾ ਪ੍ਰੋਫਾਈਲ',
-  menuMyTasks: 'ਮੇਰੇ ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ',
+  menuMyTasks: 'ਮੇਰੇ ਪ੍ਰੋਜੈਕਟ',
   menuRecordingGuides: 'ਰਿਕਾਰਡਿੰਗ ਐਪ ਅਤੇ ਗਾਈਡਾਂ',
   menuWalletWithdrawals: 'ਵਾਲਿਟ ਅਤੇ ਨਿਕਾਸੀ',
   menuWorkReports: 'ਕੰਮ ਦੀਆਂ ਰਿਪੋਰਟਾਂ',
@@ -30,7 +30,7 @@ const pa = {
   welcomeUser: 'ਜੀ ਆਇਆਂ ਨੂੰ, {{name}}',
   overviewSubtitle:
     'ਤੁਹਾਡਾ ਲਾਈਵ FutureZar ਡੈਸ਼ਬੋਰਡ — ਕੰਮ ਦੀਆਂ ਰਿਪੋਰਟਾਂ, ਵਾਲਿਟ ਭੁਗਤਾਨ, ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ ਅਤੇ ਸਿਖਲਾਈ ਗਾਈਡਾਂ ਆਪਣੇ ਆਪ ਅੱਪਡੇਟ ਹੁੰਦੀਆਂ ਹਨ।',
-  btnOpenRecordingTasks: 'ਮੇਰੇ ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ ਖੋਲ੍ਹੋ',
+  btnOpenRecordingTasks: 'ਮੇਰੇ ਪ੍ਰੋਜੈਕਟ ਖੋਲ੍ਹੋ',
   btnViewReports: 'ਕੰਮ ਦੀਆਂ ਰਿਪੋਰਟਾਂ ਵੇਖੋ',
   btnOpenWallet: 'ਵਾਲਿਟ ਖੋਲ੍ਹੋ',
   btnUpdateProfile: 'ਪ੍ਰੋਫਾਈਲ ਅੱਪਡੇਟ ਕਰੋ',
@@ -47,7 +47,7 @@ const pa = {
   recordingAppCardSubtitle: 'ਤੁਹਾਡੇ ਰਜਿਸਟਰਡ ਡਿਵਾਈਸ ਲਈ ਡਾਊਨਲੋਡ ਨਿਰਦੇਸ਼ ਅਤੇ ਗਾਈਡਾਂ।',
   openGuides: 'ਗਾਈਡਾਂ ਖੋਲ੍ਹੋ',
 
-  tasksHeroBadge: 'ਮੇਰੇ ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ',
+  tasksHeroBadge: 'ਮੇਰੇ ਪ੍ਰੋਜੈਕਟ',
   tasksProjectsHeading: 'ਸੌਂਪੇ ਗਏ ਡੇਟਾਸੈੱਟ ਪ੍ਰੋਜੈਕਟ',
   tasksProjectsSubtitle:
     'ਦਿਸ਼ਾ-ਨਿਰਦੇਸ਼ ਵੇਖਣ, ਸੌਂਪੇ ਗਏ ਰਿਕਾਰਡਿੰਗ ਕਾਰਜ ਖੋਲ੍ਹਣ ਅਤੇ ਵੀਡੀਓ ਜਮ੍ਹਾ ਕਰਨ ਲਈ ਪ੍ਰੋਜੈਕਟ ਚੁਣੋ।',

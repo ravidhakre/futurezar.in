@@ -3,12 +3,12 @@ const gu = {
   navSectionTitle: 'ઉમેદવાર પોર્ટલ',
   navDashboard: 'ડેશબોર્ડ',
   navRecordingApp: 'રેકોર્ડિંગ એપ અને સૂચનાઓ',
-  navRecordingTasks: 'મારા રેકોર્ડિંગ કાર્યો',
+  navRecordingTasks: 'મારા પ્રોજેક્ટ્સ',
   navReports: 'રિપોર્ટ્સ',
   navWallet: 'વોલેટ',
   navProfile: 'મારી પ્રોફાઇલ',
   menuMyProfile: 'મારી પ્રોફાઇલ',
-  menuMyTasks: 'મારા રેકોર્ડિંગ કાર્યો',
+  menuMyTasks: 'મારા પ્રોજેક્ટ્સ',
   menuRecordingGuides: 'રેકોર્ડિંગ એપ અને માર્ગદર્શિકા',
   menuWalletWithdrawals: 'વોલેટ અને ઉપાડ',
   menuWorkReports: 'કામના રિપોર્ટ્સ',
@@ -30,7 +30,7 @@ const gu = {
   welcomeUser: 'સ્વાગત છે, {{name}}',
   overviewSubtitle:
     'તમારું લાઇવ FutureZar ડેશબોર્ડ — કામના રિપોર્ટ્સ, વોલેટ ચુકવણીઓ, રેકોર્ડિંગ કાર્યો અને તાલીમ માર્ગદર્શિકા આપોઆપ અપડેટ થાય છે.',
-  btnOpenRecordingTasks: 'મારા રેકોર્ડિંગ કાર્યો ખોલો',
+  btnOpenRecordingTasks: 'મારા પ્રોજેક્ટ્સ ખોલો',
   btnViewReports: 'કામના રિપોર્ટ્સ જુઓ',
   btnOpenWallet: 'વોલેટ ખોલો',
   btnUpdateProfile: 'પ્રોફાઇલ અપડેટ કરો',
@@ -47,7 +47,7 @@ const gu = {
   recordingAppCardSubtitle: 'તમારા નોંધાયેલા ડિવાઇસ માટે ડાઉનલોડ સૂચનાઓ અને માર્ગદર્શિકા.',
   openGuides: 'માર્ગદર્શિકા ખોલો',
 
-  tasksHeroBadge: 'મારા રેકોર્ડિંગ કાર્યો',
+  tasksHeroBadge: 'મારા પ્રોજેક્ટ્સ',
   tasksProjectsHeading: 'સોંપાયેલા ડેટાસેટ પ્રોજેક્ટ્સ',
   tasksProjectsSubtitle:
     'માર્ગદર્શિકા જોવા, સોંપાયેલા રેકોર્ડિંગ કાર્યો ખોલવા અને વિડિઓ સબમિટ કરવા પ્રોજેક્ટ પસંદ કરો.',

@@ -3,12 +3,12 @@ const kn = {
   navSectionTitle: 'ಅಭ್ಯರ್ಥಿ ಪೋರ್ಟಲ್',
   navDashboard: 'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್',
   navRecordingApp: 'ರೆಕಾರ್ಡಿಂಗ್ ಅಪ್ಲಿಕೇಶನ್ & ಸೂಚನೆಗಳು',
-  navRecordingTasks: 'ನನ್ನ ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳು',
+  navRecordingTasks: 'ನನ್ನ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು',
   navReports: 'ವರದಿಗಳು',
   navWallet: 'ವಾಲೆಟ್',
   navProfile: 'ನನ್ನ ಪ್ರೊಫೈಲ್',
   menuMyProfile: 'ನನ್ನ ಪ್ರೊಫೈಲ್',
-  menuMyTasks: 'ನನ್ನ ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳು',
+  menuMyTasks: 'ನನ್ನ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು',
   menuRecordingGuides: 'ರೆಕಾರ್ಡಿಂಗ್ ಅಪ್ಲಿಕೇಶನ್ & ಮಾರ್ಗದರ್ಶಿಗಳು',
   menuWalletWithdrawals: 'ವಾಲೆಟ್ & ಹಿಂಪಡೆಯುವಿಕೆಗಳು',
   menuWorkReports: 'ಕೆಲಸದ ವರದಿಗಳು',
@@ -30,7 +30,7 @@ const kn = {
   welcomeUser: 'ಸ್ವಾಗತ, {{name}}',
   overviewSubtitle:
     'ನಿಮ್ಮ ಲೈವ್ FutureZar ಡ್ಯಾಶ್‌ಬೋರ್ಡ್ — ಕೆಲಸದ ವರದಿಗಳು, ವಾಲೆಟ್ ಪಾವತಿಗಳು, ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳು ಮತ್ತು ತರಬೇತಿ ಮಾರ್ಗದರ್ಶಿಗಳು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ನವೀಕರಣಗೊಳ್ಳುತ್ತವೆ.',
-  btnOpenRecordingTasks: 'ನನ್ನ ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳನ್ನು ತೆರೆಯಿರಿ',
+  btnOpenRecordingTasks: 'ನನ್ನ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ',
   btnViewReports: 'ಕೆಲಸದ ವರದಿಗಳನ್ನು ನೋಡಿ',
   btnOpenWallet: 'ವಾಲೆಟ್ ತೆರೆಯಿರಿ',
   btnUpdateProfile: 'ಪ್ರೊಫೈಲ್ ನವೀಕರಿಸಿ',
@@ -47,7 +47,7 @@ const kn = {
   recordingAppCardSubtitle: 'ನಿಮ್ಮ ನೋಂದಾಯಿತ ಸಾಧನಕ್ಕಾಗಿ ಡೌನ್‌ಲೋಡ್ ಸೂಚನೆಗಳು ಮತ್ತು ಮಾರ್ಗದರ್ಶಿಗಳು.',
   openGuides: 'ಮಾರ್ಗದರ್ಶಿಗಳನ್ನು ತೆರೆಯಿರಿ',
 
-  tasksHeroBadge: 'ನನ್ನ ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳು',
+  tasksHeroBadge: 'ನನ್ನ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು',
   tasksProjectsHeading: 'ನಿಯೋಜಿತ ಡೇಟಾಸೆಟ್ ಯೋಜನೆಗಳು',
   tasksProjectsSubtitle:
     'ಮಾರ್ಗಸೂಚಿಗಳನ್ನು ವೀಕ್ಷಿಸಲು, ನಿಯೋಜಿತ ರೆಕಾರ್ಡಿಂಗ್ ಕಾರ್ಯಗಳನ್ನು ತೆರೆಯಲು ಮತ್ತು ವೀಡಿಯೊ ಸಲ್ಲಿಸಲು ಯೋಜನೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.',

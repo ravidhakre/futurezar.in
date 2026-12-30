@@ -3,12 +3,12 @@ const hi = {
   navSectionTitle: 'कैंडिडेट पोर्टल',
   navDashboard: 'डैशबोर्ड',
   navRecordingApp: 'रिकॉर्डिंग ऐप और निर्देश',
-  navRecordingTasks: 'मेरे रिकॉर्डिंग कार्य',
+  navRecordingTasks: 'मेरे प्रोजेक्ट्स',
   navReports: 'रिपोर्ट्स',
   navWallet: 'वॉलेट',
   navProfile: 'मेरी प्रोफ़ाइल',
   menuMyProfile: 'मेरी प्रोफ़ाइल',
-  menuMyTasks: 'मेरे रिकॉर्डिंग कार्य',
+  menuMyTasks: 'मेरे प्रोजेक्ट्स',
   menuRecordingGuides: 'रिकॉर्डिंग ऐप और गाइड',
   menuWalletWithdrawals: 'वॉलेट और निकासी',
   menuWorkReports: 'कार्य रिपोर्ट्स',
@@ -158,7 +158,7 @@ const hi = {
   welcomeUser: 'स्वागत है, {{name}}',
   overviewSubtitle:
     'आपका लाइव FutureZar डैशबोर्ड — कार्य रिपोर्ट, वॉलेट भुगतान, रिकॉर्डिंग कार्य और प्रशिक्षण गाइड अपने आप अपडेट होते हैं।',
-  btnOpenRecordingTasks: 'मेरे रिकॉर्डिंग कार्य खोलें',
+  btnOpenRecordingTasks: 'मेरे प्रोजेक्ट्स खोलें',
   btnViewReports: 'कार्य रिपोर्ट्स देखें',
   btnOpenWallet: 'वॉलेट खोलें',
   btnUpdateProfile: 'प्रोफ़ाइल अपडेट करें',
@@ -175,7 +175,7 @@ const hi = {
   recordingAppCardSubtitle: 'आपके पंजीकृत डिवाइस के लिए डाउनलोड निर्देश और गाइड।',
   openGuides: 'गाइड खोलें',
 
-  tasksHeroBadge: 'मेरे रिकॉर्डिंग कार्य',
+  tasksHeroBadge: 'मेरे प्रोजेक्ट्स',
   tasksProjectsHeading: 'आवंटित डेटासेट प्रोजेक्ट्स',
   tasksProjectsSubtitle:
     'दिशानिर्देश देखने, आवंटित रिकॉर्डिंग कार्य खोलने और वीडियो सबमिट करने के लिए प्रोजेक्ट चुनें।',

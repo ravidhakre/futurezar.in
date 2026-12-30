@@ -42,13 +42,13 @@ const CandidateTaskInstructionsPage = lazy(() => import('./sections/CandidateTas
 const CandidateTaskRecorderPage = lazy(() => import('./sections/CandidateTaskRecorderPage'));
 
 /**
- * Candidate Portal Navigation (Core Sections + Lazy My Recording Tasks)
+ * Candidate Portal Navigation (Core Sections + Lazy My Projects)
  * Live Firestore `onSnapshot()` powered — zero manual refresh required.
  */
 export const CANDIDATE_PRIMARY_NAV = [
   { id: 'overview', path: '/candidate/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'recording-app', path: '/candidate/recording-app', label: 'Recording App & Instructions', icon: Smartphone },
-  { id: 'recording-tasks', path: '/candidate/tasks', label: 'My Recording Tasks', icon: ClipboardList },
+  { id: 'recording-tasks', path: '/candidate/tasks', label: 'My Projects', icon: ClipboardList },
   { id: 'reports', path: '/candidate/reports', label: 'Reports', icon: FileBarChart2 },
   { id: 'wallet', path: '/candidate/wallet', label: 'Wallet', icon: Wallet },
   { id: 'profile', path: '/candidate/profile', label: 'My Profile', icon: User },
@@ -88,7 +88,7 @@ const TAB_TO_ROUTE = {
 
 const CANDIDATE_PROFILE_MENU = [
   { label: 'My Profile', icon: User, tabId: 'profile' },
-  { label: 'My Recording Tasks', icon: ClipboardList, tabId: 'recording-tasks' },
+  { label: 'My Projects', icon: ClipboardList, tabId: 'recording-tasks' },
   { label: 'Recording App & Guides', icon: Smartphone, tabId: 'recording-app' },
   { label: 'Wallet & Withdrawals', icon: Wallet, tabId: 'wallet' },
   { label: 'Work Reports', icon: FileBarChart2, tabId: 'reports' },
@@ -492,7 +492,7 @@ function CandidatePortalShell({
                     ? 'Loading Video Recording Studio...'
                     : isTaskInstructionsRoute
                       ? 'Loading Task Instructions...'
-                      : 'Loading My Recording Tasks...'}
+                      : 'Loading My Projects...'}
                 </span>
               </div>
             }

@@ -10,12 +10,12 @@ const en = {
   navSectionTitle: 'CANDIDATE PORTAL',
   navDashboard: 'Dashboard',
   navRecordingApp: 'Recording App & Instructions',
-  navRecordingTasks: 'My Recording Tasks',
+  navRecordingTasks: 'My Projects',
   navReports: 'Reports',
   navWallet: 'Wallet',
   navProfile: 'My Profile',
   menuMyProfile: 'My Profile',
-  menuMyTasks: 'My Recording Tasks',
+  menuMyTasks: 'My Projects',
   menuRecordingGuides: 'Recording App & Guides',
   menuWalletWithdrawals: 'Wallet & Withdrawals',
   menuWorkReports: 'Work Reports',
@@ -167,7 +167,7 @@ const en = {
   welcomeUser: 'Welcome, {{name}}',
   overviewSubtitle:
     'Your real-time FutureZar dashboard — work reports, wallet payouts, recording tasks, and training guides update automatically.',
-  btnOpenRecordingTasks: 'Open My Recording Tasks',
+  btnOpenRecordingTasks: 'Open My Projects',
   btnViewReports: 'View Work Reports',
   btnOpenWallet: 'Open Wallet',
   btnUpdateProfile: 'Update Profile',
@@ -185,7 +185,7 @@ const en = {
   openGuides: 'Open Guides',
 
   // Projects & Recording Tasks Page
-  tasksHeroBadge: 'My Recording Tasks',
+  tasksHeroBadge: 'My Projects',
   tasksProjectsHeading: 'Assigned Dataset Projects',
   tasksProjectsSubtitle:
     'Select a project to view its guidelines, open assigned recording tasks, and submit your recordings.',

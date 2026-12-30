@@ -3,11 +3,17 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   DATASET_ASSIGNMENT_STATUSES,
+  DATASET_CATEGORIES,
+  DATASET_CATEGORY_OPTIONS,
+  OTHER_DATASET_CATEGORY,
   PROJECT_OWNERSHIP_TYPES,
   buildCandidateSafeAssignmentPayload,
   buildDatasetAssignmentId,
   computeDatasetSummaryMetrics,
   filterCandidateAssignments,
+  formatProjectLanguagesString,
+  parseProjectLanguageCodes,
+  resolveDatasetProjectCategory,
   resolveProjectOwnershipType,
   validateDatasetProjectInput,
   validateDatasetTaskInput,
@@ -189,5 +195,29 @@ describe('FutureZar Phase 2 — Dataset Projects, Tasks & Assignments Unit Tests
     expect(CANDIDATE_ROUTE_MAP['/candidate/tasks']).toBe('recording-tasks');
     expect(candidatePortalSrc).toContain("lazy(() => import('./sections/CandidateRecordingTasksPage'))");
     expect(candidatePortalSrc).not.toContain("collection(db, 'dataset_task_assignments')");
+  });
+
+  it('supports Other custom project categories and India + Worldwide multi-select project languages', () => {
+    expect(DATASET_CATEGORY_OPTIONS).toEqual([...DATASET_CATEGORIES, OTHER_DATASET_CATEGORY]);
+    expect(resolveDatasetProjectCategory('Household Activities', 'Ignored')).toBe('Household Activities');
+    expect(resolveDatasetProjectCategory(OTHER_DATASET_CATEGORY, '  Healthcare & Clinical AI  ')).toBe(
+      'Healthcare & Clinical AI'
+    );
+    expect(resolveDatasetProjectCategory(OTHER_DATASET_CATEGORY, '   ')).toBe('');
+
+    const codes = parseProjectLanguageCodes('English, Hindi, Spanish, Arabic, Manipuri (Meitei)');
+    expect(codes).toEqual(['en', 'hi', 'es', 'ar', 'mni']);
+    expect(formatProjectLanguagesString(codes)).toBe('English, Hindi, Spanish, Arabic, Manipuri');
+    expect(parseProjectLanguageCodes('')).toEqual(['en']);
+    expect(formatProjectLanguagesString(['ja', 'ta', 'fr', 'ta'])).toBe('Japanese, Tamil, French');
+
+    const panelSrc = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/DatasetProjectsTasksPanel.jsx'),
+      'utf8'
+    );
+    expect(panelSrc).toContain('detailProjectTasks');
+    expect(panelSrc).toContain('tasks.filter((t) => t.projectId === activeDetailProject.id)');
+    expect(panelSrc).toContain('openProjectTasksTab');
+    expect(panelSrc).toContain('Project Tasks ({detailProjectTasks.length})');
   });
 });

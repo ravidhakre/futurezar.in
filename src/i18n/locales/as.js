@@ -3,12 +3,12 @@ const as = {
   navSectionTitle: 'প্ৰাৰ্থী পৰ্টেল',
   navDashboard: 'ডেশ্ববৰ্ড',
   navRecordingApp: 'ৰেকৰ্ডিং এপ আৰু নিৰ্দেশনা',
-  navRecordingTasks: 'মোৰ ৰেকৰ্ডিং কাম',
+  navRecordingTasks: 'মোৰ প্ৰজেক্টসমূহ',
   navReports: 'প্ৰতিবেদন',
   navWallet: 'ৱালেট',
   navProfile: 'মোৰ প্ৰফাইল',
   menuMyProfile: 'মোৰ প্ৰফাইল',
-  menuMyTasks: 'মোৰ ৰেকৰ্ডিং কাম',
+  menuMyTasks: 'মোৰ প্ৰজেক্টসমূহ',
   menuRecordingGuides: 'ৰেকৰ্ডিং এপ আৰু গাইড',
   menuWalletWithdrawals: 'ৱালেট আৰু ধন উলিওৱা',
   menuWorkReports: 'কামৰ প্ৰতিবেদন',
@@ -30,7 +30,7 @@ const as = {
   welcomeUser: 'স্বাগতম, {{name}}',
   overviewSubtitle:
     'আপোনাৰ লাইভ FutureZar ডেশ্ববৰ্ড — কামৰ প্ৰতিবেদন, ৱালেট পৰিশোধ, ৰেকৰ্ডিং কাম আৰু প্ৰশিক্ষণ গাইড স্বয়ংক্ৰিয়ভাৱে আপডেট হয়।',
-  btnOpenRecordingTasks: 'মোৰ ৰেকৰ্ডিং কাম খোলক',
+  btnOpenRecordingTasks: 'মোৰ প্ৰজেক্টসমূহ খোলক',
   btnViewReports: 'কামৰ প্ৰতিবেদন চাওক',
   btnOpenWallet: 'ৱালেট খোলক',
   btnUpdateProfile: 'প্ৰফাইল আপডেট কৰক',
@@ -47,7 +47,7 @@ const as = {
   recordingAppCardSubtitle: 'আপোনাৰ পঞ্জীয়নভুক্ত ডিভাইচৰ বাবে ডাউনলোড নিৰ্দেশনা আৰু গাইড।',
   openGuides: 'গাইড খোলক',
 
-  tasksHeroBadge: 'মোৰ ৰেকৰ্ডিং কাম',
+  tasksHeroBadge: 'মোৰ প্ৰজেক্টসমূহ',
   tasksProjectsHeading: 'আৱণ্টিত ডেটাছেট প্ৰকল্প',
   tasksProjectsSubtitle:
     'নিৰ্দেশনা চাবলৈ, ৰেকৰ্ডিং কাম খুলিবলৈ আৰু ভিডিঅ’ জমা দিবলৈ এটা প্ৰকল্প বাছনি কৰক।',

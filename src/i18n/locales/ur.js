@@ -3,12 +3,12 @@ const ur = {
   navSectionTitle: 'امیدوار پورٹل',
   navDashboard: 'ڈیش بورڈ',
   navRecordingApp: 'ریکارڈنگ ایپ اور ہدایات',
-  navRecordingTasks: 'میرے ریکارڈنگ کام',
+  navRecordingTasks: 'میرے پروجیکٹس',
   navReports: 'رپورٹس',
   navWallet: 'والٹ',
   navProfile: 'میرا پروفائل',
   menuMyProfile: 'میرا پروفائل',
-  menuMyTasks: 'میرے ریکارڈنگ کام',
+  menuMyTasks: 'میرے پروجیکٹس',
   menuRecordingGuides: 'ریکارڈنگ ایپ اور گائیڈز',
   menuWalletWithdrawals: 'والٹ اور رقم نکالنا',
   menuWorkReports: 'کام کی رپورٹس',
@@ -79,7 +79,7 @@ const ur = {
   welcomeUser: 'خوش آمدید، {{name}}',
   overviewSubtitle:
     'آپ کا لائیو FutureZar ڈیش بورڈ — کام کی رپورٹس، والٹ ادائیگیاں، ریکارڈنگ کام اور تربیتی گائیڈز خودکار طور پر اپ ڈیٹ ہوتے ہیں۔',
-  btnOpenRecordingTasks: 'میرے ریکارڈنگ کام کھولیں',
+  btnOpenRecordingTasks: 'میرے پروجیکٹس کھولیں',
   btnViewReports: 'کام کی رپورٹس دیکھیں',
   btnOpenWallet: 'والٹ کھولیں',
   btnUpdateProfile: 'پروفائل اپ ڈیٹ کریں',
@@ -96,7 +96,7 @@ const ur = {
   recordingAppCardSubtitle: 'آپ کے رجسٹرڈ ڈیوائس کے لیے ڈاؤن لوڈ ہدایات اور گائیڈز۔',
   openGuides: 'گائیڈز کھولیں',
 
-  tasksHeroBadge: 'میرے ریکارڈنگ کام',
+  tasksHeroBadge: 'میرے پروجیکٹس',
   tasksProjectsHeading: 'تفویض کردہ ڈیٹاسیٹ پروجیکٹس',
   tasksProjectsSubtitle:
     'ہدایات دیکھنے، ریکارڈنگ کام کھولنے اور ویڈیو جمع کرانے کے لیے پروجیکٹ منتخب کریں۔',

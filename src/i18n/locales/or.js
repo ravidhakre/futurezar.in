@@ -3,12 +3,12 @@ const or = {
   navSectionTitle: 'ପ୍ରାର୍ଥୀ ପୋର୍ଟାଲ୍',
   navDashboard: 'ଡ୍ୟାସବୋର୍ଡ',
   navRecordingApp: 'ରେକର୍ଡିଂ ଆପ୍ ଓ ନିର୍ଦ୍ଦେଶାବଳୀ',
-  navRecordingTasks: 'ମୋର ରେକର୍ଡିଂ କାର୍ଯ୍ୟ',
+  navRecordingTasks: 'ମୋର ପ୍ରୋଜେକ୍ଟଗୁଡ଼ିକ',
   navReports: 'ରିପୋର୍ଟ',
   navWallet: 'ୱାଲେଟ୍',
   navProfile: 'ମୋର ପ୍ରୋଫାଇଲ୍',
   menuMyProfile: 'ମୋର ପ୍ରୋଫାଇଲ୍',
-  menuMyTasks: 'ମୋର ରେକର୍ଡିଂ କାର୍ଯ୍ୟ',
+  menuMyTasks: 'ମୋର ପ୍ରୋଜେକ୍ଟଗୁଡ଼ିକ',
   menuRecordingGuides: 'ରେକର୍ଡିଂ ଆପ୍ ଓ ଗାଇଡ୍',
   menuWalletWithdrawals: 'ୱାଲେଟ୍ ଓ ଟଙ୍କା ଉଠାଣ',
   menuWorkReports: 'କାର୍ଯ୍ୟ ରିପୋର୍ଟ',
@@ -30,7 +30,7 @@ const or = {
   welcomeUser: 'ସ୍ୱାଗତ, {{name}}',
   overviewSubtitle:
     'ଆପଣଙ୍କର ଲାଇଭ୍ FutureZar ଡ୍ୟାସବୋର୍ଡ — କାର୍ଯ୍ୟ ରିପୋର୍ଟ, ୱାଲେଟ୍ ପେମେଣ୍ଟ, ରେକର୍ଡିଂ କାର୍ଯ୍ୟ ଓ ତାଲିମ ଗାଇଡ୍ ସ୍ୱୟଂଚାଳିତ ଭାବେ ଅପଡେଟ୍ ହୁଏ।',
-  btnOpenRecordingTasks: 'ମୋର ରେକର୍ଡିଂ କାର୍ଯ୍ୟ ଖୋଲନ୍ତୁ',
+  btnOpenRecordingTasks: 'ମୋର ପ୍ରୋଜେକ୍ଟଗୁଡ଼ିକ ଖୋଲନ୍ତୁ',
   btnViewReports: 'କାର୍ଯ୍ୟ ରିପୋର୍ଟ ଦେଖନ୍ତୁ',
   btnOpenWallet: 'ୱାଲେଟ୍ ଖୋଲନ୍ତୁ',
   btnUpdateProfile: 'ପ୍ରୋଫାଇଲ୍ ଅପଡେଟ୍ କରନ୍ତୁ',
@@ -47,7 +47,7 @@ const or = {
   recordingAppCardSubtitle: 'ଆପଣଙ୍କ ପଞ୍ଜୀକୃତ ଡିଭାଇସ୍ ପାଇଁ ଡାଉନଲୋଡ୍ ନିର୍ଦ୍ଦେଶାବଳୀ ଓ ଗାଇଡ୍।',
   openGuides: 'ଗାଇଡ୍ ଖୋଲନ୍ତୁ',
 
-  tasksHeroBadge: 'ମୋର ରେକର୍ଡିଂ କାର୍ଯ୍ୟ',
+  tasksHeroBadge: 'ମୋର ପ୍ରୋଜେକ୍ଟଗୁଡ଼ିକ',
   tasksProjectsHeading: 'ନ୍ୟସ୍ତ ଡାଟାସେଟ୍ ପ୍ରୋଜେକ୍ଟ',
   tasksProjectsSubtitle:
     'ନିର୍ଦ୍ଦେଶାବଳୀ ଦେଖିବା, ରେକର୍ଡିଂ କାର୍ଯ୍ୟ ଖୋଲିବା ଏବଂ ଭିଡିଓ ଦାଖଲ କରିବା ପାଇଁ ପ୍ରୋଜେକ୍ଟ ବାଛନ୍ତୁ।',

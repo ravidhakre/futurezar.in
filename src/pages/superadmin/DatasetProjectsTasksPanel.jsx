@@ -27,6 +27,7 @@ import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import AsyncPersonSearchPicker from '../../components/common/AsyncPersonSearchPicker';
 import LiveStatusBadge from '../../components/common/LiveStatusBadge';
+import SearchableLanguageSelect from '../../components/common/SearchableLanguageSelect';
 import {
   FormCheckbox,
   FormInput,
@@ -38,10 +39,10 @@ import { sortByIsoDesc, useRealtimeBundle } from '../../lib/realtimeFirestore';
 import { callUpdateSystemConfig } from '../../services/hrAndAdminService';
 import { clearStorageStatusCache } from '../../services/videoStorageAdapter';
 import { TASK_QUALITY_PROFILE_OPTIONS } from '../../services/videoQualityAnalyzer';
-import { SUPPORTED_LANGUAGES } from '../../data/indianLanguages';
 import {
   DATASET_ASSIGNMENT_STATUSES,
   DATASET_CATEGORIES,
+  DATASET_CATEGORY_OPTIONS,
   DATASET_PROJECT_STATUSES,
   DATASET_TASK_STATUSES,
   DEFAULT_MAX_VIDEO_FILE_SIZE_GB,
@@ -49,6 +50,7 @@ import {
   DEFAULT_RESTRICTION_POLICY,
   MAX_B2_UPLOAD_CEILING_GB,
   MIN_CONFIGURABLE_UPLOAD_GB,
+  OTHER_DATASET_CATEGORY,
   OWNERSHIP_TYPE_META,
   PROJECT_OWNERSHIP_TYPES,
   READY_TO_USE_RESTRICTION_PRESETS,
@@ -59,8 +61,11 @@ import {
   createDatasetProject,
   createDatasetTask,
   formatConfiguredDurationLabel,
+  formatProjectLanguagesString,
   normalizeVideoUploadConfig,
+  parseProjectLanguageCodes,
   removeDatasetAssignment,
+  resolveDatasetProjectCategory,
   resolveEffectiveRestrictions,
   resolveProjectOwnershipType,
   resolveTaskRequiredDuration,
@@ -74,8 +79,6 @@ import {
   updateDatasetTask,
   validateVideoUploadConfigInput,
 } from '../../services/datasetProjectsService';
-
-const LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map((l) => l.name);
 
 const INITIAL_DATASET_DATA = {
   projects: [],
@@ -92,7 +95,9 @@ function createEmptyProjectForm() {
     name: '',
     description: '',
     category: DATASET_CATEGORIES[0],
+    customCategory: '',
     language: 'English',
+    languageCodes: ['en'],
     instructions: '',
     generalGuidelines: '',
     ownershipType: 'FUTUREZAR_OWNED_DATASET',
@@ -106,6 +111,7 @@ function createEmptyProjectForm() {
 }
 
 function createEmptyTaskForm(project = null) {
+  const inheritedCodes = parseProjectLanguageCodes(project?.language || 'English');
   return {
     id: null,
     projectId: project?.id || '',
@@ -113,7 +119,8 @@ function createEmptyTaskForm(project = null) {
     description: '',
     instructions: '',
     stepByStepInstructions: '',
-    language: project?.language || 'English',
+    language: formatProjectLanguagesString(inheritedCodes) || project?.language || 'English',
+    languageCodes: inheritedCodes,
     requiredDurationMinutes: '',
     deadline: project?.deadline || '',
     status: 'ACTIVE',
@@ -359,6 +366,25 @@ export default function DatasetProjectsTasksPanel({
 
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
+  const activeDetailProject = useMemo(
+    () => (detailProject ? projectMap.get(detailProject.id) || detailProject : null),
+    [detailProject, projectMap]
+  );
+
+  const detailProjectTasks = useMemo(() => {
+    if (!activeDetailProject?.id) return [];
+    return tasks.filter((t) => t.projectId === activeDetailProject.id);
+  }, [tasks, activeDetailProject]);
+
+  const openProjectTasksTab = (proj) => {
+    if (!proj?.id) return;
+    setDetailProject(null);
+    setProjectFilter(proj.id);
+    setStatusFilter('ALL');
+    setSearch('');
+    setSubTab('tasks');
+  };
+
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     return projects.filter((p) => {
@@ -416,12 +442,17 @@ export default function DatasetProjectsTasksPanel({
   };
 
   const openEditProject = (proj) => {
+    const savedCategory = String(proj.category || '').trim();
+    const isCustomCategory = Boolean(savedCategory) && !DATASET_CATEGORIES.includes(savedCategory);
+    const parsedLangCodes = parseProjectLanguageCodes(proj.language || 'English');
     setProjectForm({
       id: proj.id,
       name: proj.name || '',
       description: proj.description || '',
-      category: proj.category || DATASET_CATEGORIES[0],
-      language: proj.language || 'English',
+      category: isCustomCategory ? OTHER_DATASET_CATEGORY : savedCategory || DATASET_CATEGORIES[0],
+      customCategory: isCustomCategory ? savedCategory : '',
+      language: formatProjectLanguagesString(parsedLangCodes) || proj.language || 'English',
+      languageCodes: parsedLangCodes,
       instructions: proj.instructions || '',
       generalGuidelines: proj.generalGuidelines || '',
       ownershipType: resolveProjectOwnershipType(proj),
@@ -441,14 +472,36 @@ export default function DatasetProjectsTasksPanel({
 
   const handleSaveProject = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setModalError('');
+
+    const resolvedCategory = resolveDatasetProjectCategory(
+      projectForm.category,
+      projectForm.customCategory
+    );
+    if (projectForm.category === OTHER_DATASET_CATEGORY && resolvedCategory.length < 2) {
+      setModalError('Please enter a custom category name (at least 2 characters).');
+      return;
+    }
+
+    const resolvedLanguage = formatProjectLanguagesString(projectForm.languageCodes);
+    if (!resolvedLanguage) {
+      setModalError('Please select at least one language (India or Worldwide) for this project.');
+      return;
+    }
+
+    const payload = {
+      ...projectForm,
+      category: resolvedCategory,
+      language: resolvedLanguage,
+    };
+
+    setBusy(true);
     try {
       if (projectForm.id) {
-        await updateDatasetProject(projectForm.id, projectForm);
+        await updateDatasetProject(projectForm.id, payload);
         onNotify?.(`Updated project "${projectForm.name}".`);
       } else {
-        await createDatasetProject(projectForm);
+        await createDatasetProject(payload);
         onNotify?.(`Created ${OWNERSHIP_TYPE_META[projectForm.ownershipType]?.shortLabel || 'dataset'} project "${projectForm.name}".`);
       }
       setProjectModalOpen(false);
@@ -478,6 +531,7 @@ export default function DatasetProjectsTasksPanel({
 
   const openEditTask = (task) => {
     const durMeta = resolveTaskRequiredDuration(task);
+    const parsedLangCodes = parseProjectLanguageCodes(task.language || 'English');
     setTaskForm({
       id: task.id,
       projectId: task.projectId || '',
@@ -485,7 +539,8 @@ export default function DatasetProjectsTasksPanel({
       description: task.description || '',
       instructions: task.instructions || '',
       stepByStepInstructions: task.stepByStepInstructions || '',
-      language: task.language || 'English',
+      language: formatProjectLanguagesString(parsedLangCodes) || task.language || 'English',
+      languageCodes: parsedLangCodes,
       requiredDurationMinutes: durMeta.isConfigured ? String(durMeta.requiredDurationMinutes) : '',
       deadline: task.deadline || '',
       status: task.status || 'ACTIVE',
@@ -653,16 +708,25 @@ export default function DatasetProjectsTasksPanel({
 
   const handleSaveTask = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setModalError('');
+    const resolvedLanguage = formatProjectLanguagesString(taskForm.languageCodes);
+    if (!resolvedLanguage) {
+      setModalError('Please select at least one language for this recording task.');
+      return;
+    }
+    const payload = {
+      ...taskForm,
+      language: resolvedLanguage,
+    };
+    setBusy(true);
     try {
       const parentProject = projectMap.get(taskForm.projectId);
       if (taskForm.id) {
-        await updateDatasetTask(taskForm.id, taskForm);
+        await updateDatasetTask(taskForm.id, payload);
         onNotify?.(`Updated recording task "${taskForm.title}".`);
       } else {
         if (!parentProject) throw new Error('Select a valid parent project first.');
-        await createDatasetTask(parentProject, taskForm);
+        await createDatasetTask(parentProject, payload);
         onNotify?.(`Created recording task "${taskForm.title}" under "${parentProject.name}".`);
       }
       setTaskModalOpen(false);
@@ -944,7 +1008,14 @@ export default function DatasetProjectsTasksPanel({
                     return (
                       <tr key={p.id} className="hover:bg-[#EAF7FF]/25">
                         <td className="px-3.5 py-3">
-                          <div className="font-bold text-[#16324F]">{p.name}</div>
+                          <button
+                            type="button"
+                            onClick={() => setDetailProject(p)}
+                            className="group text-left font-bold text-[#16324F] transition-colors hover:text-[#159BD7] hover:underline focus:outline-none focus:underline"
+                            title={`View ${p.name} and its ${projTasksCount} task(s)`}
+                          >
+                            {p.name}
+                          </button>
                           <div className="text-[11px] text-[#64748B]">{p.category}</div>
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-3">
@@ -957,9 +1028,14 @@ export default function DatasetProjectsTasksPanel({
                           <div className="text-[11px] text-[#64748B]">{p.language}</div>
                         </td>
                         <td className="px-3.5 py-3">
-                          <div className="font-semibold text-[#16324F]">
+                          <button
+                            type="button"
+                            onClick={() => setDetailProject(p)}
+                            className="text-left font-semibold text-[#159BD7] hover:text-[#0E76A8] hover:underline focus:outline-none"
+                            title={`Open tasks list for ${p.name}`}
+                          >
                             {projTasksCount} task(s) • {projAssignments.length} assigned
-                          </div>
+                          </button>
                           <div className="mt-0.5 text-[10px] text-[#64748B]">
                             {projSubmitted} sub • {projCompleted} done • {projRevision} rev • {projRejected} rej
                           </div>
@@ -1021,7 +1097,36 @@ export default function DatasetProjectsTasksPanel({
 
         {/* VIEW 2: TASKS */}
         {subTab === 'tasks' && (
-          <div className="mt-4 overflow-x-auto">
+          <div className="mt-4 space-y-3">
+            {projectFilter !== 'ALL' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#159BD7]/30 bg-[#EAF7FF]/70 px-3.5 py-2 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-[#16324F]">
+                  <FolderKanban className="h-4 w-4 text-[#159BD7]" />
+                  <span>
+                    Showing tasks for project:{' '}
+                    <strong className="text-[#0E76A8]">
+                      {projectMap.get(projectFilter)?.name || 'Selected Project'}
+                    </strong>{' '}
+                    ({filteredTasks.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {projectMap.get(projectFilter) && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => openCreateTask(projectMap.get(projectFilter))}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Task to Project
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => setProjectFilter('ALL')}>
+                    Show All Projects
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
               <thead className="bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                 <tr>
@@ -1133,6 +1238,7 @@ export default function DatasetProjectsTasksPanel({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
@@ -1571,16 +1677,45 @@ export default function DatasetProjectsTasksPanel({
               label="Category"
               required
               value={projectForm.category}
-              onChange={(e) => setProjectForm((p) => ({ ...p, category: e.target.value }))}
-              options={DATASET_CATEGORIES}
+              onChange={(e) => {
+                const nextCategory = e.target.value;
+                setProjectForm((p) => ({
+                  ...p,
+                  category: nextCategory,
+                  customCategory: nextCategory === OTHER_DATASET_CATEGORY ? p.customCategory : '',
+                }));
+              }}
+              options={DATASET_CATEGORY_OPTIONS}
             />
-            <FormSelect
-              label="Primary Language"
-              required
-              value={projectForm.language}
-              onChange={(e) => setProjectForm((p) => ({ ...p, language: e.target.value }))}
-              options={LANGUAGE_OPTIONS}
-            />
+            {projectForm.category === OTHER_DATASET_CATEGORY && (
+              <FormInput
+                label="Custom Category Name"
+                required
+                value={projectForm.customCategory}
+                onChange={(e) => setProjectForm((p) => ({ ...p, customCategory: e.target.value }))}
+                placeholder="Enter custom project category (e.g., Healthcare & Clinical AI)"
+              />
+            )}
+            <div className="sm:col-span-2">
+              <SearchableLanguageSelect
+                id="project-languages-multiselect"
+                label="Languages (India & Worldwide — Select Multiple)"
+                required
+                multiple
+                values={projectForm.languageCodes}
+                countryIso2="IN"
+                onChange={(codes) =>
+                  setProjectForm((p) => ({
+                    ...p,
+                    languageCodes: codes,
+                    language: formatProjectLanguagesString(codes),
+                  }))
+                }
+                placeholder="Search & select one or more languages..."
+                searchPlaceholder="Search language (English, Hindi, Tamil, Spanish, Arabic, Japanese)..."
+                helper="Search across all Indian and major worldwide languages. Select one or multiple languages."
+              />
+            </div>
             <FormInput
               label="Deadline (Optional)"
               type="date"
@@ -1748,39 +1883,211 @@ export default function DatasetProjectsTasksPanel({
         </form>
       </Modal>
 
-      {/* PROJECT DETAILS MODAL */}
+      {/* PROJECT DETAILS & RELATED TASKS MODAL */}
       <Modal
-        isOpen={Boolean(detailProject)}
+        isOpen={Boolean(activeDetailProject)}
         onClose={() => setDetailProject(null)}
-        title={detailProject ? detailProject.name : ''}
-        subtitle={detailProject ? `${OWNERSHIP_TYPE_META[resolveProjectOwnershipType(detailProject)]?.label} • ${detailProject.status}` : ''}
+        title={activeDetailProject ? activeDetailProject.name : ''}
+        subtitle={
+          activeDetailProject
+            ? `${OWNERSHIP_TYPE_META[resolveProjectOwnershipType(activeDetailProject)]?.label} • ${activeDetailProject.status} • ${detailProjectTasks.length} Task(s)`
+            : ''
+        }
+        size="xl"
       >
-        {detailProject && (
+        {activeDetailProject && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
-              <div><span className="text-[#64748B]">Category:</span> <strong className="block text-[#16324F]">{detailProject.category}</strong></div>
-              <div><span className="text-[#64748B]">Language:</span> <strong className="block text-[#16324F]">{detailProject.language}</strong></div>
-              <div><span className="text-[#64748B]">Owner (Admin-Only):</span> <strong className="block text-[#16324F]">{detailProject.ownerName || '—'} ({detailProject.ownerOrganization || '—'})</strong></div>
-              <div><span className="text-[#64748B]">Deadline:</span> <strong className="block text-[#16324F]">{detailProject.deadline || 'None'}</strong></div>
-              <div className="col-span-2"><span className="text-[#64748B]">Description:</span> <p className="mt-1 text-[#16324F]">{detailProject.description}</p></div>
-              <div className="col-span-2"><span className="text-[#64748B]">Instructions:</span> <p className="mt-1 whitespace-pre-line text-[#16324F]">{detailProject.instructions}</p></div>
-              {detailProject.generalGuidelines && (
-                <div className="col-span-2"><span className="text-[#64748B]">General Recording Guidelines:</span> <p className="mt-1 whitespace-pre-line text-[#16324F]">{detailProject.generalGuidelines}</p></div>
+            {/* Compact Project Metadata Strip */}
+            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-3.5 sm:grid-cols-4">
+              <div>
+                <span className="text-[11px] text-[#64748B]">Category</span>
+                <strong className="mt-0.5 block text-[#16324F]">{activeDetailProject.category}</strong>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#64748B]">Languages</span>
+                <strong className="mt-0.5 block text-[#16324F]">{activeDetailProject.language}</strong>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#64748B]">Owner (Admin-Only)</span>
+                <strong className="mt-0.5 block text-[#16324F]">
+                  {activeDetailProject.ownerName || '—'} ({activeDetailProject.ownerOrganization || '—'})
+                </strong>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#64748B]">Deadline</span>
+                <strong className="mt-0.5 block text-[#16324F]">{activeDetailProject.deadline || 'None'}</strong>
+              </div>
+            </div>
+
+            {/* Project's Related Tasks List */}
+            <div className="rounded-2xl border border-[#DCE5EE] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5EAF0] bg-[#F8FAFC] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-[#159BD7]" />
+                  <h3 className="font-bold text-[#16324F]">
+                    Project Tasks ({detailProjectTasks.length})
+                  </h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openProjectTasksTab(activeDetailProject)}
+                  >
+                    Open in Tasks Tab
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      const target = activeDetailProject;
+                      setDetailProject(null);
+                      openCreateTask(target);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Task
+                  </Button>
+                </div>
+              </div>
+
+              {detailProjectTasks.length === 0 ? (
+                <div className="px-4 py-8 text-center">
+                  <p className="font-semibold text-[#16324F]">
+                    No tasks created under &ldquo;{activeDetailProject.name}&rdquo; yet.
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#64748B]">
+                    Click <strong>Add Task</strong> to create the first recording task for this project.
+                  </p>
+                </div>
+              ) : (
+                <div className="max-h-[340px] divide-y divide-[#E5EAF0] overflow-y-auto">
+                  {detailProjectTasks.map((t) => {
+                    const taskAssigns = assignments.filter((a) => a.taskId === t.id);
+                    const subCount = taskAssigns.filter((a) => a.status === 'Submitted').length;
+                    const doneCount = taskAssigns.filter((a) => a.status === 'Completed').length;
+                    const revCount = taskAssigns.filter((a) => a.status === 'Revision Requested').length;
+                    const rejCount = taskAssigns.filter((a) => a.status === 'Rejected').length;
+                    const durMeta = resolveTaskRequiredDuration(t);
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex flex-col justify-between gap-3 px-4 py-3 transition-colors hover:bg-[#EAF7FF]/25 sm:flex-row sm:items-center"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-[#16324F]">{t.title}</span>
+                            <Badge
+                              variant={
+                                t.status === 'ACTIVE'
+                                  ? 'success'
+                                  : t.status === 'PAUSED'
+                                    ? 'warning'
+                                    : t.status === 'CLOSED'
+                                      ? 'danger'
+                                      : 'neutral'
+                              }
+                            >
+                              {t.status}
+                            </Badge>
+                          </div>
+                          {t.description && (
+                            <p className="line-clamp-2 text-[11px] text-[#475569]">{t.description}</p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#64748B]">
+                            <span>
+                              <strong className="text-[#16324F]">{t.language}</strong>
+                            </span>
+                            <span>
+                              Duration:{' '}
+                              {durMeta.isConfigured ? (
+                                <strong className="text-[#0E76A8]">
+                                  {formatConfiguredDurationLabel(durMeta.requiredDurationSeconds)}
+                                </strong>
+                              ) : (
+                                <span className="font-semibold text-amber-700">Unconfigured</span>
+                              )}
+                            </span>
+                            <span>
+                              {t.recordingRequirements?.resolution || '1080p'} •{' '}
+                              {t.recordingRequirements?.orientation || 'Landscape'}
+                            </span>
+                            <span>
+                              <strong className="text-[#159BD7]">{taskAssigns.length} assigned</strong> (
+                              {subCount} sub • {doneCount} done • {revCount} rev • {rejCount} rej)
+                            </span>
+                            {t.deadline && <span>Deadline: {t.deadline}</span>}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="cta"
+                            onClick={() => {
+                              setDetailProject(null);
+                              openAssignModal(t);
+                            }}
+                          >
+                            <UserPlus className="h-3.5 w-3.5" /> Assign
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setDetailProject(null);
+                              openEditTask(t);
+                            }}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          {t.status === 'ACTIVE' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleTaskStatus(t, 'PAUSED')}
+                            >
+                              Pause
+                            </Button>
+                          ) : t.status !== 'CLOSED' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleTaskStatus(t, 'ACTIVE')}
+                            >
+                              Activate
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
+
+            {/* Project Description & Instructions */}
+            <div className="space-y-2.5 rounded-2xl border border-[#E5EAF0] bg-[#F8FAFC] p-4">
+              <div>
+                <span className="font-semibold text-[#64748B]">Description:</span>
+                <p className="mt-0.5 text-[#16324F]">{activeDetailProject.description}</p>
+              </div>
+              <div>
+                <span className="font-semibold text-[#64748B]">Project Instructions:</span>
+                <p className="mt-0.5 whitespace-pre-line text-[#16324F]">{activeDetailProject.instructions}</p>
+              </div>
+              {activeDetailProject.generalGuidelines && (
+                <div>
+                  <span className="font-semibold text-[#64748B]">General Recording Guidelines:</span>
+                  <p className="mt-0.5 whitespace-pre-line text-[#16324F]">
+                    {activeDetailProject.generalGuidelines}
+                  </p>
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end gap-2">
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  const target = detailProject;
-                  setDetailProject(null);
-                  openCreateTask(target);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Task Under Project
+              <Button size="sm" variant="outline" onClick={() => setDetailProject(null)}>
+                Close
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setDetailProject(null)}>Close</Button>
             </div>
           </div>
         )}
@@ -1809,10 +2116,14 @@ export default function DatasetProjectsTasksPanel({
               value={taskForm.projectId}
               onChange={(e) => {
                 const proj = projectMap.get(e.target.value);
+                const inheritedCodes = proj?.language
+                  ? parseProjectLanguageCodes(proj.language)
+                  : taskForm.languageCodes;
                 setTaskForm((prev) => ({
                   ...prev,
                   projectId: e.target.value,
-                  language: proj?.language || prev.language,
+                  languageCodes: inheritedCodes,
+                  language: formatProjectLanguagesString(inheritedCodes) || proj?.language || prev.language,
                   deadline: proj?.deadline || prev.deadline,
                   instructions: prev.instructions || proj?.instructions || '',
                   recordingRequirements: {
@@ -1834,13 +2145,25 @@ export default function DatasetProjectsTasksPanel({
               onChange={(e) => setTaskForm((t) => ({ ...t, title: e.target.value }))}
               placeholder="e.g., Record 15-min Kitchen Dish Sorting POV"
             />
-            <FormSelect
-              label="Task Language"
-              required
-              value={taskForm.language}
-              onChange={(e) => setTaskForm((t) => ({ ...t, language: e.target.value }))}
-              options={LANGUAGE_OPTIONS}
-            />
+            <div className="sm:col-span-2">
+              <SearchableLanguageSelect
+                id="task-languages-multiselect"
+                label="Task Languages (India & Worldwide — Select Multiple)"
+                required
+                multiple
+                values={taskForm.languageCodes}
+                countryIso2="IN"
+                onChange={(codes) =>
+                  setTaskForm((t) => ({
+                    ...t,
+                    languageCodes: codes,
+                    language: formatProjectLanguagesString(codes),
+                  }))
+                }
+                placeholder="Search & select task languages..."
+                searchPlaceholder="Search language (English, Hindi, Marathi, Spanish, French, Arabic)..."
+              />
+            </div>
             <FormInput
               label="Required Recording Duration (Minutes)"
               type="number"
@@ -2079,7 +2402,7 @@ export default function DatasetProjectsTasksPanel({
         isOpen={assignModalOpen}
         onClose={() => !busy && setAssignModalOpen(false)}
         title="Assign Candidate to Recording Task"
-        subtitle="Candidate will see sanitized task instructions and requirements immediately under My Recording Tasks."
+        subtitle="Candidate will see sanitized task instructions and requirements immediately under My Projects."
       >
         <form onSubmit={handleAssignSubmit} className="space-y-4 text-xs">
           {modalError && (

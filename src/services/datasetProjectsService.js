@@ -28,6 +28,10 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { logPlatformActivity } from './superAdminService';
+import {
+  CANDIDATE_PORTAL_LANGUAGES,
+  PORTAL_LANGUAGE_BY_CODE,
+} from '../i18n/portalLanguages';
 
 export const PROJECT_OWNERSHIP_TYPES = [
   'FUTUREZAR_OWNED_DATASET',
@@ -72,6 +76,73 @@ export const DATASET_CATEGORIES = [
   'Multilingual Speech & Audio',
   'General Real-World AI',
 ];
+
+export const OTHER_DATASET_CATEGORY = 'Other';
+export const DATASET_CATEGORY_OPTIONS = [...DATASET_CATEGORIES, OTHER_DATASET_CATEGORY];
+
+/**
+ * Resolves the effective category name for a project (supporting "Other" + custom user text).
+ */
+export function resolveDatasetProjectCategory(category, customCategory = '') {
+  const selected = String(category || '').trim();
+  if (selected === OTHER_DATASET_CATEGORY) {
+    return String(customCategory || '').trim();
+  }
+  return selected;
+}
+
+/**
+ * Parses a saved project/task `language` string (e.g., "English", "Hindi, Spanish",
+ * "Manipuri (Meitei)") or array into deduplicated portal language codes from the
+ * India + Worldwide registry (`CANDIDATE_PORTAL_LANGUAGES`).
+ */
+export function parseProjectLanguageCodes(rawLanguage) {
+  const tokens = Array.isArray(rawLanguage)
+    ? rawLanguage.map((v) => String(v || '').trim()).filter(Boolean)
+    : String(rawLanguage || '')
+        .split(/[,;|]+/)
+        .map((v) => v.trim())
+        .filter(Boolean);
+
+  const seen = new Set();
+  const codes = [];
+
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    let match = PORTAL_LANGUAGE_BY_CODE[lower];
+    if (!match) {
+      match = CANDIDATE_PORTAL_LANGUAGES.find(
+        (lang) =>
+          lang.name.toLowerCase() === lower ||
+          lang.nativeName.toLowerCase() === lower ||
+          lower.startsWith(`${lang.name.toLowerCase()} (`)
+      );
+    }
+    if (match && !seen.has(match.code)) {
+      seen.add(match.code);
+      codes.push(match.code);
+    }
+  }
+
+  return codes.length > 0 ? codes : ['en'];
+}
+
+/**
+ * Converts selected portal language codes (India + Worldwide) into a clean comma-separated
+ * display string (e.g., "English, Hindi, Spanish") compatible with Firestore rules & UI cards.
+ */
+export function formatProjectLanguagesString(codes = []) {
+  const seen = new Set();
+  const names = [];
+  for (const code of Array.isArray(codes) ? codes : []) {
+    const meta = PORTAL_LANGUAGE_BY_CODE[String(code || '').trim().toLowerCase()];
+    if (meta && !seen.has(meta.code)) {
+      seen.add(meta.code);
+      names.push(meta.name);
+    }
+  }
+  return names.join(', ');
+}
 
 export const VIDEO_RESOLUTIONS = ['720p HD', '1080p Full HD', '4K UHD', 'Audio Only'];
 export const VIDEO_ORIENTATIONS = ['Landscape (16:9)', 'Portrait (9:16)', 'POV / Wearable', 'Any'];

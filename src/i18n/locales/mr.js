@@ -3,12 +3,12 @@ const mr = {
   navSectionTitle: 'उमेदवार पोर्टल',
   navDashboard: 'डॅशबोर्ड',
   navRecordingApp: 'रेकॉर्डिंग अ‍ॅप आणि सूचना',
-  navRecordingTasks: 'माझी रेकॉर्डिंग कामे',
+  navRecordingTasks: 'माझे प्रोजेक्ट्स',
   navReports: 'अहवाल',
   navWallet: 'वॉलेट',
   navProfile: 'माझे प्रोफाइल',
   menuMyProfile: 'माझे प्रोफाइल',
-  menuMyTasks: 'माझी रेकॉर्डिंग कामे',
+  menuMyTasks: 'माझे प्रोजेक्ट्स',
   menuRecordingGuides: 'रेकॉर्डिंग अ‍ॅप व मार्गदर्शिका',
   menuWalletWithdrawals: 'वॉलेट व पैसे काढणे',
   menuWorkReports: 'कामाचे अहवाल',
@@ -79,7 +79,7 @@ const mr = {
   welcomeUser: 'स्वागत आहे, {{name}}',
   overviewSubtitle:
     'तुमचा रिअल-टाइम FutureZar डॅशबोर्ड — कामाचे अहवाल, वॉलेट पेमेंट्स, रेकॉर्डिंग कामे आणि प्रशिक्षण मार्गदर्शिका आपोआप अपडेट होतात.',
-  btnOpenRecordingTasks: 'माझी रेकॉर्डिंग कामे उघडा',
+  btnOpenRecordingTasks: 'माझे प्रोजेक्ट्स उघडा',
   btnViewReports: 'कामाचे अहवाल पहा',
   btnOpenWallet: 'वॉलेट उघडा',
   btnUpdateProfile: 'प्रोफाइल अपडेट करा',
@@ -96,7 +96,7 @@ const mr = {
   recordingAppCardSubtitle: 'तुमच्या नोंदणीकृत डिव्हाइससाठी डाउनलोड सूचना आणि मार्गदर्शिका.',
   openGuides: 'मार्गदर्शिका उघडा',
 
-  tasksHeroBadge: 'माझी रेकॉर्डिंग कामे',
+  tasksHeroBadge: 'माझे प्रोजेक्ट्स',
   tasksProjectsHeading: 'नेमून दिलेले डेटासेट प्रकल्प',
   tasksProjectsSubtitle:
     'मार्गदर्शक तत्त्वे पाहण्यासाठी, नेमलेली रेकॉर्डिंग कामे उघडण्यासाठी आणि रेकॉर्डिंग सबमिट करण्यासाठी प्रकल्प निवडा.',

@@ -3,12 +3,12 @@ const te = {
   navSectionTitle: 'అభ్యర్థి పోర్టల్',
   navDashboard: 'డ్యాష్‌బోర్డ్',
   navRecordingApp: 'రికార్డింగ్ యాప్ & సూచనలు',
-  navRecordingTasks: 'నా రికార్డింగ్ పనులు',
+  navRecordingTasks: 'నా ప్రాజెక్టులు',
   navReports: 'నివేదికలు',
   navWallet: 'వాలెట్',
   navProfile: 'నా ప్రొఫైల్',
   menuMyProfile: 'నా ప్రొఫైల్',
-  menuMyTasks: 'నా రికార్డింగ్ పనులు',
+  menuMyTasks: 'నా ప్రాజెక్టులు',
   menuRecordingGuides: 'రికార్డింగ్ యాప్ & గైడ్‌లు',
   menuWalletWithdrawals: 'వాలెట్ & ఉపసంహరణలు',
   menuWorkReports: 'పని నివేదికలు',
@@ -30,7 +30,7 @@ const te = {
   welcomeUser: 'స్వాగతం, {{name}}',
   overviewSubtitle:
     'మీ రియల్-టైమ్ FutureZar డ్యాష్‌బోర్డ్ — పని నివేదికలు, వాలెట్ చెల్లింపులు, రికార్డింగ్ పనులు మరియు శిక్షణ గైడ్‌లు స్వయంచాలకంగా అప్‌డేట్ అవుతాయి.',
-  btnOpenRecordingTasks: 'నా రికార్డింగ్ పనులు తెరవండి',
+  btnOpenRecordingTasks: 'నా ప్రాజెక్టులు తెరవండి',
   btnViewReports: 'పని నివేదికలు చూడండి',
   btnOpenWallet: 'వాలెట్ తెరవండి',
   btnUpdateProfile: 'ప్రొఫైల్ అప్‌డేట్ చేయండి',
@@ -47,7 +47,7 @@ const te = {
   recordingAppCardSubtitle: 'మీ రిజిస్టర్డ్ పరికరానికి డౌన్‌లోడ్ సూచనలు మరియు గైడ్‌లు.',
   openGuides: 'గైడ్‌లు తెరవండి',
 
-  tasksHeroBadge: 'నా రికార్డింగ్ పనులు',
+  tasksHeroBadge: 'నా ప్రాజెక్టులు',
   tasksProjectsHeading: 'కేటాయించిన డేటాసెట్ ప్రాజెక్టులు',
   tasksProjectsSubtitle:
     'మార్గదర్శకాలు చూడటానికి, కేటాయించిన రికార్డింగ్ పనులు తెరవడానికి మరియు వీడియోలు సమర్పించడానికి ప్రాజెక్ట్ ఎంచుకోండి.',

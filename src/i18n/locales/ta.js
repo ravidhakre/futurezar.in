@@ -3,12 +3,12 @@ const ta = {
   navSectionTitle: 'வேட்பாளர் போர்டல்',
   navDashboard: 'டாஷ்போர்டு',
   navRecordingApp: 'பதிவு செயலி & வழிமுறைகள்',
-  navRecordingTasks: 'எனது பதிவுப் பணிகள்',
+  navRecordingTasks: 'எனது திட்டங்கள்',
   navReports: 'அறிக்கைகள்',
   navWallet: 'வாலட்',
   navProfile: 'எனது சுயவிவரம்',
   menuMyProfile: 'எனது சுயவிவரம்',
-  menuMyTasks: 'எனது பதிவுப் பணிகள்',
+  menuMyTasks: 'எனது திட்டங்கள்',
   menuRecordingGuides: 'பதிவு செயலி & வழிகாட்டிகள்',
   menuWalletWithdrawals: 'வாலட் & பணம் எடுத்தல்',
   menuWorkReports: 'பணி அறிக்கைகள்',
@@ -79,7 +79,7 @@ const ta = {
   welcomeUser: 'வரவேற்கிறோம், {{name}}',
   overviewSubtitle:
     'உங்கள் நேரடி FutureZar டாஷ்போர்டு — பணி அறிக்கைகள், வாலட் கொடுப்பனவுகள், பதிவுப் பணிகள் மற்றும் பயிற்சி வழிகாட்டிகள் தானாகப் புதுப்பிக்கப்படும்.',
-  btnOpenRecordingTasks: 'எனது பதிவுப் பணிகளைத் திற',
+  btnOpenRecordingTasks: 'எனது திட்டங்களைத் திற',
   btnViewReports: 'பணி அறிக்கைகளைப் பார்',
   btnOpenWallet: 'வாலட்டைத் திற',
   btnUpdateProfile: 'சுயவிவரத்தைப் புதுப்பி',
@@ -96,7 +96,7 @@ const ta = {
   recordingAppCardSubtitle: 'உங்கள் பதிவு செய்யப்பட்ட சாதனத்திற்கான பதிவிறக்க வழிமுறைகள் மற்றும் வழிகாட்டிகள்.',
   openGuides: 'வழிகாட்டிகளைத் திற',
 
-  tasksHeroBadge: 'எனது பதிவுப் பணிகள்',
+  tasksHeroBadge: 'எனது திட்டங்கள்',
   tasksProjectsHeading: 'ஒதுக்கப்பட்ட தரவுத்தொகுப்பு திட்டங்கள்',
   tasksProjectsSubtitle:
     'வழிமுறைகளைப் பார்க்க, ஒதுக்கப்பட்ட பதிவுப் பணிகளைத் திறக்க மற்றும் வீடியோ சமர்ப்பிக்க ஒரு திட்டத்தைத் தேர்ந்தெடுக்கவும்.',

@@ -3,12 +3,12 @@ const bn = {
   navSectionTitle: 'প্রার্থী পোর্টাল',
   navDashboard: 'ড্যাশবোর্ড',
   navRecordingApp: 'রেকর্ডিং অ্যাপ ও নির্দেশিকা',
-  navRecordingTasks: 'আমার রেকর্ডিং কাজ',
+  navRecordingTasks: 'আমার প্রজেক্টস',
   navReports: 'রিপোর্ট',
   navWallet: 'ওয়ালেট',
   navProfile: 'আমার প্রোফাইল',
   menuMyProfile: 'আমার প্রোফাইল',
-  menuMyTasks: 'আমার রেকর্ডিং কাজ',
+  menuMyTasks: 'আমার প্রজেক্টস',
   menuRecordingGuides: 'রেকর্ডিং অ্যাপ ও গাইড',
   menuWalletWithdrawals: 'ওয়ালেট ও টাকা উত্তোলন',
   menuWorkReports: 'কাজের রিপোর্ট',
@@ -79,7 +79,7 @@ const bn = {
   welcomeUser: 'স্বাগতম, {{name}}',
   overviewSubtitle:
     'আপনার রিয়েল-টাইম FutureZar ড্যাশবোর্ড — কাজের রিপোর্ট, ওয়ালেট পেমেন্ট, রেকর্ডিং কাজ এবং প্রশিক্ষণ গাইড স্বয়ংক্রিয়ভাবে আপডেট হয়।',
-  btnOpenRecordingTasks: 'আমার রেকর্ডিং কাজ খুলুন',
+  btnOpenRecordingTasks: 'আমার প্রজেক্টস খুলুন',
   btnViewReports: 'কাজের রিপোর্ট দেখুন',
   btnOpenWallet: 'ওয়ালেট খুলুন',
   btnUpdateProfile: 'প্রোফাইল আপডেট করুন',
@@ -96,7 +96,7 @@ const bn = {
   recordingAppCardSubtitle: 'আপনার নিবন্ধিত ডিভাইসের জন্য ডাউনলোড নির্দেশিকা ও গাইড।',
   openGuides: 'গাইড খুলুন',
 
-  tasksHeroBadge: 'আমার রেকর্ডিং কাজ',
+  tasksHeroBadge: 'আমার প্রজেক্টস',
   tasksProjectsHeading: 'নির্ধারিত ডেটাসেট প্রজেক্ট',
   tasksProjectsSubtitle:
     'নির্দেশিকা দেখতে, নির্ধারিত রেকর্ডিং কাজ খুলতে এবং আপনার রেকর্ডিং জমা দিতে একটি প্রজেক্ট নির্বাচন করুন।',

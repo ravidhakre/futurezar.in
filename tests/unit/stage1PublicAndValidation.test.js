@@ -227,13 +227,17 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     expect(howItWorksSrc).not.toContain('/vendor/dashboard');
   });
 
-  it('provides country-dependent state lists for all 45 countries and wires Country + State selection in Candidate & Vendor registration', () => {
-    expect(COUNTRIES.length).toBeGreaterThanOrEqual(45);
-    for (const c of COUNTRIES) {
-      const states = getStatesForCountry(c.iso2);
-      expect(states.length, `Missing states list for ${c.iso2} (${c.name})`).toBeGreaterThanOrEqual(4);
+  it('provides full world countries, curated country-dependent state lists (including all 36 Indian states & UTs), and wires Country + State selection in Candidate & Vendor registration', () => {
+    expect(COUNTRIES.length).toBeGreaterThanOrEqual(200);
+    const curatedCore = ['IN', 'US', 'GB', 'AE', 'CA', 'AU', 'DE', 'FR', 'JP', 'BR', 'SG', 'SA'];
+    for (const iso2 of curatedCore) {
+      const states = getStatesForCountry(iso2);
+      expect(states.length, `Missing states list for ${iso2}`).toBeGreaterThanOrEqual(4);
     }
+    expect(getStatesForCountry('IN').length).toBeGreaterThanOrEqual(36);
     expect(getStatesForCountry('IN')).toContain('Maharashtra');
+    expect(getStatesForCountry('IN')).toContain('Ladakh (UT)');
+    expect(getStatesForCountry('IN')).toContain('Puducherry (UT)');
     expect(getStatesForCountry('US')).toContain('California');
     expect(getStatesForCountry('AE')).toContain('Dubai');
     expect(getStatesForCountry('GB')).toContain('Scotland');
