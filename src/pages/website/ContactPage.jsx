@@ -11,6 +11,7 @@ import {
   Loader2,
   Mail,
   MapPin,
+  Phone,
   Send,
   ShieldCheck,
   Sparkles,
@@ -21,7 +22,7 @@ import InternationalPhoneInput from '../../components/common/InternationalPhoneI
 import { DEFAULT_COUNTRY_ISO2 } from '../../data/countries';
 import { validateInternationalMobile } from '../../utils/phoneValidation';
 import { runValidators, validateEmail, validateRequired } from '../../utils/validation';
-import { PUBLIC_CONTACT_EMAIL } from '../../config/publicSiteConfig';
+import { PUBLIC_CONTACT_EMAIL, PUBLIC_CONTACT_PHONE } from '../../config/publicSiteConfig';
 import {
   requestContactEmailOtp,
   submitPublicContactInquiry,
@@ -377,6 +378,24 @@ export default function ContactPage() {
             <div className="rounded-2xl border border-[#E5EAF0] bg-white p-6 shadow-card">
               <h2 className="font-display text-xl font-bold text-[#16324F]">Communication Channels</h2>
               <div className="mt-5 space-y-4 text-sm">
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
+                    <Phone className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#16324F]">Contact Number (Toll-Free)</div>
+                    <a
+                      href={`tel:${PUBLIC_CONTACT_PHONE}`}
+                      className="font-semibold text-[#159BD7] hover:underline"
+                    >
+                      {PUBLIC_CONTACT_PHONE}
+                    </a>
+                    <div className="mt-0.5 text-xs text-[#64748B]">
+                      Direct Helpline for Sales, Candidate &amp; Partner Support
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex items-start gap-3.5">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF7FF] text-[#159BD7]">
                     <Mail className="h-5 w-5" />

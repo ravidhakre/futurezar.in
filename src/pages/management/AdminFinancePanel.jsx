@@ -267,7 +267,7 @@ export default function AdminFinancePanel({ onNotify }) {
         <KpiCard
           label="Pending Withdrawals"
           value={withdrawals.filter((w) => w.status === 'REQUESTED' || w.status === 'APPROVED').length}
-          subtitle="Min ₹500 • Atomic hold"
+          subtitle="Min ₹1,000 • Atomic hold"
           tone="orange"
           icon={IndianRupee}
         />

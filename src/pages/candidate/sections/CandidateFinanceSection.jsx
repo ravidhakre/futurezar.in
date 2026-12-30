@@ -277,7 +277,7 @@ export function CandidateWithdrawalsSection({
             <div>
               <h2 className="font-display text-lg font-bold text-[#16324F]">New Withdrawal Request</h2>
               <p className="text-xs text-[#64748B]">
-                Destination: {bankUpi.bankName} ({bankUpi.maskedAccountNumber}) • Minimum ₹500
+                Destination: {bankUpi.bankName} ({bankUpi.maskedAccountNumber}) • Minimum ₹1,000
               </p>
             </div>
             <Badge variant="sky">Available: {formatCurrency(metrics.availableWalletBalance)}</Badge>
@@ -287,12 +287,12 @@ export function CandidateWithdrawalsSection({
             <FormInput
               label="Withdrawal Amount (₹)"
               type="number"
-              min="500"
+              min="1000"
               max={metrics.availableWalletBalance}
               required
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="Enter amount (min ₹500)"
+              placeholder="Enter amount (min ₹1,000)"
             />
             {error && (
               <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">

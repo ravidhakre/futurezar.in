@@ -71,7 +71,7 @@ export default function TrainingProjectsInfoPage() {
                 'Access to project-specific instructions, SOP tutorials, and device-bound Capture App.',
                 'Transparent project hourly rate snapshots locked before work begins.',
                 'Daily provisional reporting separate from authoritative weekly final approvals.',
-                'Verified wallet ledger with withdrawal requests starting at ₹500.',
+                'Verified wallet ledger with withdrawal requests starting at ₹1,000.',
               ].map((item) => (
                 <li key={item} className="flex items-start gap-2">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#159BD7]" />

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Facebook, Globe, Instagram, Linkedin, Mail, MapPin, Youtube } from 'lucide-react';
+import { Facebook, Globe, Instagram, Linkedin, Mail, MapPin, Phone, Youtube } from 'lucide-react';
 import Logo from '../common/Logo';
 import {
   PUBLIC_SITE_CONFIG,
@@ -63,15 +63,14 @@ export default function Footer() {
             </p>
             <div className="mt-5 space-y-2.5 text-xs text-slate-300">
               <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 shrink-0 text-[#159BD7]" />
+                <Phone className="h-4 w-4 shrink-0 text-[#159BD7]" />
                 <a
-                  href={PUBLIC_SITE_CONFIG.websiteUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="transition-colors hover:text-[#159BD7]"
+                  href={`tel:${PUBLIC_SITE_CONFIG.contactPhone}`}
+                  className="font-semibold text-white transition-colors hover:text-[#159BD7]"
                 >
-                  {PUBLIC_SITE_CONFIG.websiteUrl}
+                  {PUBLIC_SITE_CONFIG.contactPhone}
                 </a>
+                <span className="text-[11px] text-slate-400">(Toll-Free)</span>
               </div>
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-[#159BD7]" />

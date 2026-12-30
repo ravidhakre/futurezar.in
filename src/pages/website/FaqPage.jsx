@@ -29,7 +29,7 @@ const PLATFORM_FAQS = [
   },
   {
     question: 'What is the minimum withdrawal amount?',
-    answer: 'Once your KYC and Bank/UPI verification are approved and you have verified available wallet balance, you can submit withdrawal requests starting from ₹500.',
+    answer: 'Once your KYC and Bank/UPI verification are approved and you have verified available wallet balance, you can submit withdrawal requests starting from ₹1,000.',
   },
 ];
 

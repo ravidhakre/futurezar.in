@@ -11,6 +11,7 @@ import {
 import { validateInternationalMobile } from '../../src/utils/phoneValidation';
 import {
   PUBLIC_CONTACT_EMAIL,
+  PUBLIC_CONTACT_PHONE,
   PUBLIC_SITE_CONFIG,
   PUBLIC_SOCIAL_PLATFORMS,
   resolveConfiguredSocialUrl,
@@ -186,7 +187,13 @@ describe('Stage 1 — Public Website Enhancements (Pricing, Footer, Email Privac
     expect(resolveConfiguredSocialUrl('javascript:alert(1)')).toBe('');
 
     const footerSrc = readSrc('src/components/layout/Footer.jsx');
+    const contactSrc = readSrc('src/pages/website/ContactPage.jsx');
+    expect(PUBLIC_CONTACT_PHONE).toBe('18008901711');
+    expect(PUBLIC_SITE_CONFIG.contactPhone).toBe('18008901711');
     expect(footerSrc).toContain('PUBLIC_SITE_CONFIG');
+    expect(footerSrc).toContain('PUBLIC_SITE_CONFIG.contactPhone');
+    expect(footerSrc).not.toContain('PUBLIC_SITE_CONFIG.websiteUrl');
+    expect(contactSrc).toContain('PUBLIC_CONTACT_PHONE');
     expect(footerSrc).toContain('Instagram');
     expect(footerSrc).toContain('Facebook');
     expect(footerSrc).toContain('XBrandIcon');

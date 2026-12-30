@@ -8,6 +8,7 @@
  */
 
 export const PUBLIC_CONTACT_EMAIL = 'contact@futurezar.ai';
+export const PUBLIC_CONTACT_PHONE = '18008901711';
 export const PUBLIC_WEBSITE_URL = 'https://www.futurezar.ai';
 
 export const PUBLIC_SOCIAL_PLATFORMS = [
@@ -40,6 +41,7 @@ export const PUBLIC_SOCIAL_PLATFORMS = [
 
 export const PUBLIC_SITE_CONFIG = {
   contactEmail: PUBLIC_CONTACT_EMAIL,
+  contactPhone: PUBLIC_CONTACT_PHONE,
   websiteUrl: PUBLIC_WEBSITE_URL,
   socialPlatforms: PUBLIC_SOCIAL_PLATFORMS,
 };
