@@ -32,8 +32,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useCandidateLanguage } from '../../context/CandidateLanguageContext';
 import { mapAuthError } from '../../lib/firebaseAuth';
 import { INDIAN_STATES, INDUSTRIES } from '../../data/mock/websiteData';
-import { COUNTRIES, DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
-import { getStatesForCountry } from '../../data/countryStates';
+import { COUNTRIES, DEFAULT_COUNTRY_ISO2, OTHER_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { OTHER_STATE_OPTION, getStatesForCountry } from '../../data/countryStates';
 import {
   DEFAULT_PORTAL_LANGUAGE,
   formatLanguageOptionLabel,
@@ -113,10 +113,12 @@ const INITIAL_CANDIDATE = {
   email: '',
   countryCode: DEFAULT_COUNTRY_ISO2,
   locationCountryCode: DEFAULT_COUNTRY_ISO2,
+  customCountry: '',
   nationalMobile: '',
   password: '',
   confirmPassword: '',
   state: '',
+  customState: '',
   city: '',
   pinCode: '',
   education: '',
@@ -124,6 +126,7 @@ const INITIAL_CANDIDATE = {
   preferredIndustry: '',
   customIndustry: '',
   preferredLanguage: DEFAULT_PORTAL_LANGUAGE,
+  knownLanguages: [DEFAULT_PORTAL_LANGUAGE],
   terms: false,
   recordingDevice: {
     deviceCategory: '',
@@ -141,10 +144,14 @@ export default function CandidateRegistrationForm() {
   const { language, dir, t, setLanguage } = useCandidateLanguage();
 
   const [step, setStep] = useState(1);
-  const [form, setForm] = useState(() => ({
-    ...INITIAL_CANDIDATE,
-    preferredLanguage: normalizePortalLanguageCode(language || DEFAULT_PORTAL_LANGUAGE),
-  }));
+  const [form, setForm] = useState(() => {
+    const initLang = normalizePortalLanguageCode(language || DEFAULT_PORTAL_LANGUAGE);
+    return {
+      ...INITIAL_CANDIDATE,
+      preferredLanguage: initLang,
+      knownLanguages: [initLang],
+    };
+  });
   const [locationCountryOverridden, setLocationCountryOverridden] = useState(false);
   const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
@@ -177,18 +184,26 @@ export default function CandidateRegistrationForm() {
     () => getCountryByIso2(form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
     [form.countryCode]
   );
+  const isOtherLocationCountry = form.locationCountryCode === OTHER_COUNTRY_ISO2;
   const selectedLocationCountry = useMemo(
-    () => getCountryByIso2(form.locationCountryCode || form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
-    [form.locationCountryCode, form.countryCode]
+    () =>
+      isOtherLocationCountry
+        ? { iso2: OTHER_COUNTRY_ISO2, name: form.customCountry.trim() || 'Other', flag: '🌐' }
+        : getCountryByIso2(form.locationCountryCode || form.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
+    [isOtherLocationCountry, form.customCountry, form.locationCountryCode, form.countryCode]
   );
-  const isIndiaLocation = selectedLocationCountry.iso2 === 'IN';
+  const isIndiaLocation = !isOtherLocationCountry && selectedLocationCountry.iso2 === 'IN';
+  const isOtherStateSelected = form.state === OTHER_STATE_OPTION;
   const countrySelectOptions = useMemo(
-    () => COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+    () => [
+      ...COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+      { value: OTHER_COUNTRY_ISO2, label: '🌐 Other (Enter Manually)' },
+    ],
     []
   );
   const availableLocationStates = useMemo(
-    () => getStatesForCountry(selectedLocationCountry.iso2),
-    [selectedLocationCountry.iso2]
+    () => (isOtherLocationCountry ? [] : getStatesForCountry(selectedLocationCountry.iso2)),
+    [isOtherLocationCountry, selectedLocationCountry.iso2]
   );
 
   const { recordingDevice } = form;
@@ -323,12 +338,16 @@ export default function CandidateRegistrationForm() {
       return {
         ...prev,
         locationCountryCode: iso2,
+        customCountry: iso2 === OTHER_COUNTRY_ISO2 ? prev.customCountry : '',
         state: changed ? '' : prev.state,
+        customState: changed ? '' : prev.customState,
         pinCode: changed ? '' : prev.pinCode,
       };
     });
     clearError('locationCountryCode');
+    clearError('customCountry');
     clearError('state');
+    clearError('customState');
     clearError('pinCode');
   };
 
@@ -386,11 +405,12 @@ export default function CandidateRegistrationForm() {
     });
   };
 
-  const handlePreferredLanguageChange = (code) => {
-    const normalized = normalizePortalLanguageCode(code);
-    handleFieldChange('preferredLanguage', normalized);
-    // Immediately switch entire registration portal UI and persist to localStorage
-    setLanguage(normalized, null);
+  const handleKnownLanguagesChange = (codes) => {
+    const clean = Array.isArray(codes)
+      ? Array.from(new Set(codes.map((c) => normalizePortalLanguageCode(c)))).slice(0, 30)
+      : [];
+    setForm((prev) => ({ ...prev, knownLanguages: clean }));
+    clearError('knownLanguages');
   };
 
   // Primary Device Category: mutually exclusive 'Smartphone' vs 'Other'
@@ -556,6 +576,10 @@ export default function CandidateRegistrationForm() {
         email: validateEmail(form.email, t),
         password: validateStrongPassword(form.password, t),
         confirmPassword: validateConfirmPassword(form.password, form.confirmPassword, t),
+        knownLanguages:
+          Array.isArray(form.knownLanguages) && form.knownLanguages.length > 0
+            ? ''
+            : t('regKnownLanguagesError'),
       });
     }
     if (targetStep === 2) {
@@ -567,8 +591,14 @@ export default function CandidateRegistrationForm() {
             ? ''
             : 'Enter a valid postal code.';
       return runValidators({
-        locationCountryCode: validateRequired(selectedLocationCountry?.iso2, 'Country', t),
+        locationCountryCode: validateRequired(form.locationCountryCode, 'Country', t),
+        customCountry: isOtherLocationCountry
+          ? validateRequired(form.customCountry, 'Country Name', t)
+          : '',
         state: validateRequired(form.state, t('regStateLabel'), t),
+        customState: isOtherStateSelected
+          ? validateRequired(form.customState, 'State / Region Name', t)
+          : '',
         city: validateRequired(form.city, t('regCityLabel'), t),
         pinCode: postalValidation,
       });
@@ -726,14 +756,18 @@ export default function CandidateRegistrationForm() {
       email: form.email.trim(),
       // Store country, dialCode, nationalMobile & normalized E.164 separately,
       // plus mobile set to E.164 for full international display & backward compatibility.
-      country: locationCountryMeta?.name || 'India',
-      locationCountryCode: locationCountryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
+      country: isOtherLocationCountry
+        ? form.customCountry.trim()
+        : locationCountryMeta?.name || 'India',
+      locationCountryCode: isOtherLocationCountry
+        ? OTHER_COUNTRY_ISO2
+        : locationCountryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
       countryCode: countryMeta?.iso2 || DEFAULT_COUNTRY_ISO2,
       dialCode: phoneCheck.dialCode || countryMeta?.dialCode || '+91',
       nationalMobile: phoneCheck.nationalNumber || form.nationalMobile.trim(),
       mobileE164: phoneCheck.e164 || `${countryMeta?.dialCode || '+91'}${form.nationalMobile.replace(/\D/g, '')}`,
       mobile: phoneCheck.e164 || form.nationalMobile.trim(),
-      state: form.state.trim(),
+      state: isOtherStateSelected ? form.customState.trim() : form.state.trim(),
       city: form.city.trim(),
       pinCode: form.pinCode.trim(),
       education: form.education,
@@ -741,6 +775,10 @@ export default function CandidateRegistrationForm() {
       preferredIndustry: form.preferredIndustry,
       customIndustry: isCustomIndustrySelected ? form.customIndustry.trim() : '',
       preferredLanguage: normalizePortalLanguageCode(form.preferredLanguage),
+      knownLanguages:
+        Array.isArray(form.knownLanguages) && form.knownLanguages.length > 0
+          ? form.knownLanguages.map((c) => normalizePortalLanguageCode(c))
+          : [normalizePortalLanguageCode(form.preferredLanguage)],
       termsAccepted: form.terms,
       recordingDevice: normalizedDevice,
     };
@@ -871,7 +909,7 @@ export default function CandidateRegistrationForm() {
   }
 
   return (
-    <div dir={dir} className="fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl">
+    <div dir={dir} className="fz-auth-glass-card mx-auto w-full max-w-3xl rounded-3xl">
       <GuidedStepHeader
         badge={t('regWizardBadge')}
         title={t('regWizardTitle')}
@@ -959,13 +997,17 @@ export default function CandidateRegistrationForm() {
               />
 
               <SearchableLanguageSelect
-                id="cand-preferred-language"
-                label={t('regPreferredLanguageLabel')}
-                helper={t('regPreferredLanguageHelper')}
+                id="cand-known-languages"
+                multiple
+                required
+                label={t('regKnownLanguagesLabel')}
+                helper={t('regKnownLanguagesHelper')}
+                placeholder={t('regKnownLanguagesPlaceholder')}
                 className="sm:col-span-2"
                 countryIso2={form.countryCode}
-                value={form.preferredLanguage}
-                onChange={handlePreferredLanguageChange}
+                values={form.knownLanguages}
+                onChange={handleKnownLanguagesChange}
+                error={errors.knownLanguages}
               />
             </div>
           </div>
@@ -985,12 +1027,24 @@ export default function CandidateRegistrationForm() {
                 label="Country"
                 required
                 options={countrySelectOptions}
-                value={selectedLocationCountry.iso2}
+                value={form.locationCountryCode}
                 onChange={handleLocationCountryChange}
                 placeholder="Select country"
-                searchPlaceholder="Search country (India, USA, UK, UAE...)"
+                searchPlaceholder="Search any country (India, USA, UK, UAE...)"
                 error={errors.locationCountryCode}
               />
+
+              {isOtherLocationCountry && (
+                <FormInput
+                  id="cand-custom-country"
+                  label="Enter Country Name"
+                  required
+                  value={form.customCountry}
+                  onChange={(e) => handleFieldChange('customCountry', e.target.value)}
+                  error={errors.customCountry}
+                  placeholder="Type your country name"
+                />
+              )}
 
               {availableLocationStates.length > 0 ? (
                 <SearchableSelect
@@ -999,7 +1053,12 @@ export default function CandidateRegistrationForm() {
                   required
                   options={availableLocationStates}
                   value={form.state}
-                  onChange={(val) => handleFieldChange('state', val)}
+                  onChange={(val) => {
+                    handleFieldChange('state', val);
+                    if (val !== OTHER_STATE_OPTION) {
+                      handleFieldChange('customState', '');
+                    }
+                  }}
                   placeholder={`Select state / region (${selectedLocationCountry.name})`}
                   searchPlaceholder={`Search state in ${selectedLocationCountry.name}...`}
                   error={errors.state}
@@ -1014,6 +1073,19 @@ export default function CandidateRegistrationForm() {
                   onChange={(e) => handleFieldChange('state', e.target.value)}
                   error={errors.state}
                   placeholder={`State / Province (${selectedLocationCountry?.name || 'International'})`}
+                />
+              )}
+
+              {isOtherStateSelected && (
+                <FormInput
+                  id="cand-custom-state"
+                  label="Enter State / Province / Region"
+                  required
+                  className="sm:col-span-2"
+                  value={form.customState}
+                  onChange={(e) => handleFieldChange('customState', e.target.value)}
+                  error={errors.customState}
+                  placeholder={`Enter your state, province, or union territory in ${selectedLocationCountry.name}`}
                 />
               )}
 
@@ -1424,8 +1496,15 @@ export default function CandidateRegistrationForm() {
                 { label: t('regFullNameLabel'), value: form.fullName },
                 { label: t('regMobileLabel'), value: formattedReviewPhone },
                 {
-                  label: t('regPreferredLanguageLabel'),
+                  label: t('regWebsiteLanguageLabel'),
                   value: formatLanguageOptionLabel(getPortalLanguageMeta(form.preferredLanguage)),
+                },
+                {
+                  label: t('regKnownLanguagesLabel'),
+                  value: (form.knownLanguages || [])
+                    .map((code) => formatLanguageOptionLabel(getPortalLanguageMeta(code)))
+                    .join(', '),
+                  fullWidth: true,
                 },
                 { label: t('regEmailLabel'), value: form.email, fullWidth: true },
               ]}
@@ -1437,9 +1516,14 @@ export default function CandidateRegistrationForm() {
               items={[
                 {
                   label: 'Country',
-                  value: `${selectedLocationCountry?.flag || ''} ${selectedLocationCountry?.name || 'India'}`,
+                  value: isOtherLocationCountry
+                    ? form.customCountry.trim()
+                    : `${selectedLocationCountry?.flag || ''} ${selectedLocationCountry?.name || 'India'}`,
                 },
-                { label: t('regStateLabel'), value: form.state },
+                {
+                  label: t('regStateLabel'),
+                  value: isOtherStateSelected ? form.customState.trim() : form.state,
+                },
                 { label: t('regCityLabel'), value: form.city },
                 { label: t('regPinLabel'), value: form.pinCode },
               ]}

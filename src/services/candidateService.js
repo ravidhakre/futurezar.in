@@ -30,6 +30,7 @@ export const ALLOWED_PROFILE_UPDATE_KEYS = [
   'preferredIndustry',
   'customIndustry',
   'preferredLanguage',
+  'knownLanguages',
   'recordingDevice',
 ];
 

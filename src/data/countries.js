@@ -1,13 +1,26 @@
 /**
- * FutureZar — International Country Registry (Flags, Dial Codes & Language Suggestions)
+ * FutureZar — Complete Global Country Registry (All 240+ ISO Countries & Territories)
  *
- * Used by InternationalPhoneInput and country-aware Preferred Portal Language suggestions.
+ * Uses `libphonenumber-js` for authoritative calling codes and ISO2 list, paired with
+ * `Intl.DisplayNames` for official English names and Unicode regional flag emojis.
+ * Priority countries (India + key global regions) retain curated language suggestions,
+ * while every remaining world country is automatically included alphabetically.
  * Default country is India (IN, +91).
  */
 
-export const DEFAULT_COUNTRY_ISO2 = 'IN';
+import { getCountries, getCountryCallingCode } from 'libphonenumber-js';
 
-export const COUNTRIES = [
+export const DEFAULT_COUNTRY_ISO2 = 'IN';
+export const OTHER_COUNTRY_ISO2 = 'OTHER';
+
+function iso2ToFlag(iso2) {
+  const code = String(iso2 || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return '🌐';
+  const base = 0x1f1e6;
+  return String.fromCodePoint(base + (code.charCodeAt(0) - 65), base + (code.charCodeAt(1) - 65));
+}
+
+const PRIORITY_COUNTRIES = [
   {
     iso2: 'IN',
     name: 'India',
@@ -63,6 +76,42 @@ export const COUNTRIES = [
   { iso2: 'AR', name: 'Argentina', dialCode: '+54', flag: '🇦🇷', languages: ['es', 'en'] },
   { iso2: 'CO', name: 'Colombia', dialCode: '+57', flag: '🇨🇴', languages: ['es', 'en'] },
 ];
+
+const priorityIso2Set = new Set(PRIORITY_COUNTRIES.map((c) => c.iso2));
+
+const regionDisplayNames =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['en'], { type: 'region' })
+    : null;
+
+const REMAINING_WORLD_COUNTRIES = getCountries()
+  .filter((iso2) => !priorityIso2Set.has(iso2))
+  .map((iso2) => {
+    let name = iso2;
+    try {
+      const resolved = regionDisplayNames?.of(iso2);
+      if (resolved && resolved !== iso2) name = resolved;
+    } catch {
+      name = iso2;
+    }
+    let dialCode = '';
+    try {
+      dialCode = `+${getCountryCallingCode(iso2)}`;
+    } catch {
+      dialCode = '';
+    }
+    return {
+      iso2,
+      name,
+      dialCode,
+      flag: iso2ToFlag(iso2),
+      languages: ['en'],
+    };
+  })
+  .filter((c) => Boolean(c.dialCode))
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+export const COUNTRIES = [...PRIORITY_COUNTRIES, ...REMAINING_WORLD_COUNTRIES];
 
 export const COUNTRY_BY_ISO2 = Object.fromEntries(
   COUNTRIES.map((c) => [c.iso2, c])

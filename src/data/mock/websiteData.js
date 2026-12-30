@@ -286,22 +286,46 @@ export const FAQS = [
   },
 ];
 
+// All 28 Indian States + 8 Union Territories (36 total)
 export const INDIAN_STATES = [
+  // 28 States
   'Andhra Pradesh',
+  'Arunachal Pradesh',
+  'Assam',
   'Bihar',
-  'Delhi NCR',
+  'Chhattisgarh',
+  'Goa',
   'Gujarat',
   'Haryana',
+  'Himachal Pradesh',
+  'Jharkhand',
   'Karnataka',
   'Kerala',
   'Madhya Pradesh',
   'Maharashtra',
+  'Manipur',
+  'Meghalaya',
+  'Mizoram',
+  'Nagaland',
+  'Odisha',
   'Punjab',
   'Rajasthan',
+  'Sikkim',
   'Tamil Nadu',
   'Telangana',
+  'Tripura',
   'Uttar Pradesh',
+  'Uttarakhand',
   'West Bengal',
+  // 8 Union Territories
+  'Andaman and Nicobar Islands (UT)',
+  'Chandigarh (UT)',
+  'Dadra and Nagar Haveli and Daman and Diu (UT)',
+  'Delhi (NCT / UT)',
+  'Jammu and Kashmir (UT)',
+  'Ladakh (UT)',
+  'Lakshadweep (UT)',
+  'Puducherry (UT)',
 ];
 
 export const CAREER_OPENINGS = [

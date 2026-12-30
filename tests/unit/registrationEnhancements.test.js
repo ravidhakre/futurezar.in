@@ -169,12 +169,12 @@ describe('Contributor Registration Enhancements — Recording Device & Preferred
     expect(OTHER_RECORDING_EQUIPMENT_OPTIONS.map((o) => o.label)).toEqual([
       'GoPro Action Camera',
       'Smart Glasses',
-      'Smartphone (2021 or later model with high-quality camera)',
+      'MacBook',
       'High-Quality Microphone',
       'DSLR or Mirrorless Camera',
       'High-Quality Webcam',
       'Tablet',
-      'Laptop with Built-in Camera',
+      'Windows Laptop with Built-in Camera',
       'Other Device',
     ]);
     expect(OTHER_DEVICE_OPTION_ID).toBe('other_device');
@@ -228,18 +228,60 @@ describe('Contributor Registration Enhancements — Recording Device & Preferred
     ).toBe('Other — Drone Aerial Mapping');
   });
 
-  it('wires global language context in App.jsx and new registration controls in CandidateRegistrationForm.jsx', () => {
+  it('wires global language context in App.jsx, top form language converter, and multi-select known languages in CandidateRegistrationForm.jsx', async () => {
     const appSrc = fs.readFileSync(path.join(root, 'src/App.jsx'), 'utf8');
+    const regPageSrc = fs.readFileSync(path.join(root, 'src/pages/auth/RegisterPage.jsx'), 'utf8');
     const formSrc = fs.readFileSync(
       path.join(root, 'src/components/forms/CandidateRegistrationForm.jsx'),
       'utf8'
     );
+    const selectSrc = fs.readFileSync(
+      path.join(root, 'src/components/common/SearchableLanguageSelect.jsx'),
+      'utf8'
+    );
     expect(appSrc).toContain('<CandidateLanguageProvider>');
+    expect(regPageSrc).toContain('register-form-website-language');
     expect(formSrc).toContain('InternationalPhoneInput');
     expect(formSrc).toContain('SearchableLanguageSelect');
+    expect(formSrc).toContain('cand-known-languages');
+    expect(formSrc).toContain('knownLanguages');
+    expect(formSrc).not.toContain('fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl');
+    expect(selectSrc).toContain('aria-multiselectable');
+    expect(selectSrc).toContain('max-h-[280px]');
+    expect(selectSrc).toContain('Major Indian Languages');
+    expect(selectSrc).toContain('Major World Languages');
     expect(formSrc).toContain('OTHER_RECORDING_EQUIPMENT_OPTIONS');
     expect(formSrc).toContain('INDUSTRY_OTHER_VALUE');
     expect(formSrc).toContain('showChecklist');
     expect(formSrc).not.toContain('console.log(form.password');
+
+    // Verify all 39 major Indian + World languages have UI packs and load cleanly
+    const { CANDIDATE_PORTAL_LANGUAGES, loadPortalLocale } = await import('../../src/i18n/portalLanguages');
+    expect(CANDIDATE_PORTAL_LANGUAGES.length).toBeGreaterThanOrEqual(39);
+    for (const lang of CANDIDATE_PORTAL_LANGUAGES) {
+      expect(lang.hasUiPack).toBe(true);
+    }
+    const jaPack = await loadPortalLocale('ja');
+    expect(jaPack.regFullNameLabel).toBe('氏名');
+    const ptPack = await loadPortalLocale('pt');
+    expect(ptPack.regFullNameLabel).toBe('Nome Completo');
+    const nePack = await loadPortalLocale('ne');
+    expect(nePack.regFullNameLabel).toBe('पूरा नाम');
+
+    // Verify all 240+ world countries, all 28 Indian States + 8 UTs (36), and Other (Enter Manually) option
+    const { COUNTRIES } = await import('../../src/data/countries');
+    const { INDIAN_STATES } = await import('../../src/data/mock/websiteData');
+    const { OTHER_STATE_OPTION, getStatesForCountry } = await import('../../src/data/countryStates');
+    expect(COUNTRIES.length).toBeGreaterThanOrEqual(200);
+    expect(INDIAN_STATES).toHaveLength(36); // 28 States + 8 Union Territories
+    expect(INDIAN_STATES).toContain('Uttar Pradesh');
+    expect(INDIAN_STATES).toContain('Jammu and Kashmir (UT)');
+    expect(INDIAN_STATES).toContain('Ladakh (UT)');
+    expect(INDIAN_STATES).toContain('Chandigarh (UT)');
+    expect(INDIAN_STATES).toContain('Andaman and Nicobar Islands (UT)');
+    expect(getStatesForCountry('IN')).toContain(OTHER_STATE_OPTION);
+    expect(getStatesForCountry('US')).toContain(OTHER_STATE_OPTION);
+    expect(formSrc).toContain('OTHER_COUNTRY_ISO2');
+    expect(formSrc).toContain('OTHER_STATE_OPTION');
   });
 });

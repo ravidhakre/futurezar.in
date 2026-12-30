@@ -143,7 +143,7 @@ export default function SearchableSelect({
 
       {isOpen && (
         <div
-          className="absolute left-0 right-0 top-full z-30 mt-1.5 overflow-hidden rounded-2xl border border-[#159BD7]/30 bg-white shadow-card-hover"
+          className="absolute left-0 right-0 top-full z-[60] mt-1.5 overflow-hidden rounded-2xl border border-[#159BD7]/30 bg-white shadow-2xl"
           role="dialog"
           aria-label={label || 'Search options'}
         >
@@ -176,7 +176,7 @@ export default function SearchableSelect({
             </div>
             <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] font-medium text-[#64748B]">
               <span>
-                {filtered.length} {filtered.length === 1 ? 'model' : 'options'} available
+                {filtered.length} {filtered.length === 1 ? 'option' : 'options'} available
               </span>
               {query && <span>Filtered by &ldquo;{query}&rdquo;</span>}
             </div>
@@ -186,7 +186,7 @@ export default function SearchableSelect({
           <ul
             ref={listRef}
             role="listbox"
-            className="max-h-60 overflow-y-auto p-1.5"
+            className="max-h-[260px] overflow-y-auto p-1.5"
           >
             {filtered.length === 0 ? (
               <li className="px-3 py-5 text-center text-xs text-[#64748B]">{emptyHint}</li>

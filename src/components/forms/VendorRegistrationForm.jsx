@@ -18,8 +18,8 @@ import {
   ReviewSectionCard,
 } from '../auth/GuidedStepHeader';
 import { INDUSTRIES } from '../../data/mock/websiteData';
-import { COUNTRIES, DEFAULT_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
-import { getStatesForCountry } from '../../data/countryStates';
+import { COUNTRIES, DEFAULT_COUNTRY_ISO2, OTHER_COUNTRY_ISO2, getCountryByIso2 } from '../../data/countries';
+import { OTHER_STATE_OPTION, getStatesForCountry } from '../../data/countryStates';
 import {
   formatCandidatePhoneDisplay,
   validateInternationalMobile,
@@ -76,7 +76,9 @@ export default function VendorRegistrationForm() {
     businessName: '',
     businessType: '',
     gstNumber: '',
+    customCountry: '',
     state: '',
+    customState: '',
     city: '',
     teamSize: '',
     industryExperience: '',
@@ -84,18 +86,26 @@ export default function VendorRegistrationForm() {
   });
   const [locationCountryOverridden, setLocationCountryOverridden] = useState(false);
 
+  const isOtherVendorCountry = vendor.locationCountryCode === OTHER_COUNTRY_ISO2;
   const selectedLocationCountry = useMemo(
-    () => getCountryByIso2(vendor.locationCountryCode || vendor.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
-    [vendor.locationCountryCode, vendor.countryCode]
+    () =>
+      isOtherVendorCountry
+        ? { iso2: OTHER_COUNTRY_ISO2, name: vendor.customCountry.trim() || 'Other', flag: '🌐' }
+        : getCountryByIso2(vendor.locationCountryCode || vendor.countryCode) || getCountryByIso2(DEFAULT_COUNTRY_ISO2),
+    [isOtherVendorCountry, vendor.customCountry, vendor.locationCountryCode, vendor.countryCode]
   );
-  const isIndiaVendor = selectedLocationCountry.iso2 === 'IN';
+  const isIndiaVendor = !isOtherVendorCountry && selectedLocationCountry.iso2 === 'IN';
+  const isOtherVendorState = vendor.state === OTHER_STATE_OPTION;
   const countrySelectOptions = useMemo(
-    () => COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+    () => [
+      ...COUNTRIES.map((c) => ({ value: c.iso2, label: `${c.flag} ${c.name}` })),
+      { value: OTHER_COUNTRY_ISO2, label: '🌐 Other (Enter Manually)' },
+    ],
     []
   );
   const availableLocationStates = useMemo(
-    () => getStatesForCountry(selectedLocationCountry.iso2),
-    [selectedLocationCountry.iso2]
+    () => (isOtherVendorCountry ? [] : getStatesForCountry(selectedLocationCountry.iso2)),
+    [isOtherVendorCountry, selectedLocationCountry.iso2]
   );
 
   const formattedReviewPhone = (() => {
@@ -251,7 +261,9 @@ export default function VendorRegistrationForm() {
       return runValidators({
         businessName: validateRequired(vendor.businessName, 'Business / Agency Name'),
         businessType: validateRequired(vendor.businessType, 'Business Type'),
+        customCountry: isOtherVendorCountry ? validateRequired(vendor.customCountry, 'Country Name') : '',
         state: validateRequired(vendor.state, isIndiaVendor ? 'State' : 'State / Region'),
+        customState: isOtherVendorState ? validateRequired(vendor.customState, 'State / Region Name') : '',
         city: validateRequired(vendor.city, 'City'),
       });
     }
@@ -322,8 +334,13 @@ export default function VendorRegistrationForm() {
     try {
       const result = await submitVendorApplication({
         ...vendor,
-        country: selectedLocationCountry?.name || 'India',
-        locationCountryCode: selectedLocationCountry?.iso2 || DEFAULT_COUNTRY_ISO2,
+        country: isOtherVendorCountry
+          ? vendor.customCountry.trim()
+          : selectedLocationCountry?.name || 'India',
+        state: isOtherVendorState ? vendor.customState.trim() : vendor.state.trim(),
+        locationCountryCode: isOtherVendorCountry
+          ? OTHER_COUNTRY_ISO2
+          : selectedLocationCountry?.iso2 || DEFAULT_COUNTRY_ISO2,
         mobile: phoneCheck.e164 || vendor.nationalMobile.trim(),
       });
       setConfirmation({
@@ -404,7 +421,7 @@ export default function VendorRegistrationForm() {
   }
 
   return (
-    <div className="fz-auth-glass-card mx-auto w-full max-w-3xl overflow-hidden rounded-3xl">
+    <div className="fz-auth-glass-card mx-auto w-full max-w-3xl rounded-3xl">
       <GuidedStepHeader
         badge="Vendor / Partner Onboarding"
         title="Apply as a FutureZar Vendor Partner"
@@ -545,12 +562,23 @@ export default function VendorRegistrationForm() {
                 label="Country"
                 required
                 options={countrySelectOptions}
-                value={selectedLocationCountry.iso2}
+                value={vendor.locationCountryCode}
                 onChange={handleLocationCountryChange}
                 placeholder="Select country"
-                searchPlaceholder="Search country (India, USA, UK, UAE...)"
+                searchPlaceholder="Search any country (India, USA, UK, UAE...)"
                 error={errors.locationCountryCode}
               />
+              {isOtherVendorCountry && (
+                <FormInput
+                  id="vend-custom-country"
+                  label="Enter Country Name"
+                  required
+                  value={vendor.customCountry}
+                  onChange={(e) => updateField('customCountry', e.target.value)}
+                  error={errors.customCountry}
+                  placeholder="Type your country name"
+                />
+              )}
               {availableLocationStates.length > 0 ? (
                 <SearchableSelect
                   id="vend-state"
@@ -558,7 +586,10 @@ export default function VendorRegistrationForm() {
                   required
                   options={availableLocationStates}
                   value={vendor.state}
-                  onChange={(val) => updateField('state', val)}
+                  onChange={(val) => {
+                    updateField('state', val);
+                    if (val !== OTHER_STATE_OPTION) updateField('customState', '');
+                  }}
                   placeholder={`Select state / region (${selectedLocationCountry.name})`}
                   searchPlaceholder={`Search state in ${selectedLocationCountry.name}...`}
                   error={errors.state}
@@ -572,6 +603,18 @@ export default function VendorRegistrationForm() {
                   onChange={(e) => updateField('state', e.target.value)}
                   error={errors.state}
                   placeholder="State, province, or region"
+                />
+              )}
+              {isOtherVendorState && (
+                <FormInput
+                  id="vend-custom-state"
+                  label="Enter State / Province / Region"
+                  required
+                  className="sm:col-span-2"
+                  value={vendor.customState}
+                  onChange={(e) => updateField('customState', e.target.value)}
+                  error={errors.customState}
+                  placeholder={`Enter your state, province, or union territory in ${selectedLocationCountry.name}`}
                 />
               )}
               <FormInput

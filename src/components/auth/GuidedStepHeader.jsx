@@ -20,7 +20,7 @@ export function GuidedStepHeader({
   const activeStepObj = steps[currentStep - 1] || steps[0];
 
   return (
-    <div className="border-b border-slate-200/70 bg-gradient-to-r from-[#EAF7FF]/75 via-white/80 to-[#FFF5EC]/65 px-5 py-5 backdrop-blur-xl sm:px-7 sm:py-6">
+    <div className="rounded-t-3xl border-b border-slate-200/70 bg-gradient-to-r from-[#EAF7FF]/75 via-white/80 to-[#FFF5EC]/65 px-5 py-5 backdrop-blur-xl sm:px-7 sm:py-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           {badge && (

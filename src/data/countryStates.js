@@ -216,7 +216,12 @@ export const STATES_BY_COUNTRY_ISO2 = {
   ],
 };
 
+export const OTHER_STATE_OPTION = 'Other (Enter Manually)';
+
 export function getStatesForCountry(iso2 = 'IN') {
   const code = String(iso2 || 'IN').trim().toUpperCase();
-  return STATES_BY_COUNTRY_ISO2[code] || [];
+  const base = STATES_BY_COUNTRY_ISO2[code] || [];
+  if (base.length === 0) return [];
+  const cleaned = base.filter((item) => !/^Other\b/i.test(String(item || '').trim()));
+  return [...cleaned, OTHER_STATE_OPTION];
 }

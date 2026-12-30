@@ -553,10 +553,10 @@ export const OTHER_RECORDING_EQUIPMENT_OPTIONS = [
     iconKey: 'glasses',
   },
   {
-    id: 'smartphone_other',
-    label: 'Smartphone (2021 or later model with high-quality camera)',
-    description: 'High-resolution mobile phone camera from 2021 or newer.',
-    iconKey: 'smartphone',
+    id: 'macbook',
+    label: 'MacBook',
+    description: 'Apple MacBook with integrated camera and microphone.',
+    iconKey: 'laptop',
   },
   {
     id: 'high_quality_microphone',
@@ -584,8 +584,8 @@ export const OTHER_RECORDING_EQUIPMENT_OPTIONS = [
   },
   {
     id: 'laptop_builtin_camera',
-    label: 'Laptop with Built-in Camera',
-    description: 'Laptop with integrated camera and microphone.',
+    label: 'Windows Laptop with Built-in Camera',
+    description: 'Windows laptop with integrated camera and microphone.',
     iconKey: 'laptop',
   },
   {
@@ -596,9 +596,15 @@ export const OTHER_RECORDING_EQUIPMENT_OPTIONS = [
   },
 ];
 
-export const OTHER_EQUIPMENT_BY_ID = Object.fromEntries(
-  OTHER_RECORDING_EQUIPMENT_OPTIONS.map((item) => [item.id, item])
-);
+export const OTHER_EQUIPMENT_BY_ID = {
+  ...Object.fromEntries(OTHER_RECORDING_EQUIPMENT_OPTIONS.map((item) => [item.id, item])),
+  // Legacy fallback for previously saved profiles
+  smartphone_other: {
+    id: 'smartphone_other',
+    label: 'Smartphone (2021 or later model with high-quality camera)',
+    iconKey: 'smartphone',
+  },
+};
 
 /**
  * Backward-compatible formatter for Candidate Profile, Step 4 Review, and Admin Panel.

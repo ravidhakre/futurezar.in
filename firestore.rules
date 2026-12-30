@@ -280,6 +280,10 @@ service cloud.firestore {
           || (request.resource.data.preferredLanguage is string && request.resource.data.preferredLanguage.size() <= 16)
         )
         && (
+          !('knownLanguages' in request.resource.data)
+          || (request.resource.data.knownLanguages is list && request.resource.data.knownLanguages.size() <= 30)
+        )
+        && (
           !('country' in request.resource.data)
           || (request.resource.data.country is string && request.resource.data.country.size() <= 80)
         )
@@ -321,6 +325,7 @@ service cloud.firestore {
           'preferredIndustry',
           'customIndustry',
           'preferredLanguage',
+          'knownLanguages',
           'recordingDevice',
           'termsAccepted',
           'createdAt',
@@ -334,6 +339,10 @@ service cloud.firestore {
           && (isCandidate() || tokenRole() == null)
           && !(resource.data.get('lifecycleState', 'Registration Pending') in ['Suspended', 'Rejected'])
           && protectedKeysUnchanged()
+          && (
+            !('knownLanguages' in request.resource.data)
+            || (request.resource.data.knownLanguages is list && request.resource.data.knownLanguages.size() <= 30)
+          )
           && changedKeysOnly([
             'fullName',
             'mobile',
@@ -350,6 +359,7 @@ service cloud.firestore {
             'preferredIndustry',
             'customIndustry',
             'preferredLanguage',
+            'knownLanguages',
             'recordingDevice',
             'updatedAt'
           ])

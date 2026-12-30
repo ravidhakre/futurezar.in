@@ -235,7 +235,7 @@ export default function RegisterPage() {
 
   return (
     <div dir={dir} className="mx-auto max-w-3xl">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 px-1">
         <button
           type="button"
           onClick={handleResetRole}
@@ -243,12 +243,30 @@ export default function RegisterPage() {
         >
           <ArrowLeft className="h-3.5 w-3.5" /> {t('regChangeRole')}
         </button>
-        <span className="text-xs text-[#64748B]">
-          {t('regAlreadyRegistered')}{' '}
-          <Link to="/login" className="font-bold text-[#159BD7] hover:underline">
-            {t('loginSubmitCta')}
-          </Link>
-        </span>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="hidden text-xs font-semibold text-[#475569] sm:inline">
+              {t('regWebsiteLanguageLabel')}:
+            </span>
+            <div className="w-52 sm:w-60">
+              <SearchableLanguageSelect
+                id="register-form-website-language"
+                label=""
+                compact
+                value={language}
+                onChange={(code) => setLanguage(code, null)}
+              />
+            </div>
+          </div>
+
+          <span className="text-xs text-[#64748B]">
+            {t('regAlreadyRegistered')}{' '}
+            <Link to="/login" className="font-bold text-[#159BD7] hover:underline">
+              {t('loginSubmitCta')}
+            </Link>
+          </span>
+        </div>
       </div>
 
       {role === 'candidate' && <CandidateRegistrationForm />}

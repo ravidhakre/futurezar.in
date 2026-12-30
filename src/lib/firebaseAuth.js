@@ -287,6 +287,9 @@ export async function registerCandidateAccount({ email, password, fullName, prof
           preferredIndustry: profilePayload.preferredIndustry,
           customIndustry: profilePayload.customIndustry || '',
           preferredLanguage: String(profilePayload.preferredLanguage || 'en').trim().toLowerCase(),
+          knownLanguages: Array.isArray(profilePayload.knownLanguages)
+            ? profilePayload.knownLanguages.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 30)
+            : [String(profilePayload.preferredLanguage || 'en').trim().toLowerCase()],
           recordingDevice: profilePayload.recordingDevice,
           termsAccepted: Boolean(profilePayload.termsAccepted),
         });
@@ -385,8 +388,15 @@ export async function persistCandidateProfileDocuments(user, profilePayload = {}
     updatedAt: serverTimestamp(),
   };
 
+  const knownLanguages = Array.isArray(profilePayload.knownLanguages)
+    ? Array.from(
+        new Set(profilePayload.knownLanguages.map((c) => String(c || '').trim()).filter(Boolean))
+      ).slice(0, 30)
+    : [preferredLanguage];
+
   const extendedFields = {
     preferredLanguage,
+    knownLanguages,
     country: String(profilePayload.country || 'India').trim(),
     countryCode: String(profilePayload.countryCode || 'IN').trim().toUpperCase(),
     dialCode: String(profilePayload.dialCode || '+91').trim(),
@@ -397,7 +407,7 @@ export async function persistCandidateProfileDocuments(user, profilePayload = {}
 
   const candRef = doc(firestoreDb, 'candidates', user.uid);
 
-  // Step B: Try creating with full extended schema directly (international phone + language + customIndustry)
+  // Step B: Try creating with full extended schema directly (international phone + language + knownLanguages + customIndustry)
   try {
     await setDoc(candRef, {
       ...baseCandidateDoc,
@@ -410,8 +420,21 @@ export async function persistCandidateProfileDocuments(user, profilePayload = {}
         : 'Candidate profile saved securely to Cloud Firestore under deny-by-default security rules.',
     };
   } catch (primaryErr) {
-    // Step C: Fallback for older deployed rules where newer additive keys are not yet in `allow create`
+    // Step C: Graceful fallback if deployed rules do not yet include `knownLanguages` or newer additive keys
     if (String(primaryErr?.code || '').includes('permission-denied')) {
+      try {
+        const { knownLanguages: _omitKnown, ...extendedWithoutKnown } = extendedFields;
+        await setDoc(candRef, {
+          ...baseCandidateDoc,
+          ...extendedWithoutKnown,
+        });
+        return {
+          persisted: true,
+          note: 'Candidate profile saved to Cloud Firestore (pending firestore.rules deploy for knownLanguages).',
+        };
+      } catch {
+        // Fall through to legacy base doc fallback below
+      }
       try {
         await setDoc(candRef, baseCandidateDoc);
         // Immediately patch preferredLanguage via allowed update key
