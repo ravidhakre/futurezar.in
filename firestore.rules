@@ -2768,6 +2768,223 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // 26. Candidate Assignment & Eligibility Engine Collections
+    //     Assumed Data Models & Security Invariants:
+    //     Strictly restricted to Admin & Super Admin (`isAdminOrAbove()`).
+    //     HR, Finance, Support, Quality Analyst, Management, Candidate, Vendor,
+    //     and Corporate Client roles are unconditionally DENIED read/write access.
+    //     - `assignment_rule_templates/{ruleId}`:
+    //         Reusable eligibility rule templates. Soft-deactivate only
+    //         (`allow delete: if false`) so historical runs remain auditable.
+    //         Fields: name (string 2..160, required), active (bool, required),
+    //         description (string <=1000, optional), scope (string <=40, optional),
+    //         projectId (string <=128, optional), projectName (string <=200, optional),
+    //         taskId (string <=128, optional), category (string <=80, optional),
+    //         tags (list <=20, optional), ruleSet (map with combinator 'AND'|'OR'
+    //         and groups list <=20, optional), isBuiltIn (bool, optional),
+    //         createdByUid (string <=128, optional, self-bound on create & immutable),
+    //         createdByEmail/updatedByEmail (string <=200, optional),
+    //         createdByName (string <=160, optional), updatedByUid (string <=128, optional),
+    //         createdAt/updatedAt (timestamp or ISO string <=64, createdAt immutable),
+    //         createdAtIso/updatedAtIso (string <=64, createdAtIso immutable).
+    //     - `assignment_automation_rules/{autoId}`:
+    //         Project-scoped automated assignment rules. Soft-disable only
+    //         (`allow delete: if false`).
+    //         Fields: projectId (string 1..128, required), name (string 2..160, required),
+    //         status ('ACTIVE' | 'PAUSED' | 'DISABLED', required), plus bounded
+    //         optional configuration fields (description, projectName, mode, priority,
+    //         ruleTemplateId, ruleTemplateName, taskId, taskIds, triggerType, ruleSet,
+    //         maxCandidatesPerTask, maxAssignmentsPerRun, audit timestamps/UIDs).
+    //     - `assignment_runs/{runId}`:
+    //         Immutable execution history (`update, delete: if false`).
+    //         Fields: mode ('AUTOMATIC' | 'RULE_BASED' | 'MANUAL', required),
+    //         projectId (string 1..128, required), plus bounded optional telemetry
+    //         and actor metadata fields.
+    //     - `assignment_logs/{logId}`:
+    //         Immutable append-only audit trail (`update, delete: if false`).
+    //         Fields: action (string 1..120, required), summary (string 1..1000,
+    //         required), plus bounded optional references and actor metadata fields.
+    //     - `assignment_locks/{lockId}`:
+    //         Server-side Cloudflare Worker concurrency lock ONLY
+    //         (`allow read, write: if false`).
+    // -------------------------------------------------------------------------
+    function isValidAssignmentRuleSet(ruleSet) {
+      return ruleSet is map
+        && ruleSet.keys().size() <= 10
+        && (!('groupCombinator' in ruleSet) || ruleSet.groupCombinator in ['AND', 'OR'])
+        && (!('groups' in ruleSet) || (ruleSet.groups is list && ruleSet.groups.size() <= 20));
+    }
+
+    function isValidAssignmentRuleTemplate(data) {
+      return data.keys().size() <= 30
+        && data.keys().hasAll(['name', 'active'])
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 160
+        && data.active is bool
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1000))
+        && (!('scope' in data) || data.scope == null || (data.scope is string && data.scope.size() <= 40))
+        && (!('projectId' in data) || data.projectId == null || (data.projectId is string && data.projectId.size() <= 128))
+        && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
+        && (!('taskId' in data) || data.taskId == null || (data.taskId is string && data.taskId.size() <= 128))
+        && (!('category' in data) || data.category == null || (data.category is string && data.category.size() <= 80))
+        && (!('tags' in data) || data.tags == null || (data.tags is list && data.tags.size() <= 20))
+        && (!('ruleSet' in data) || data.ruleSet == null || isValidAssignmentRuleSet(data.ruleSet))
+        && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdByEmail' in data) || data.createdByEmail == null || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('createdByName' in data) || data.createdByName == null || (data.createdByName is string && data.createdByName.size() <= 160))
+        && (!('updatedByUid' in data) || data.updatedByUid == null || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('updatedByEmail' in data) || data.updatedByEmail == null || (data.updatedByEmail is string && data.updatedByEmail.size() <= 200))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64));
+    }
+
+    function isValidAssignmentAutomationRule(data) {
+      return data.keys().size() <= 40
+        && data.keys().hasAll(['projectId', 'name', 'status'])
+        && data.projectId is string
+        && data.projectId.size() >= 1
+        && data.projectId.size() <= 128
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 160
+        && data.status in ['ACTIVE', 'PAUSED', 'DISABLED']
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1000))
+        && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
+        && (!('mode' in data) || data.mode == null || data.mode in ['AUTOMATIC', 'RULE_BASED', 'MANUAL'])
+        && (!('priority' in data) || data.priority == null || (data.priority is string && data.priority.size() <= 64))
+        && (!('ruleTemplateId' in data) || data.ruleTemplateId == null || (data.ruleTemplateId is string && data.ruleTemplateId.size() <= 128))
+        && (!('ruleTemplateName' in data) || data.ruleTemplateName == null || (data.ruleTemplateName is string && data.ruleTemplateName.size() <= 160))
+        && (!('taskId' in data) || data.taskId == null || (data.taskId is string && data.taskId.size() <= 128))
+        && (!('taskIds' in data) || data.taskIds == null || (data.taskIds is list && data.taskIds.size() <= 100))
+        && (!('triggerType' in data) || data.triggerType == null || (data.triggerType is string && data.triggerType.size() <= 64))
+        && (!('ruleSet' in data) || data.ruleSet == null || isValidAssignmentRuleSet(data.ruleSet))
+        && (!('maxCandidatesPerTask' in data) || data.maxCandidatesPerTask == null || (data.maxCandidatesPerTask is number && data.maxCandidatesPerTask >= 0 && data.maxCandidatesPerTask <= 100000))
+        && (!('maxAssignmentsPerRun' in data) || data.maxAssignmentsPerRun == null || (data.maxAssignmentsPerRun is number && data.maxAssignmentsPerRun >= 0 && data.maxAssignmentsPerRun <= 100000))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdByEmail' in data) || data.createdByEmail == null || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('updatedByUid' in data) || data.updatedByUid == null || (data.updatedByUid is string && data.updatedByUid.size() <= 128))
+        && (!('updatedByEmail' in data) || data.updatedByEmail == null || (data.updatedByEmail is string && data.updatedByEmail.size() <= 200))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64));
+    }
+
+    function isValidAssignmentRun(data) {
+      return data.keys().size() <= 45
+        && data.keys().hasAll(['mode', 'projectId'])
+        && data.mode in ['AUTOMATIC', 'RULE_BASED', 'MANUAL']
+        && data.projectId is string
+        && data.projectId.size() >= 1
+        && data.projectId.size() <= 128
+        && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
+        && (!('automationRuleId' in data) || data.automationRuleId == null || (data.automationRuleId is string && data.automationRuleId.size() <= 128))
+        && (!('ruleTemplateId' in data) || data.ruleTemplateId == null || (data.ruleTemplateId is string && data.ruleTemplateId.size() <= 128))
+        && (!('priority' in data) || data.priority == null || (data.priority is string && data.priority.size() <= 64))
+        && (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 40))
+        && (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 1000))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000))
+        && (!('taskIds' in data) || data.taskIds == null || (data.taskIds is list && data.taskIds.size() <= 200))
+        && (!('assignedCandidateUids' in data) || data.assignedCandidateUids == null || (data.assignedCandidateUids is list && data.assignedCandidateUids.size() <= 500))
+        && (!('eligibleCount' in data) || data.eligibleCount == null || (data.eligibleCount is number && data.eligibleCount >= 0 && data.eligibleCount <= 1000000))
+        && (!('assignedCount' in data) || data.assignedCount == null || (data.assignedCount is number && data.assignedCount >= 0 && data.assignedCount <= 1000000))
+        && (!('skippedCount' in data) || data.skippedCount == null || (data.skippedCount is number && data.skippedCount >= 0 && data.skippedCount <= 1000000))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorEmail' in data) || data.actorEmail == null || (data.actorEmail is string && data.actorEmail.size() <= 200))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64));
+    }
+
+    function isValidAssignmentLog(data) {
+      return data.keys().size() <= 35
+        && data.keys().hasAll(['action', 'summary'])
+        && data.action is string
+        && data.action.size() >= 1
+        && data.action.size() <= 120
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 1000
+        && (!('projectId' in data) || data.projectId == null || (data.projectId is string && data.projectId.size() <= 128))
+        && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
+        && (!('taskId' in data) || data.taskId == null || (data.taskId is string && data.taskId.size() <= 128))
+        && (!('runId' in data) || data.runId == null || (data.runId is string && data.runId.size() <= 128))
+        && (!('ruleId' in data) || data.ruleId == null || (data.ruleId is string && data.ruleId.size() <= 128))
+        && (!('automationRuleId' in data) || data.automationRuleId == null || (data.automationRuleId is string && data.automationRuleId.size() <= 128))
+        && (!('candidateUid' in data) || data.candidateUid == null || (data.candidateUid is string && data.candidateUid.size() <= 128))
+        && (!('mode' in data) || data.mode == null || data.mode in ['AUTOMATIC', 'RULE_BASED', 'MANUAL'])
+        && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 1000))
+        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorEmail' in data) || data.actorEmail == null || (data.actorEmail is string && data.actorEmail.size() <= 200))
+        && (!('actorRole' in data) || data.actorRole == null || (data.actorRole is string && data.actorRole.size() <= 40))
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64));
+    }
+
+    match /assignment_rule_templates/{ruleId} {
+      allow read: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && isValidAssignmentRuleTemplate(request.resource.data)
+        && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == uid());
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidAssignmentRuleTemplate(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid'])
+        && (!('createdAtIso' in resource.data) || request.resource.data.get('createdAtIso', null) == resource.data.createdAtIso);
+
+      allow delete: if false;
+    }
+
+    match /assignment_automation_rules/{autoId} {
+      allow read: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && isValidAssignmentAutomationRule(request.resource.data)
+        && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == uid());
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidAssignmentAutomationRule(request.resource.data)
+        && changedKeysExclude(['createdAt', 'createdByUid'])
+        && (!('createdAtIso' in resource.data) || request.resource.data.get('createdAtIso', null) == resource.data.createdAtIso);
+
+      allow delete: if false;
+    }
+
+    match /assignment_runs/{runId} {
+      allow read: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && isValidAssignmentRun(request.resource.data)
+        && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == uid())
+        && (!('actorUid' in request.resource.data) || request.resource.data.actorUid == uid());
+
+      allow update, delete: if false;
+    }
+
+    match /assignment_logs/{logId} {
+      allow read: if isAdminOrAbove();
+
+      allow create: if isAdminOrAbove()
+        && isValidAssignmentLog(request.resource.data)
+        && (!('actorUid' in request.resource.data) || request.resource.data.actorUid == uid())
+        && (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == uid());
+
+      allow update, delete: if false;
+    }
+
+    match /assignment_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
     // DEFAULT DENY — All server-only or unapproved collections remain locked
     // (projects, payment_rates, payments, invoices, etc.)
     // -------------------------------------------------------------------------

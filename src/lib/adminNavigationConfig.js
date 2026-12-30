@@ -263,6 +263,21 @@ export function buildAdminNavGroups(counts = {}) {
             'recording restrictions',
           ],
         },
+        {
+          id: 'assignment-engine',
+          label: 'Assignment & Eligibility Engine',
+          section: 'In-house Projects (FutureZar)',
+          icon: SlidersHorizontal,
+          keywords: [
+            'candidate assignment',
+            'eligibility engine',
+            'auto assignment',
+            'rule builder',
+            'preview candidates',
+            'reusable rules',
+            'capacity limits',
+          ],
+        },
 
         // Client Projects
         {

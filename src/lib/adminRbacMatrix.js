@@ -219,6 +219,7 @@ export const TAB_TO_RBAC_MODULE = Object.freeze({
   'recording-app': 'work_reports',
   instructions: 'work_reports',
   'dataset-projects': 'dataset_tasks',
+  'assignment-engine': 'dataset_tasks',
   'client-dataset-projects': 'dataset_tasks',
   'video-qc': 'dataset_tasks',
   'qc-team': 'dataset_tasks',

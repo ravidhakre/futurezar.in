@@ -102,6 +102,7 @@ const AdminSystemConfigPanel = lazy(() =>
 
 // Lazy-loaded Phase 2, Phase 4, Phase 5 & Module B modules — mount Firestore queries ONLY when active
 const DatasetProjectsTasksPanel = lazy(() => import('./DatasetProjectsTasksPanel'));
+const CandidateAssignmentEnginePanel = lazy(() => import('./CandidateAssignmentEnginePanel'));
 const VideoQcReviewPanel = lazy(() => import('./VideoQcReviewPanel'));
 const QcTeamManagementPanel = lazy(() => import('./QcTeamManagementPanel'));
 const DatasetLibraryPanel = lazy(() => import('./DatasetLibraryPanel'));
@@ -860,6 +861,16 @@ export default function SuperAdminDashboard() {
             initialOwnershipFilter={
               activeTab === 'client-dataset-projects' ? 'CLIENT_PROJECT' : 'FUTUREZAR_OWNED_DATASET'
             }
+            onNotify={notify}
+          />
+        </Suspense>
+      )}
+
+      {/* 3B2. CANDIDATE ASSIGNMENT & ELIGIBILITY ENGINE (AUTOMATIC / RULE-BASED / MANUAL) */}
+      {activeTab === 'assignment-engine' && (
+        <Suspense fallback={<PanelLoadingFallback label="Loading Assignment & Eligibility Engine..." />}>
+          <CandidateAssignmentEnginePanel
+            candidates={workspace.candidates}
             onNotify={notify}
           />
         </Suspense>

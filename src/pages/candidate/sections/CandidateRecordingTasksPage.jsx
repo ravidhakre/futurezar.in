@@ -541,6 +541,23 @@ export default function CandidateRecordingTasksPage({ authUid }) {
                         <Mic className="h-3 w-3 text-[#FF8A35]" />{' '}
                         {req.audioRequired === false ? 'Audio Optional' : 'Audio Required'}
                       </span>
+                      {(task.assignedAtIso || task.assignedAt) && (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
+                          <Calendar className="h-3 w-3 text-[#159BD7]" /> Assigned{' '}
+                          {(() => {
+                            const raw = task.assignedAtIso || task.assignedAt;
+                            const d =
+                              typeof raw === 'string'
+                                ? new Date(raw)
+                                : raw?.toDate
+                                  ? raw.toDate()
+                                  : null;
+                            return d && !Number.isNaN(d.getTime())
+                              ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                              : String(raw).slice(0, 10);
+                          })()}
+                        </span>
+                      )}
                       {task.deadline && (
                         <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1">
                           <Calendar className="h-3 w-3 text-[#64748B]" /> Due {task.deadline}

@@ -122,6 +122,7 @@ import {
 import { handleAccountLifecycleRoutes } from './accountLifecycleService.js';
 import { handleLegalGovernanceRoutes } from './legalGovernanceService.js';
 import { handleFinanceOperationsRoutes } from './financeOperationsService.js';
+import { handleAssignmentEngineRoutes } from './assignmentEngineService.js';
 
 const TRANSLATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const TRANSLATION_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -6464,6 +6465,25 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       jsonResponse,
     });
     if (stage7Res) return stage7Res;
+  }
+
+  // ==========================================================================
+  // T. Candidate Assignment & Eligibility Engine Routes
+  // ==========================================================================
+  if (pathname.startsWith('/api/admin/assignment-engine')) {
+    const assignEngineRes = await handleAssignmentEngineRoutes({
+      method,
+      pathname,
+      url,
+      request,
+      env,
+      caller,
+      firestore,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (assignEngineRes) return assignEngineRes;
   }
 
   return jsonResponse(
