@@ -165,6 +165,9 @@ export async function submitTaskVideoRecording({
   assignment,
   recording,
   candidateNotes = '',
+  reservationId = '',
+  allowedRecordingDurationSec = 0,
+  allowMultiSession = false,
   storageAdapter = createBackblazeB2StorageAdapter(),
   maxFileSizeBytes,
   allowQcReviewOnSoftChecks = false,
@@ -205,18 +208,29 @@ export async function submitTaskVideoRecording({
     }
   }
 
-  // 2. Validate recording + ownership + task status + duplicate guard + active upload limit
+  // 2. Validate recording + ownership + task status + duplicate guard + active upload limit + shared capacity
   const validation = validateRecordedVideo({
     assignment,
     currentUserUid: actor.uid,
     existingSubmission,
     recording,
+    allowedRecordingDurationSec,
+    allowMultiSession: Boolean(allowMultiSession || reservationId),
     ...(maxFileSizeBytes !== undefined ? { maxFileSizeBytes } : {}),
   });
 
   // When candidate submits for QC review (`allowQcReviewOnSoftChecks: true`), soft checks like
-  // audio track or max-duration cap never block submission — QC team reviews & decides using quality ratio.
-  const hardBlockingCheckIds = new Set(['ownership', 'duplicate', 'taskStatus', 'format', 'fileSize']);
+  // audio track never block submission, while hard boundaries (ownership, duplicate, format,
+  // fileSize, minDuration >= 60s, and maxDuration <= reserved shared capacity) remain enforced!
+  const hardBlockingCheckIds = new Set([
+    'ownership',
+    'duplicate',
+    'taskStatus',
+    'format',
+    'fileSize',
+    'minDuration',
+    'maxDuration',
+  ]);
   const blockingChecks = allowQcReviewOnSoftChecks
     ? (validation.checks || []).filter((c) => !c.passed && hardBlockingCheckIds.has(c.id))
     : [];
@@ -252,6 +266,7 @@ export async function submitTaskVideoRecording({
       ownershipType: resolveProjectOwnershipType(assignment),
       mimeType: recording.mimeType || recording.blob?.type,
       durationSec: recording.metadataDurationSec || recording.durationSec,
+      ...(reservationId ? { reservationId } : {}),
     },
     idToken,
     getIdToken,
@@ -284,6 +299,8 @@ export async function submitTaskVideoRecording({
       verified: true,
       status: 'SUBMITTED',
       submissionId: uploadResult.submissionId || assignment.id,
+      canContinueRecording: Boolean(uploadResult.canContinueRecording),
+      capacity: uploadResult.capacity || null,
       metadata: uploadResult.metadata || null,
       message:
         uploadResult.message ||

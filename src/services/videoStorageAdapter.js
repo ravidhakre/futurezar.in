@@ -456,6 +456,7 @@ export function createBackblazeB2StorageAdapter({
             contentType: metadata.mimeType || 'video/webm',
             fileSizeBytes,
             durationSec: metadata.durationSec,
+            ...(metadata.reservationId ? { reservationId: metadata.reservationId } : {}),
           }),
           signal,
         });
@@ -560,6 +561,8 @@ export function createBackblazeB2StorageAdapter({
           status: data.status || 'SUBMITTED',
           submissionId: data.submissionId || assignmentId,
           qcStatus: data.qcStatus || 'PENDING_QC',
+          canContinueRecording: Boolean(data.canContinueRecording),
+          capacity: data.capacity || null,
           metadata: data.metadata || null,
           message: data.message || 'Upload verified in Backblaze B2 and submitted for QC.',
         };
@@ -600,6 +603,7 @@ export function createBackblazeB2StorageAdapter({
             contentType: metadata.mimeType || 'video/mp4',
             fileSizeBytes,
             durationSec: metadata.durationSec,
+            ...(metadata.reservationId ? { reservationId: metadata.reservationId } : {}),
             ...(preferredPartSizeBytes ? { preferredPartSizeBytes } : {}),
           }),
           signal,
@@ -747,6 +751,8 @@ export function createBackblazeB2StorageAdapter({
           status: data.status || 'SUBMITTED',
           submissionId: data.submissionId || assignmentId,
           qcStatus: data.qcStatus || 'PENDING_QC',
+          canContinueRecording: Boolean(data.canContinueRecording),
+          capacity: data.capacity || null,
           metadata: data.metadata || null,
           message: data.message || 'Multipart video verified in Backblaze B2 and submitted for QC.',
         };
@@ -1243,6 +1249,8 @@ export function createBackblazeB2StorageAdapter({
           bucket: sessionState.bucket,
           objectKey: sessionState.objectKey,
           submissionId: completion.submissionId,
+          canContinueRecording: Boolean(completion.canContinueRecording),
+          capacity: completion.capacity || null,
           metadata: completion.metadata,
           message: completion.message,
         };
@@ -1347,6 +1355,8 @@ export function createBackblazeB2StorageAdapter({
           objectKey: session.objectKey,
           etag: putResult.etag || '',
           submissionId: completion.submissionId,
+          canContinueRecording: Boolean(completion.canContinueRecording),
+          capacity: completion.capacity || null,
           metadata: completion.metadata,
           message: completion.message,
         };

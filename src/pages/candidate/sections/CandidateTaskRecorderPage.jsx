@@ -89,6 +89,15 @@ import {
   resolveTaskAppealState,
   submitCandidateTaskAppeal,
 } from '../../../services/videoQcService';
+import {
+  CAPACITY_MESSAGES,
+  DEFAULT_MIN_CLIP_DURATION_SEC,
+  fetchAssignmentSharedCapacity,
+  formatCapacityDuration,
+  generateBrowserSessionKey,
+  reserveRecordingCapacity,
+  updateCapacityReservationState,
+} from '../../../services/recordingCapacityService';
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 
 const DEV_DEMO_ASSIGNMENT_ID = 'demo-recording-task';
@@ -158,15 +167,27 @@ const ActiveRecordingTimerOverlay = React.memo(function ActiveRecordingTimerOver
       <span className="font-mono text-base font-bold tracking-tight text-white">
         {formatRecordingDuration(displaySec)}
       </span>
-      {minDurationSec > 0 && (
+      {maxDurationSec > 0 ? (
+        <span
+          className={`font-mono text-xs font-semibold ${
+            maxDurationSec - displaySec <= 15
+              ? 'text-amber-300'
+              : minReached
+                ? 'text-emerald-400'
+                : 'text-white/75'
+          }`}
+        >
+          / Max {formatRecordingDuration(maxDurationSec)} (Left {formatRecordingDuration(Math.max(0, maxDurationSec - displaySec))})
+        </span>
+      ) : minDurationSec > 0 ? (
         <span
           className={`font-mono text-xs font-semibold ${
             minReached ? 'text-emerald-400' : 'text-white/70'
           }`}
         >
-          / {formatRecordingDuration(minDurationSec)}
+          / Min {formatRecordingDuration(minDurationSec)}
         </span>
-      )}
+      ) : null}
     </div>
   );
 });
@@ -274,6 +295,15 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   const [confirmDiscardModal, setConfirmDiscardModal] = useState({ open: false, action: null });
   const [submittedPlayback, setSubmittedPlayback] = useState({ loading: false, url: '', expiresAtIso: '', error: '' });
 
+  // Shared Project & Task Recording Capacity + Reservation state
+  const [sharedCapacity, setSharedCapacity] = useState(null);
+  const [activeReservation, setActiveReservation] = useState(null);
+  const [autoStoppedByCapacity, setAutoStoppedByCapacity] = useState(false);
+  const [capacityError, setCapacityError] = useState('');
+  const browserSessionKeyRef = useRef(generateBrowserSessionKey(assignmentId));
+  const activeReservationRef = useRef(null);
+  activeReservationRef.current = activeReservation;
+
   // Refs for hardware & recording lifecycle
   const fullScreenStageRef = useRef(null);
   const liveVideoRef = useRef(null);
@@ -301,13 +331,78 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     [assignment]
   );
   const durationMeta = useMemo(() => resolveTaskRequiredDuration(assignment || {}), [assignment]);
-  const minDurationSec = durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0;
-  const maxDurationSec =
-    Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
-      ? Number(req.maxDurationSec)
-      : 0;
+  // Individual clip minimum floor (>= 60s) — NEVER force full shared task cumulative capacity in one clip!
+  const minDurationSec = useMemo(() => {
+    if (sharedCapacity?.minClipDurationSec > 0) return sharedCapacity.minClipDurationSec;
+    const configuredMin = Number(req.minDurationSec);
+    if (isDevDemoTask && Number.isFinite(configuredMin) && configuredMin > 0) return configuredMin;
+    return Number.isFinite(configuredMin) && configuredMin >= DEFAULT_MIN_CLIP_DURATION_SEC
+      ? Math.round(configuredMin)
+      : DEFAULT_MIN_CLIP_DURATION_SEC;
+  }, [sharedCapacity?.minClipDurationSec, req.minDurationSec, isDevDemoTask]);
+
+  // Effective maximum recording duration for THIS session = active server reservation OR MIN(Project Remaining, Task Remaining)
+  const maxDurationSec = useMemo(() => {
+    if (activeReservation?.reservedDurationSec > 0) {
+      return Math.round(Number(activeReservation.reservedDurationSec));
+    }
+    if (
+      sharedCapacity &&
+      sharedCapacity.nextAllowedDurationSec !== null &&
+      sharedCapacity.nextAllowedDurationSec !== undefined
+    ) {
+      return Math.max(0, Math.round(Number(sharedCapacity.nextAllowedDurationSec)));
+    }
+    const taskCap = durationMeta.isConfigured ? durationMeta.requiredDurationSeconds : 0;
+    const projCap =
+      Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
+        ? Math.round(Number(req.maxDurationSec))
+        : 0;
+    if (taskCap > 0 && projCap > 0) return Math.min(taskCap, projCap);
+    return taskCap || projCap || 0;
+  }, [activeReservation, sharedCapacity, durationMeta, req.maxDurationSec]);
+
   const audioRequired = effectiveRestrictions.enforceAudioCheck;
   const pauseResumeSupported = capabilities.supportsPauseResume !== false;
+
+  // Fetch authoritative live shared capacity for this assignment (Project + Task + Candidate cumulative progress)
+  const refreshSharedCapacity = useCallback(async (targetAssignment = assignment) => {
+    if (!targetAssignment?.id || isDevDemoTask) return null;
+    try {
+      const cap = await fetchAssignmentSharedCapacity(targetAssignment.id, targetAssignment);
+      if (cap) setSharedCapacity(cap);
+      return cap;
+    } catch {
+      return null;
+    }
+  }, [assignment, isDevDemoTask]);
+
+  useEffect(() => {
+    if (!assignment?.id || isDevDemoTask) return;
+    refreshSharedCapacity(assignment);
+  }, [assignment?.id, isDevDemoTask, refreshSharedCapacity]);
+
+  // Release any unsubmitted active reservation on unmount / browser tab close
+  const releaseActiveReservation = useCallback(
+    async (action = 'release', { keepalive = false } = {}) => {
+      const resId = activeReservationRef.current?.reservationId;
+      if (!resId) return;
+      activeReservationRef.current = null;
+      setActiveReservation(null);
+      await updateCapacityReservationState(resId, action, { keepalive });
+    },
+    []
+  );
+
+  // Heartbeat while actively recording so long recordings never expire prematurely
+  useEffect(() => {
+    const resId = activeReservation?.reservationId;
+    if (!resId || (recordingState !== 'recording' && recordingState !== 'paused')) return undefined;
+    const id = window.setInterval(() => {
+      updateCapacityReservationState(resId, 'heartbeat').catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [activeReservation?.reservationId, recordingState]);
 
   // Check B2 storage backend status honestly ONLY once an authorized task assignment is loaded
   useEffect(() => {
@@ -443,6 +538,11 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
+      if (activeReservationRef.current?.reservationId) {
+        updateCapacityReservationState(activeReservationRef.current.reservationId, 'release', {
+          keepalive: true,
+        }).catch(() => {});
+      }
       releaseCamera();
       qualityMonitorRef.current?.stop?.();
       exitFullscreenAndRestoreOrientation().catch(() => {});
@@ -545,18 +645,29 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   );
 
   // Derived fullscreen-camera visibility flag (kept above early returns for hook ordering)
+  const isCapacityExhausted = Boolean(
+    !isDevDemoTask && sharedCapacity && !sharedCapacity.canRecord && !activeReservation
+  );
+  const canMultiSessionContinue = Boolean(
+    !isDevDemoTask &&
+      sharedCapacity &&
+      sharedCapacity.canRecord &&
+      (sharedCapacity.project?.hasCapacityLimit || sharedCapacity.task?.hasCapacityLimit)
+  );
   const isRevisionRequestedEarly =
     assignment?.status === 'Revision Requested' ||
     existingSubmission?.qcStatus === 'REVISION_REQUESTED';
   const alreadySubmittedEarly = Boolean(
     assignment &&
       !isRevisionRequestedEarly &&
+      !canMultiSessionContinue &&
       (Boolean(existingSubmission) || !RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status))
   );
   const showFullScreenCamera = Boolean(
     !loadingTask &&
       !taskError &&
       assignment &&
+      !isCapacityExhausted &&
       !alreadySubmittedEarly &&
       recordingState !== 'recorded'
   );
@@ -681,21 +792,30 @@ export default function CandidateTaskRecorderPage({ authUid }) {
   };
 
   // Stop MediaRecorder cleanly
-  const handleStopRecording = useCallback(() => {
-    clearTimer();
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      activeTimerRef.current.stop();
-      try {
-        recorder.stop();
-      } catch {
-        // Ignore stop errors
+  const handleStopRecording = useCallback(
+    (reason = 'manual') => {
+      clearTimer();
+      if (reason === 'capacity_limit') {
+        setAutoStoppedByCapacity(true);
       }
-    }
-  }, [clearTimer]);
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        activeTimerRef.current.stop();
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+    },
+    [clearTimer]
+  );
 
-  // Start MediaRecorder AFTER fullscreen & landscape orientation lock have fully settled
-  // (starting MediaRecorder before Android completes portrait->landscape rotation causes YUV stride corruption bands!)
+  const handleCapacityAutoStop = useCallback(() => {
+    handleStopRecording('capacity_limit');
+  }, [handleStopRecording]);
+
+  // Start MediaRecorder AFTER server-side capacity reservation AND fullscreen/landscape orientation settle
   const handleStartRecording = async () => {
     if (!streamRef.current || recordingState !== 'idle' || startingRecording) return;
     if (!durationMeta.isConfigured) {
@@ -709,6 +829,46 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     setStartingRecording(true);
     setSubmitBanner(null);
     setPauseError('');
+    setCapacityError('');
+    setAutoStoppedByCapacity(false);
+
+    // 0. Server-authoritative shared capacity reservation BEFORE starting MediaRecorder
+    let reservedThisSession = null;
+    if (!isDevDemoTask && assignment?.id) {
+      try {
+        browserSessionKeyRef.current = generateBrowserSessionKey(assignment.id);
+        const reserveRes = await reserveRecordingCapacity({
+          assignmentId: assignment.id,
+          sessionKey: browserSessionKeyRef.current,
+        });
+        if (reserveRes.capacity) {
+          setSharedCapacity(reserveRes.capacity);
+        }
+        if (reserveRes.reservation) {
+          reservedThisSession = reserveRes.reservation;
+          setActiveReservation(reserveRes.reservation);
+          activeReservationRef.current = reserveRes.reservation;
+        }
+      } catch (err) {
+        if (err?.capacity) {
+          setSharedCapacity(err.capacity);
+        } else {
+          refreshSharedCapacity(assignment);
+        }
+        setCapacityError(
+          err?.message || 'Unable to reserve shared recording capacity right now.'
+        );
+        setMediaError({
+          code: err?.code || 'CAPACITY_UNAVAILABLE',
+          title: err?.title || 'Recording Capacity Unavailable',
+          message:
+            err?.message ||
+            'Shared recording capacity is currently unavailable or exhausted for this project/task.',
+        });
+        setStartingRecording(false);
+        return;
+      }
+    }
 
     try {
       // 1. AWAIT Fullscreen API + Landscape orientation lock BEFORE initializing MediaRecorder
@@ -928,6 +1088,10 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       recorder.start(1000); // Emit chunks every 1 second for resilient memory assembly
       setRecordingState('recording');
 
+      if (reservedThisSession?.reservationId) {
+        updateCapacityReservationState(reservedThisSession.reservationId, 'start_recording').catch(() => {});
+      }
+
       // Mark real authenticated Pending/Assigned task as In Progress non-blockingly
       if (!isDevDemoTask && authUid && assignment && ['Pending', 'Assigned'].includes(assignment.status)) {
         markCandidateTaskInProgress(assignment.id, candidateNotes)
@@ -1056,6 +1220,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     if (multipartStatus?.uploadSessionId) {
       handleAbortMultipartSession(multipartStatus.uploadSessionId).catch(() => {});
     }
+    if (activeReservationRef.current?.reservationId) {
+      releaseActiveReservation(action === 'back' ? 'cancel' : 'release').catch(() => {});
+    }
 
     try {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -1126,7 +1293,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         ? Number(storageStatus.maxFileSizeBytes)
         : DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES;
 
-  // Live validation of the recorded clip (computed silently; soft checks never block candidate submission)
+  // Live validation of the recorded clip (enforces >= 60s floor and <= reserved shared capacity)
   const validation = useMemo(() => {
     if (!recordedClip || !assignment) return null;
     return validateRecordedVideo({
@@ -1135,12 +1302,31 @@ export default function CandidateTaskRecorderPage({ authUid }) {
       existingSubmission,
       recording: recordedClip,
       maxFileSizeBytes: activeMaxFileSizeBytes,
+      allowedRecordingDurationSec: maxDurationSec,
+      allowMultiSession: Boolean(activeReservation?.reservationId || canMultiSessionContinue),
     });
-  }, [recordedClip, assignment, effectiveUid, existingSubmission, activeMaxFileSizeBytes]);
+  }, [
+    recordedClip,
+    assignment,
+    effectiveUid,
+    existingSubmission,
+    activeMaxFileSizeBytes,
+    maxDurationSec,
+    activeReservation?.reservationId,
+    canMultiSessionContinue,
+  ]);
 
   const canSubmitRecording = useMemo(() => {
     if (!recordedClip || !assignment || !validation) return false;
-    const hardCheckIds = new Set(['ownership', 'duplicate', 'taskStatus', 'format', 'fileSize']);
+    const hardCheckIds = new Set([
+      'ownership',
+      'duplicate',
+      'taskStatus',
+      'format',
+      'fileSize',
+      'minDuration',
+      'maxDuration',
+    ]);
     const hardBlockers = (validation.checks || []).filter(
       (c) => !c.passed && hardCheckIds.has(c.id)
     );
@@ -1276,6 +1462,9 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         assignment,
         recording: { ...recordedClip, attemptSummary: finalAttemptSummary },
         candidateNotes,
+        reservationId: activeReservationRef.current?.reservationId || '',
+        allowedRecordingDurationSec: maxDurationSec,
+        allowMultiSession: Boolean(activeReservationRef.current?.reservationId || canMultiSessionContinue),
         storageAdapter,
         maxFileSizeBytes: activeMaxFileSizeBytes,
         allowQcReviewOnSoftChecks: true,
@@ -1293,11 +1482,44 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         setUploadStage('completed');
         setMultipartStatus(null);
         setInterruptedMultipart(null);
+        activeReservationRef.current = null;
+        setActiveReservation(null);
+        setAutoStoppedByCapacity(false);
+        if (result.capacity) {
+          setSharedCapacity(result.capacity);
+        } else {
+          refreshSharedCapacity(assignment);
+        }
         setExistingSubmission({ id: result.submissionId, ...(result.metadata || { qcStatus: 'PENDING_QC' }) });
-        setAssignment((prev) => (prev ? { ...prev, status: 'Submitted', qcStatus: 'PENDING_QC' } : prev));
+        const nextSt = result.canContinueRecording ? 'In Progress' : 'Submitted';
+        setAssignment((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: nextSt,
+                qcStatus: 'PENDING_QC',
+                cumulativeSubmittedDurationSec:
+                  result.capacity?.candidate?.taskSubmittedDurationSec ??
+                  prev.cumulativeSubmittedDurationSec,
+                sessionsCount:
+                  result.capacity?.candidate?.sessionsCount ?? prev.sessionsCount,
+              }
+            : prev
+        );
+        if (result.canContinueRecording) {
+          // Clear local clip so candidate sees submission confirmation + "Continue Recording" for next session
+          if (recordedUrlRef.current) {
+            URL.revokeObjectURL(recordedUrlRef.current);
+            recordedUrlRef.current = '';
+          }
+          setRecordedClip(null);
+          setRecordingState('idle');
+        }
         setSubmitBanner({
           type: 'success',
-          title: 'Submitted — Awaiting QC',
+          title: result.canContinueRecording
+            ? 'Session Submitted — Continue Recording Available'
+            : 'Submitted — Awaiting QC',
           text: result.message,
         });
       } else {
@@ -1378,6 +1600,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
     existingSubmission?.qcStatus === 'REVISION_REQUESTED';
   const alreadySubmitted =
     !isRevisionRequested &&
+    !canMultiSessionContinue &&
     (Boolean(existingSubmission) || !RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status));
 
   const submissionQcMeta =
@@ -1433,7 +1656,7 @@ export default function CandidateTaskRecorderPage({ authUid }) {
               activeTimerRef={activeTimerRef}
               minDurationSec={minDurationSec}
               maxDurationSec={maxDurationSec}
-              onMaxDurationReached={handleStopRecording}
+              onMaxDurationReached={handleCapacityAutoStop}
             />
 
             {liveQualityHint && !pauseError && (
@@ -1810,8 +2033,89 @@ export default function CandidateTaskRecorderPage({ authUid }) {
         </div>
       )}
 
+      {/* Shared Capacity Completed Banner (Project or Task Capacity Full) */}
+      {isCapacityExhausted && (
+        <Card className="border-amber-300 bg-amber-50/70 p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+              <CheckCircle2 className="h-6 w-6" />
+            </div>
+            <div className="space-y-1">
+              <Badge variant="warning">
+                {sharedCapacity?.blockCode === 'TASK_CAPACITY_FULL'
+                  ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE
+                  : CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE}
+              </Badge>
+              <h2 className="font-display text-lg font-extrabold text-[#16324F]">
+                {sharedCapacity?.blockTitle || CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE}
+              </h2>
+              <p className="text-xs leading-relaxed text-amber-950">
+                {sharedCapacity?.blockMessage || CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_BODY}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+            {sharedCapacity?.project?.hasCapacityLimit && (
+              <div className="rounded-xl border border-amber-200 bg-white p-3">
+                <div className="text-[10px] font-bold uppercase text-[#64748B]">Project Submitted / Max</div>
+                <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                  {formatCapacityDuration(sharedCapacity.project.submittedDurationSec)} / {formatCapacityDuration(sharedCapacity.project.totalCapacitySec)}
+                </div>
+              </div>
+            )}
+            {sharedCapacity?.task?.hasCapacityLimit && (
+              <div className="rounded-xl border border-amber-200 bg-white p-3">
+                <div className="text-[10px] font-bold uppercase text-[#64748B]">Task Submitted / Max</div>
+                <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                  {formatCapacityDuration(sharedCapacity.task.submittedDurationSec)} / {formatCapacityDuration(sharedCapacity.task.totalCapacitySec)}
+                </div>
+              </div>
+            )}
+            <div className="rounded-xl border border-amber-200 bg-white p-3">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Your Submitted Duration</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-emerald-700">
+                {formatCapacityDuration(sharedCapacity?.candidate?.taskSubmittedDurationSec || 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-white p-3">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Your Sessions</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                {sharedCapacity?.candidate?.sessionsCount || 0}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" onClick={() => navigate('/candidate/tasks')}>
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to My Projects
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {/* Auto-Stopped at Remaining Capacity Notice on Mandatory Video Review Screen */}
+      {autoStoppedByCapacity && recordedClip && (
+        <div role="status" className="flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-xs text-sky-950">
+          <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#159BD7]" />
+          <div>
+            <div className="font-bold">Recording Automatically Stopped at Remaining Shared Capacity</div>
+            <p className="mt-0.5 leading-relaxed">
+              Your recording reached the maximum authorized duration ({formatRecordingDuration(maxDurationSec)}) for the remaining shared capacity. Please review your video below and click Confirm &amp; Submit.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {capacityError && !isCapacityExhausted && (
+        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <div className="font-semibold">{capacityError}</div>
+        </div>
+      )}
+
       {/* Duplicate Submission / Approved / Rejected / Pending QC Lockout State */}
-      {alreadySubmitted ? (
+      {!isCapacityExhausted && alreadySubmitted ? (
         <Card
           className={`p-6 space-y-4 ${
             assignmentAppealState.isPendingApproval

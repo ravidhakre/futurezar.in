@@ -1199,6 +1199,8 @@ export function validateRecordedVideo({
   recording = {},
   maxFileSizeBytes = DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
   durationToleranceSec = METADATA_DURATION_TOLERANCE_SEC,
+  allowedRecordingDurationSec = 0,
+  allowMultiSession = false,
 } = {}) {
   const errors = [];
   const warnings = [];
@@ -1207,20 +1209,41 @@ export function validateRecordedVideo({
   const req = assignment?.recordingRequirements || {};
   const effectiveRestrictions = resolveEffectiveRestrictions(assignment || {});
   const durationConfig = resolveTaskRequiredDuration(assignment);
-  const minDurationSec = durationConfig.isConfigured
-    ? Math.max(MIN_REQUIRED_VIDEO_DURATION_SECONDS, durationConfig.requiredDurationSeconds)
+  const isSharedCapacityMode = Boolean(
+    allowMultiSession || (Number.isFinite(Number(allowedRecordingDurationSec)) && Number(allowedRecordingDurationSec) > 0)
+  );
+  // In Shared Capacity Mode: per-clip floor is Project/Task minDurationSec (>= 60s), while
+  // Task `requiredDurationSeconds` is the SHARED CUMULATIVE TASK CAPACITY (not a per-clip minimum).
+  // In Legacy Single-Clip Mode (direct calls without reservation/shared-capacity args): preserve existing tests.
+  const configuredMinClip = Number(req.minDurationSec);
+  const minDurationSec = isSharedCapacityMode
+    ? Number.isFinite(configuredMinClip) && configuredMinClip >= MIN_REQUIRED_VIDEO_DURATION_SECONDS
+      ? Math.round(configuredMinClip)
+      : MIN_REQUIRED_VIDEO_DURATION_SECONDS
+    : durationConfig.isConfigured
+      ? Math.max(MIN_REQUIRED_VIDEO_DURATION_SECONDS, durationConfig.requiredDurationSeconds)
+      : 0;
+  const configuredTaskCapacitySec = durationConfig.isConfigured
+    ? durationConfig.requiredDurationSeconds
     : 0;
-  const configuredMaxDurationSec =
+  const configuredProjectMaxSec =
     Number.isFinite(Number(req.maxDurationSec)) && Number(req.maxDurationSec) > 0
       ? Number(req.maxDurationSec)
       : 0;
+  const activeMaxAllowedSec = isSharedCapacityMode
+    ? Number.isFinite(Number(allowedRecordingDurationSec)) && Number(allowedRecordingDurationSec) > 0
+      ? Math.round(Number(allowedRecordingDurationSec))
+      : configuredTaskCapacitySec > 0 && configuredProjectMaxSec > 0
+        ? Math.min(configuredTaskCapacitySec, configuredProjectMaxSec)
+        : configuredTaskCapacitySec || configuredProjectMaxSec
+    : configuredProjectMaxSec;
   const audioRequired = effectiveRestrictions.enforceAudioCheck;
 
-  // 0. Task configured duration check (never silently assume 15 minutes)
+  // 0. Task duration configuration check
   if (!durationConfig.isConfigured) {
     checks.push({
       id: 'durationConfig',
-      label: 'Task required duration configuration',
+      label: 'Task shared duration configuration',
       passed: false,
       detail: durationConfig.warning,
     });
@@ -1241,10 +1264,16 @@ export function validateRecordedVideo({
     errors.push('Task ownership verification failed. You can only record tasks assigned to your account.');
   }
 
-  // 2. Duplicate submission prevention (allows re-recording ONLY when Super Admin explicitly sets REVISION_REQUESTED)
-  const isLockedStatus = Boolean(assignment && LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status));
+  // 2. Duplicate submission prevention (allows cumulative multi-session clips when shared capacity remains
+  //    OR explicit QC Revision Requested re-recordings)
+  const isLockedStatus = Boolean(
+    assignment &&
+      (assignment.status === 'Completed' ||
+        (!allowMultiSession && LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status)))
+  );
   const hasBlockingExistingSubmission = Boolean(
-    existingSubmission &&
+    !allowMultiSession &&
+      existingSubmission &&
       existingSubmission.qcStatus !== 'REVISION_REQUESTED' &&
       assignment?.status !== 'Revision Requested'
   );
@@ -1254,9 +1283,11 @@ export function validateRecordedVideo({
     label: 'Duplicate submission & task lock check',
     passed: duplicateOk,
     detail: duplicateOk
-      ? assignment?.status === 'Revision Requested' || existingSubmission?.qcStatus === 'REVISION_REQUESTED'
-        ? 'Authorized revision re-recording enabled'
-        : 'No existing submission on file'
+      ? allowMultiSession
+        ? 'Multi-session shared recording enabled'
+        : assignment?.status === 'Revision Requested' || existingSubmission?.qcStatus === 'REVISION_REQUESTED'
+          ? 'Authorized revision re-recording enabled'
+          : 'No existing submission on file'
       : assignment?.status === 'Completed'
         ? 'This task is already completed and locked.'
         : 'This task has already been submitted and is locked awaiting QC.',
@@ -1270,9 +1301,10 @@ export function validateRecordedVideo({
   }
 
   // 3. Task status eligibility
-  const statusOk = Boolean(
-    assignment && RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status)
-  );
+  const allowedStatuses = allowMultiSession
+    ? [...RECORDABLE_ASSIGNMENT_STATUSES, 'Submitted']
+    : RECORDABLE_ASSIGNMENT_STATUSES;
+  const statusOk = Boolean(assignment && allowedStatuses.includes(assignment.status));
   checks.push({
     id: 'taskStatus',
     label: 'Task status eligibility',
@@ -1377,23 +1409,24 @@ export function validateRecordedVideo({
     );
   }
 
-  // 7. Maximum duration (ONLY enforced when explicitly configured by Super Admin)
-  if (configuredMaxDurationSec > 0) {
+  // 7. Maximum allowed recording duration (enforces active shared capacity reservation or project/task cap)
+  if (activeMaxAllowedSec > 0) {
+    const maxTol = Math.max(0, Number(durationToleranceSec) || 0);
     const maxDurOk =
       Number.isFinite(effectiveDurationSec) &&
       effectiveDurationSec > 0 &&
-      effectiveDurationSec <= configuredMaxDurationSec;
+      effectiveDurationSec <= activeMaxAllowedSec + maxTol;
     checks.push({
       id: 'maxDuration',
-      label: `Maximum duration (${formatRecordingDuration(configuredMaxDurationSec)})`,
+      label: `Remaining shared capacity (${formatRecordingDuration(activeMaxAllowedSec)})`,
       passed: maxDurOk,
       detail: maxDurOk
-        ? `Within ${formatRecordingDuration(configuredMaxDurationSec)} limit`
-        : `Recorded ${formatRecordingDuration(Math.round(effectiveDurationSec))} exceeds maximum ${formatRecordingDuration(configuredMaxDurationSec)}.`,
+        ? `Within ${formatRecordingDuration(activeMaxAllowedSec)} remaining capacity`
+        : `Recorded ${formatRecordingDuration(Math.round(effectiveDurationSec))} exceeds allowed ${formatRecordingDuration(activeMaxAllowedSec)}.`,
     });
-    if (!maxDurOk && effectiveDurationSec > configuredMaxDurationSec) {
+    if (!maxDurOk && effectiveDurationSec > activeMaxAllowedSec + maxTol) {
       errors.push(
-        `Recording duration (${formatRecordingDuration(Math.round(effectiveDurationSec))}) exceeds the maximum allowed limit of ${formatRecordingDuration(configuredMaxDurationSec)}.`
+        `Recording duration (${formatRecordingDuration(Math.round(effectiveDurationSec))}) exceeds the maximum allowed limit of ${formatRecordingDuration(activeMaxAllowedSec)}.`
       );
     }
   }

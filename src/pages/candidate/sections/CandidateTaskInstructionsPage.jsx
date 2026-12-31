@@ -55,6 +55,11 @@ import {
 import { getDevDemoAssignmentById } from './CandidateRecordingTasksPage';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 import { fetchTaskTranslation } from '../../../services/taskTranslationService';
+import {
+  CAPACITY_MESSAGES,
+  fetchAssignmentSharedCapacity,
+  formatCapacityDuration,
+} from '../../../services/recordingCapacityService';
 
 export default function CandidateTaskInstructionsPage({ authUid }) {
   const { assignmentId } = useParams();
@@ -81,6 +86,7 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
   const [error, setError] = useState('');
   const [assignment, setAssignment] = useState(null);
   const [existingSubmission, setExistingSubmission] = useState(null);
+  const [sharedCapacity, setSharedCapacity] = useState(null);
 
   const [acknowledged, setAcknowledged] = useState(false);
   const [checkingDevice, setCheckingDevice] = useState(false);
@@ -95,6 +101,19 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
     maxFileSizeBytes: DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES,
     errorMessage: '',
   });
+
+  useEffect(() => {
+    if (!assignment?.id || devDemoTask) return undefined;
+    let active = true;
+    fetchAssignmentSharedCapacity(assignment.id, assignment)
+      .then((cap) => {
+        if (active && cap) setSharedCapacity(cap);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [assignment?.id, devDemoTask]);
 
   useEffect(() => {
     if (!assignment) return undefined;
@@ -348,18 +367,28 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
         ? assignment.qualityChecklist
         : DEFAULT_QUALITY_CHECKLIST;
 
+  const isCapacityFull = Boolean(sharedCapacity && !sharedCapacity.canRecord);
+  const canMultiSessionRecord = Boolean(
+    sharedCapacity &&
+      sharedCapacity.canRecord &&
+      (sharedCapacity.project?.hasCapacityLimit || sharedCapacity.task?.hasCapacityLimit)
+  );
   const isRevisionRequested =
     assignment.status === 'Revision Requested' ||
     existingSubmission?.qcStatus === 'REVISION_REQUESTED';
   const isLockedSubmitted =
     !isRevisionRequested &&
+    !canMultiSessionRecord &&
     (LOCKED_ASSIGNMENT_STATUSES.includes(assignment.status) ||
       Boolean(existingSubmission && existingSubmission.qcStatus !== 'REVISION_REQUESTED'));
   const isRejectedLocked = assignment.status === 'Rejected' && !isRevisionRequested;
   const isRecordableStatus =
+    !isCapacityFull &&
     !isLockedSubmitted &&
     !isRejectedLocked &&
-    RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status);
+    (canMultiSessionRecord
+      ? [...RECORDABLE_ASSIGNMENT_STATUSES, 'Submitted'].includes(assignment.status)
+      : RECORDABLE_ASSIGNMENT_STATUSES.includes(assignment.status));
 
   const deviceGateSatisfied =
     Boolean(effectiveRestrictions.bypassDeviceCompatibilityGate) || Boolean(deviceResult?.passed);
@@ -376,6 +405,102 @@ export default function CandidateTaskInstructionsPage({ authUid }) {
 
   return (
     <div className="space-y-5">
+      {/* Shared Project & Task Recording Capacity Card + Capacity Completed Banners */}
+      {sharedCapacity && (
+        <Card
+          className={
+            isCapacityFull
+              ? 'border-amber-300 bg-amber-50/75'
+              : 'border-[#159BD7]/25 bg-white'
+          }
+        >
+          {isCapacityFull ? (
+            <div className="mb-3 flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-100/70 p-3 text-xs text-amber-950">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div>
+                <div className="font-display text-sm font-extrabold">
+                  {sharedCapacity.blockCode === 'TASK_CAPACITY_FULL'
+                    ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE
+                    : CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE}
+                </div>
+                <p className="mt-0.5 leading-relaxed">
+                  {sharedCapacity.blockMessage ||
+                    (sharedCapacity.blockCode === 'TASK_CAPACITY_FULL'
+                      ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_BODY
+                      : CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_BODY)}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+            <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Project Capacity</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                {sharedCapacity.project?.hasCapacityLimit
+                  ? `${formatCapacityDuration(sharedCapacity.project.submittedDurationSec)} / ${formatCapacityDuration(sharedCapacity.project.totalCapacitySec)}`
+                  : 'Unlimited'}
+              </div>
+              {sharedCapacity.project?.hasCapacityLimit && (
+                <div className="text-[10px] text-[#0E76A8]">
+                  Remaining: {formatCapacityDuration(sharedCapacity.project.remainingCapacitySec ?? 0)}
+                </div>
+              )}
+            </div>
+            <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Task Capacity</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                {sharedCapacity.task?.hasCapacityLimit
+                  ? `${formatCapacityDuration(sharedCapacity.task.submittedDurationSec)} / ${formatCapacityDuration(sharedCapacity.task.totalCapacitySec)}`
+                  : 'Unlimited'}
+              </div>
+              {sharedCapacity.task?.hasCapacityLimit && (
+                <div className="text-[10px] text-[#0E76A8]">
+                  Remaining: {formatCapacityDuration(sharedCapacity.task.remainingCapacitySec ?? 0)}
+                </div>
+              )}
+            </div>
+            <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[#0E76A8]">Next Clip Limit</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-[#0E76A8]">
+                {sharedCapacity.nextAllowedDurationSec !== null
+                  ? formatCapacityDuration(sharedCapacity.nextAllowedDurationSec)
+                  : 'Unlimited'}
+              </div>
+              <div className="text-[10px] text-[#475569]">
+                Min clip: {formatCapacityDuration(sharedCapacity.minClipDurationSec || 60)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Your Cumulative</div>
+              <div className="mt-0.5 font-display text-sm font-bold text-emerald-800">
+                {formatCapacityDuration(sharedCapacity.candidate?.taskSubmittedDurationSec || 0)}
+              </div>
+              <div className="text-[10px] text-emerald-700">
+                {sharedCapacity.candidate?.sessionsCount || 0} session(s)
+              </div>
+            </div>
+            <div className="col-span-2 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Your Submission History</div>
+              {(sharedCapacity.candidate?.submissionHistory || []).length === 0 ? (
+                <div className="mt-1 text-[11px] text-[#64748B]">No sessions submitted yet.</div>
+              ) : (
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {sharedCapacity.candidate.submissionHistory.slice(0, 6).map((h) => (
+                    <span
+                      key={h.submissionId}
+                      className="rounded-lg border border-[#E5EAF0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#16324F]"
+                    >
+                      S{h.sessionNumber}: {formatCapacityDuration(h.durationSec)} ({h.qcStatus})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+
       {/* Top Frosted Glass Header */}
       <div className="fz-glass-hero rounded-2xl p-4 text-white sm:p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">

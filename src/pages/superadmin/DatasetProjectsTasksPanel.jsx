@@ -46,6 +46,11 @@ import { clearStorageStatusCache } from '../../services/videoStorageAdapter';
 import { TASK_QUALITY_PROFILE_OPTIONS } from '../../services/videoQualityAnalyzer';
 import { PAYMENT_MODELS } from '../../services/videoQcSegmentClient';
 import {
+  CAPACITY_MESSAGES,
+  fetchAdminSharedCapacityOverview,
+  formatCapacityDuration,
+} from '../../services/recordingCapacityService';
+import {
   DATASET_ASSIGNMENT_STATUSES,
   DATASET_CATEGORIES,
   DATASET_CATEGORY_OPTIONS,
@@ -241,6 +246,34 @@ export default function DatasetProjectsTasksPanel({
 
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState('');
+
+  // Admin Shared Capacity Overview & Candidate Contribution Report
+  const [capacityReports, setCapacityReports] = useState([]);
+  const [capacityLoading, setCapacityLoading] = useState(false);
+  const [capacityError, setCapacityError] = useState('');
+  const [selectedCapacityProjectId, setSelectedCapacityProjectId] = useState('');
+
+  const loadCapacityOverview = useCallback(async () => {
+    setCapacityLoading(true);
+    setCapacityError('');
+    try {
+      const list = await fetchAdminSharedCapacityOverview();
+      setCapacityReports(list);
+      if (!selectedCapacityProjectId && list.length > 0) {
+        setSelectedCapacityProjectId(list[0]?.project?.projectId || '');
+      }
+    } catch (err) {
+      setCapacityError(err?.message || 'Unable to load shared recording capacity report.');
+    } finally {
+      setCapacityLoading(false);
+    }
+  }, [selectedCapacityProjectId]);
+
+  useEffect(() => {
+    if (subTab === 'capacity') {
+      loadCapacityOverview();
+    }
+  }, [subTab, loadCapacityOverview]);
 
   // Lazy Firestore subscriptions — ONLY active while this tab is mounted!
   const { data, loading, syncStatus } = useRealtimeBundle(
@@ -1021,6 +1054,7 @@ export default function DatasetProjectsTasksPanel({
               { id: 'projects', label: `Projects (${projects.length})` },
               { id: 'tasks', label: `Tasks (${tasks.length})` },
               { id: 'assignments', label: `Candidate Assignments (${assignments.length})` },
+              { id: 'capacity', label: 'Shared Capacity' },
               { id: 'policies', label: `Recording Policies (${policyPresets.length})` },
             ].map((tab) => (
               <button
@@ -1180,19 +1214,26 @@ export default function DatasetProjectsTasksPanel({
                           {p.deadline || 'No deadline'}
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-3">
-                          <Badge
-                            variant={
-                              p.status === 'ACTIVE'
-                                ? 'success'
-                                : p.status === 'PAUSED'
-                                  ? 'warning'
-                                  : p.status === 'CLOSED'
-                                    ? 'danger'
-                                    : 'neutral'
-                            }
-                          >
-                            {p.status}
-                          </Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge
+                              variant={
+                                p.status === 'ACTIVE'
+                                  ? 'success'
+                                  : p.status === 'PAUSED'
+                                    ? 'warning'
+                                    : p.status === 'CLOSED'
+                                      ? 'danger'
+                                      : 'neutral'
+                              }
+                            >
+                              {p.status}
+                            </Badge>
+                            {String(p.capacityStatus || '').toUpperCase() === 'CAPACITY_FULL' && (
+                              <Badge variant="warning">
+                                {CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE}
+                              </Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-3 text-right">
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -1523,6 +1564,229 @@ export default function DatasetProjectsTasksPanel({
               </tbody>
             </table>
             </div>
+          </div>
+        )}
+
+        {/* VIEW 3B: SHARED RECORDING CAPACITY & CANDIDATE CONTRIBUTION OVERVIEW */}
+        {subTab === 'capacity' && (
+          <div className="mt-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#16324F]">
+                  Shared Project &amp; Task Recording Capacity Accounting
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Tracks shared cumulative submitted duration, live reserved sessions, remaining capacity, QC-approved vs QC-rejected durations, and PII-safe candidate contributions.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" disabled={capacityLoading} onClick={loadCapacityOverview}>
+                <RotateCcw className={`h-3.5 w-3.5 ${capacityLoading ? 'animate-spin' : ''}`} /> Refresh Capacity
+              </Button>
+            </div>
+
+            {capacityError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                {capacityError}
+              </div>
+            )}
+
+            {capacityLoading ? (
+              <div className="py-10 text-center text-xs text-[#64748B]">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin text-[#159BD7]" />
+                <p className="mt-2">Calculating live shared capacity &amp; candidate contributions...</p>
+              </div>
+            ) : capacityReports.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#CBD5E1] py-8 text-center text-xs text-[#64748B]">
+                No dataset projects found for shared capacity tracking.
+              </div>
+            ) : (() => {
+              const activeRep =
+                capacityReports.find((r) => r.project?.projectId === selectedCapacityProjectId) ||
+                capacityReports[0];
+              const pCap = activeRep?.project || {};
+              return (
+                <div className="space-y-4">
+                  {/* Project Selector */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-[#16324F]">Select Project:</span>
+                    <select
+                      value={pCap.projectId || ''}
+                      onChange={(e) => setSelectedCapacityProjectId(e.target.value)}
+                      className="rounded-xl border border-[#E5EAF0] bg-white px-3 py-1.5 text-xs font-semibold text-[#16324F]"
+                    >
+                      {capacityReports.map((r) => (
+                        <option key={r.project?.projectId} value={r.project?.projectId}>
+                          {r.project?.projectName} ({r.project?.capacityStatus === 'CAPACITY_FULL' ? 'Recording Capacity Completed' : r.project?.capacityStatus || 'ACTIVE'})
+                        </option>
+                      ))}
+                    </select>
+                    <Badge variant={pCap.capacityStatus === 'CAPACITY_FULL' ? 'warning' : 'success'}>
+                      {pCap.capacityStatus === 'CAPACITY_FULL'
+                        ? CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE
+                        : pCap.capacityStatus || 'ACTIVE'}
+                    </Badge>
+                    {pCap.capacityCompletedAtIso && (
+                      <span className="text-[11px] font-semibold text-amber-800">
+                        Completed: {new Date(pCap.capacityCompletedAtIso).toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Project-Level Capacity Cards */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8 text-xs">
+                    <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-[#64748B]">Total Capacity</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                        {pCap.hasCapacityLimit ? formatCapacityDuration(pCap.totalCapacitySec) : 'Unlimited'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-[#0E76A8]">Submitted</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-[#0E76A8]">
+                        {formatCapacityDuration(pCap.submittedDurationSec)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-amber-700">Reserved</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-amber-800">
+                        {formatCapacityDuration(pCap.reservedDurationSec)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#E5EAF0] bg-white p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-[#64748B]">Remaining</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                        {pCap.hasCapacityLimit ? formatCapacityDuration(pCap.remainingCapacitySec ?? 0) : 'Unlimited'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700">QC Approved</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-emerald-800">
+                        {formatCapacityDuration(pCap.approvedDurationSec)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-rose-700">QC Rejected</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-rose-800">
+                        {formatCapacityDuration(pCap.rejectedDurationSec)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-[#64748B]">Candidates</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                        {pCap.participatingCandidatesCount || 0}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2.5">
+                      <div className="text-[10px] font-bold uppercase text-[#64748B]">Submissions</div>
+                      <div className="mt-0.5 font-display text-sm font-bold text-[#16324F]">
+                        {pCap.submissionsCount || 0}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Task-Level Shared Capacity Breakdown */}
+                  <div className="rounded-2xl border border-[#E5EAF0] bg-white p-3.5">
+                    <div className="mb-2 font-display text-xs font-bold uppercase tracking-wider text-[#16324F]">
+                      Task-Level Shared Capacity ({(activeRep?.tasks || []).length})
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#F8FAFC] text-[10px] font-bold uppercase text-[#64748B]">
+                          <tr>
+                            <th className="px-3 py-2">Task</th>
+                            <th className="px-3 py-2">Capacity</th>
+                            <th className="px-3 py-2">Submitted</th>
+                            <th className="px-3 py-2">Reserved</th>
+                            <th className="px-3 py-2">Remaining</th>
+                            <th className="px-3 py-2">Approved / Rejected</th>
+                            <th className="px-3 py-2">Participants</th>
+                            <th className="px-3 py-2">Capacity Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E5EAF0]">
+                          {(activeRep?.tasks || []).map((t) => (
+                            <tr key={t.taskId}>
+                              <td className="px-3 py-2 font-semibold text-[#16324F]">{t.taskTitle}</td>
+                              <td className="px-3 py-2">{t.hasCapacityLimit ? formatCapacityDuration(t.totalCapacitySec) : 'Unlimited'}</td>
+                              <td className="px-3 py-2 font-semibold text-[#0E76A8]">{formatCapacityDuration(t.submittedDurationSec)}</td>
+                              <td className="px-3 py-2 text-amber-700">{formatCapacityDuration(t.reservedDurationSec)}</td>
+                              <td className="px-3 py-2 font-semibold">{t.hasCapacityLimit ? formatCapacityDuration(t.remainingCapacitySec ?? 0) : 'Unlimited'}</td>
+                              <td className="px-3 py-2">
+                                <span className="text-emerald-700">{formatCapacityDuration(t.approvedDurationSec)}</span>
+                                {' / '}
+                                <span className="text-rose-700">{formatCapacityDuration(t.rejectedDurationSec)}</span>
+                              </td>
+                              <td className="px-3 py-2">{t.participatingCandidatesCount || 0} ({t.submissionsCount || 0} clips)</td>
+                              <td className="px-3 py-2">
+                                <Badge variant={t.capacityStatus === 'CAPACITY_FULL' ? 'warning' : 'success'}>
+                                  {t.capacityStatus === 'CAPACITY_FULL'
+                                    ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE
+                                    : t.capacityStatus}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Candidate-Wise Contribution Breakdown (PII-Free) */}
+                  <div className="rounded-2xl border border-[#E5EAF0] bg-white p-3.5">
+                    <div className="mb-2 font-display text-xs font-bold uppercase tracking-wider text-[#16324F]">
+                      Candidate-Wise Contributions ({(activeRep?.candidateContributions || []).length}) — PII Redacted
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#F8FAFC] text-[10px] font-bold uppercase text-[#64748B]">
+                          <tr>
+                            <th className="px-3 py-2">Candidate</th>
+                            <th className="px-3 py-2">Sessions</th>
+                            <th className="px-3 py-2">Submitted</th>
+                            <th className="px-3 py-2">QC Approved</th>
+                            <th className="px-3 py-2">QC Rejected</th>
+                            <th className="px-3 py-2">Task Breakdown</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E5EAF0]">
+                          {(activeRep?.candidateContributions || []).length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-3 py-5 text-center text-[#64748B]">
+                                No candidate recording contributions submitted for this project yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            (activeRep?.candidateContributions || []).map((c) => (
+                              <tr key={c.candidateUid}>
+                                <td className="px-3 py-2">
+                                  <div className="font-semibold text-[#16324F]">{c.candidateName}</div>
+                                  <div className="font-mono text-[10px] text-[#64748B]">{c.candidateId}</div>
+                                </td>
+                                <td className="px-3 py-2">{c.sessionsCount}</td>
+                                <td className="px-3 py-2 font-semibold text-[#0E76A8]">
+                                  {formatCapacityDuration(c.submittedDurationSec)}
+                                </td>
+                                <td className="px-3 py-2 text-emerald-700">
+                                  {formatCapacityDuration(c.approvedDurationSec)}
+                                </td>
+                                <td className="px-3 py-2 text-rose-700">
+                                  {formatCapacityDuration(c.rejectedDurationSec)}
+                                </td>
+                                <td className="px-3 py-2 text-[11px] text-[#475569]">
+                                  {(c.taskContributions || [])
+                                    .map((tc) => `${tc.taskTitle}: ${formatCapacityDuration(tc.submittedDurationSec)} (${tc.sessionsCount})`)
+                                    .join(' • ') || '—'}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -2073,9 +2337,9 @@ export default function DatasetProjectsTasksPanel({
                 placeholder="MP4 (H.264)"
               />
               <FormInput
-                label="Min Clip Duration (sec)"
+                label="Min Clip Duration (sec — per video floor >= 60s)"
                 type="number"
-                min="0"
+                min="60"
                 value={projectForm.recordingRequirements.minDurationSec}
                 onChange={(e) =>
                   setProjectForm((p) => ({
@@ -2085,9 +2349,9 @@ export default function DatasetProjectsTasksPanel({
                 }
               />
               <FormInput
-                label="Max Clip Duration (sec)"
+                label="Max Clip Duration (sec — Shared Project Capacity)"
                 type="number"
-                min="1"
+                min="0"
                 value={projectForm.recordingRequirements.maxDurationSec}
                 onChange={(e) =>
                   setProjectForm((p) => ({
@@ -2417,10 +2681,10 @@ export default function DatasetProjectsTasksPanel({
               />
             </div>
             <FormInput
-              label="Required Recording Duration (Minutes)"
+              label="Required Recording Duration (Minutes — Shared Task Capacity)"
               type="number"
               step="0.5"
-              min="0.5"
+              min="1"
               max="1440"
               required
               value={taskForm.requiredDurationMinutes}

@@ -1545,6 +1545,22 @@ service cloud.firestore {
         && (!('qcPolicy' in data) || data.qcPolicy == null || (data.qcPolicy is map && data.qcPolicy.size() <= 20));
     }
 
+    function isValidSharedCapacityTelemetry(data) {
+      return (!('capacityStatus' in data) || data.capacityStatus in ['ACTIVE', 'CAPACITY_FULL', 'PAUSED', 'CLOSED'])
+        && (!('submittedDurationSec' in data) || (data.submittedDurationSec is number && data.submittedDurationSec >= 0))
+        && (!('reservedDurationSec' in data) || (data.reservedDurationSec is number && data.reservedDurationSec >= 0))
+        && (!('approvedDurationSec' in data) || (data.approvedDurationSec is number && data.approvedDurationSec >= 0))
+        && (!('rejectedDurationSec' in data) || (data.rejectedDurationSec is number && data.rejectedDurationSec >= 0))
+        && (!('capacityCompletedAtIso' in data) || data.capacityCompletedAtIso == null || (data.capacityCompletedAtIso is string && data.capacityCompletedAtIso.size() <= 64));
+    }
+
+    function isValidAssignmentCapacityTelemetry(data) {
+      return (!('cumulativeSubmittedDurationSec' in data) || (data.cumulativeSubmittedDurationSec is number && data.cumulativeSubmittedDurationSec >= 0))
+        && (!('sessionsCount' in data) || (data.sessionsCount is number && data.sessionsCount >= 0))
+        && (!('projectCapacityStatus' in data) || data.projectCapacityStatus in ['ACTIVE', 'CAPACITY_FULL', 'PAUSED', 'CLOSED'])
+        && (!('taskCapacityStatus' in data) || data.taskCapacityStatus in ['ACTIVE', 'CAPACITY_FULL', 'PAUSED', 'CLOSED']);
+    }
+
     match /dataset_projects/{projectId} {
       allow read: if isAdminOrAbove();
 
@@ -1553,6 +1569,7 @@ service cloud.firestore {
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
         && request.resource.data.createdByUid == uid()
         && isValidDatasetProjectRateAndPolicy(request.resource.data)
+        && isValidSharedCapacityTelemetry(request.resource.data)
         && hasOnlyKeys([
           'name',
           'description',
@@ -1571,6 +1588,12 @@ service cloud.firestore {
           'paymentModel',
           'unitRateInr',
           'qcPolicy',
+          'capacityStatus',
+          'submittedDurationSec',
+          'reservedDurationSec',
+          'approvedDurationSec',
+          'rejectedDurationSec',
+          'capacityCompletedAtIso',
           'createdByUid',
           'createdByEmail',
           'updatedByUid',
@@ -1583,6 +1606,7 @@ service cloud.firestore {
         && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
         && isValidDatasetProjectRateAndPolicy(request.resource.data)
+        && isValidSharedCapacityTelemetry(request.resource.data)
         && changedKeysExclude(['createdAt', 'createdByUid', 'createdByEmail']);
 
       allow delete: if false;
@@ -1601,6 +1625,7 @@ service cloud.firestore {
         && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
         && request.resource.data.createdByUid == uid()
+        && isValidSharedCapacityTelemetry(request.resource.data)
         && hasOnlyKeys([
           'projectId',
           'projectName',
@@ -1619,6 +1644,12 @@ service cloud.firestore {
           'deadline',
           'status',
           'taskVersion',
+          'capacityStatus',
+          'submittedDurationSec',
+          'reservedDurationSec',
+          'approvedDurationSec',
+          'rejectedDurationSec',
+          'capacityCompletedAtIso',
           'createdByUid',
           'createdByEmail',
           'updatedByUid',
@@ -1631,6 +1662,7 @@ service cloud.firestore {
         && request.resource.data.projectId == resource.data.projectId
         && request.resource.data.ownershipType in ['CLIENT_PROJECT', 'FUTUREZAR_OWNED_DATASET']
         && request.resource.data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'CLOSED']
+        && isValidSharedCapacityTelemetry(request.resource.data)
         && changedKeysExclude(['projectId', 'createdAt', 'createdByUid', 'createdByEmail']);
 
       allow delete: if false;
@@ -1655,6 +1687,7 @@ service cloud.firestore {
         && request.resource.data.assignedByUid == uid()
         && (!('hourlyRateInr' in request.resource.data) || (request.resource.data.hourlyRateInr is number && request.resource.data.hourlyRateInr >= 0 && request.resource.data.hourlyRateInr <= 1000000))
         && (!('paymentModel' in request.resource.data) || request.resource.data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
+        && isValidAssignmentCapacityTelemetry(request.resource.data)
         && hasOnlyKeys([
           'projectId',
           'projectName',
@@ -1689,6 +1722,10 @@ service cloud.firestore {
           'approvalStatus',
           'adminNotes',
           'candidateNotes',
+          'cumulativeSubmittedDurationSec',
+          'sessionsCount',
+          'projectCapacityStatus',
+          'taskCapacityStatus',
           'assignedByUid',
           'assignedByEmail',
           'assignedAt',
@@ -1705,6 +1742,7 @@ service cloud.firestore {
           && request.resource.data.get('ownershipType', 'CLIENT_PROJECT') == resource.data.get('ownershipType', 'CLIENT_PROJECT')
           && (!('hourlyRateInr' in request.resource.data) || (request.resource.data.hourlyRateInr is number && request.resource.data.hourlyRateInr >= 0 && request.resource.data.hourlyRateInr <= 1000000))
           && (!('paymentModel' in request.resource.data) || request.resource.data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
+          && isValidAssignmentCapacityTelemetry(request.resource.data)
           && request.resource.data.status in [
             'Pending',
             'Assigned',
@@ -3242,6 +3280,46 @@ service cloud.firestore {
 
     match /assignment_locks/{lockId} {
       allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 27. Shared Project & Task Recording Capacity System
+    //     Assumed Data Models & Security Invariants:
+    //     All writes across these collections are strictly Cloudflare Worker
+    //     Service Account ONLY (zero client write privilege escalation so
+    //     candidates can never spoof reservations, extend expiry, bypass locks,
+    //     or tamper with audit logs).
+    //     - `recording_capacity_reservations/{reservationId}`:
+    //         Per-session shared capacity reservations containing `projectId`,
+    //         `taskId`, `assignmentId`, `candidateUid`, `reservedDurationSec`,
+    //         `status` ('RESERVED'|'RECORDING'|'SUBMITTED'|'RELEASED'|'EXPIRED'|
+    //         'CANCELLED'), `expiresAtIso`, and lifecycle timestamps.
+    //         Admin / Super Admin may `get`/`list` all reservations.
+    //         Authenticated candidates may `get`/`list` STRICTLY their own
+    //         reservations (`resource.data.candidateUid == uid()`).
+    //         All client writes (`create`, `update`, `delete`) are DENIED.
+    //     - `recording_capacity_locks/{lockId}`:
+    //         Distributed project capacity concurrency lock (`cap_lock_{projectId}`).
+    //         Strictly Cloudflare Worker Service Account ONLY (`read, write: if false`).
+    //     - `recording_capacity_audit_logs/{logId}`:
+    //         Immutable append-only audit trail of reservation, expiry, submission
+    //         consumption, and capacity completion transitions. Read-only for
+    //         Admin / Super Admin (`get`, `list`); all client writes DENIED.
+    // -------------------------------------------------------------------------
+    match /recording_capacity_reservations/{reservationId} {
+      allow get, list: if isAdminOrAbove();
+      allow get: if isSignedIn() && resource != null && resource.data.candidateUid == uid();
+      allow list: if isSignedIn() && resource.data.candidateUid == uid();
+      allow create, update, delete: if false;
+    }
+
+    match /recording_capacity_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /recording_capacity_audit_logs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create, update, delete: if false;
     }
 
     // -------------------------------------------------------------------------

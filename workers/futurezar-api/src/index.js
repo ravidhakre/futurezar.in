@@ -124,6 +124,13 @@ import { handleLegalGovernanceRoutes } from './legalGovernanceService.js';
 import { handleFinanceOperationsRoutes } from './financeOperationsService.js';
 import { handleAssignmentEngineRoutes } from './assignmentEngineService.js';
 import {
+  acquireProjectCapacityLock,
+  finalizeUploadSharedCapacityConsumption,
+  handleRecordingCapacityRoutes,
+  releaseProjectCapacityLock,
+  validateUploadAgainstSharedCapacity,
+} from './recordingCapacityService.js';
+import {
   handlePublicFxRatesRoute,
   handleVideoQcSegmentRoutes,
 } from './videoQcSegmentService.js';
@@ -1946,6 +1953,28 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
   }
 
   // ==========================================================================
+  // A2-CAP. Shared Project & Task Recording Capacity + Reservation Engine
+  //         (`/api/recording-capacity/*` & `/api/admin/recording-capacity/*`)
+  // ==========================================================================
+  if (
+    pathname.startsWith('/api/recording-capacity') ||
+    pathname.startsWith('/api/admin/recording-capacity')
+  ) {
+    const capRouteRes = await handleRecordingCapacityRoutes({
+      method,
+      pathname,
+      request,
+      env,
+      caller,
+      firestore,
+      now,
+      jsonResponse,
+      parseBoundedJsonBody,
+    });
+    if (capRouteRes) return capRouteRes;
+  }
+
+  // ==========================================================================
   // A2. GET /api/upload-policy — Authoritative Active Upload Limit for Signed-In Users
   // ==========================================================================
   if (method === 'GET' && pathname === '/api/upload-policy') {
@@ -2188,9 +2217,19 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 4. Eligibility, approved immutability & duplicate submission prevention
+    // 4. Eligibility, approved immutability, multi-session cumulative capacity & reservation validation
+    const reservationId = String(body.reservationId || '').trim();
     const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
-    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+    const hasSharedCapConfig =
+      Number(project?.recordingRequirements?.maxDurationSec || 0) > 0 ||
+      Number(task?.requiredDurationSeconds || 0) > 0 ||
+      Number(task?.requiredDurationMinutes || 0) > 0;
+    const isMultiSessionCandidateFlow = Boolean(reservationId);
+
+    if (
+      String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED' &&
+      !isMultiSessionCandidateFlow
+    ) {
       return jsonResponse(
         {
           ok: false,
@@ -2209,7 +2248,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
     );
 
-    if (existingSubmission && !isAuthorizedRevision) {
+    if (existingSubmission && !isAuthorizedRevision && !isMultiSessionCandidateFlow) {
       return jsonResponse(
         {
           ok: false,
@@ -2221,7 +2260,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
-    if (!PRESIGN_ELIGIBLE_STATUSES.includes(assignment.status)) {
+    const allowedPresignStatuses = isMultiSessionCandidateFlow
+      ? [...PRESIGN_ELIGIBLE_STATUSES, 'Submitted']
+      : PRESIGN_ELIGIBLE_STATUSES;
+    if (!allowedPresignStatuses.includes(assignment.status)) {
       return jsonResponse(
         {
           ok: false,
@@ -2242,32 +2284,47 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    // 4B. Server-side configured task duration validation (no arbitrary minimum bitrate/size check)
-    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, task);
-    if (requiredDurationSec > 0) {
-      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
-      if (durationSec + tolerance < requiredDurationSec) {
-        return jsonResponse(
-          {
-            ok: false,
-            status: 'DURATION_TOO_SHORT',
-            requiredDurationSec,
-            reportedDurationSec: Math.round(durationSec),
-            message: `Video duration (${Math.round(durationSec)}s) is shorter than the required task duration (${requiredDurationSec}s).`,
-          },
-          400,
-          request,
-          env
-        );
-      }
+    // 4B. Authoritative minimum individual clip duration (>= 60s) & shared Project/Task capacity validation
+    const capCheck = await validateUploadAgainstSharedCapacity({
+      firestore,
+      project,
+      task,
+      assignment,
+      existingPrimarySubmission: existingSubmission,
+      caller,
+      durationSec,
+      reservationId,
+      now,
+    });
+    if (!capCheck.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: capCheck.status,
+          ...(capCheck.requiredDurationSec ? { requiredDurationSec: capCheck.requiredDurationSec } : {}),
+          ...(capCheck.reportedDurationSec ? { reportedDurationSec: capCheck.reportedDurationSec } : {}),
+          ...(capCheck.remainingCapacitySec !== undefined ? { remainingCapacitySec: capCheck.remainingCapacitySec } : {}),
+          ...(capCheck.capacitySnapshot ? { capacity: capCheck.capacitySnapshot } : {}),
+          message: capCheck.message,
+        },
+        capCheck.httpStatus || 400,
+        request,
+        env
+      );
     }
 
-    // 5. Generate server-controlled globally unique object key (prevents in-place overwrite across retries/revisions!)
-    const revisionNumber = existingSubmission ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
+    // 5. Generate server-controlled globally unique object key & multi-session submission ID
+    const revisionNumber =
+      existingSubmission && capCheck.isRevision ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
+    const sessionNumber = Number(capCheck.sessionNumber || 1);
     const uploadSessionId = generateSafeId('upl');
     const sessionNonce = uploadSessionId.slice(-8);
-    const submissionFileId =
-      revisionNumber > 1
+    const targetSubmissionId = capCheck.isAdditionalSession
+      ? `${assignmentId}_s${sessionNumber}_${sessionNonce}`
+      : assignmentId;
+    const submissionFileId = capCheck.isAdditionalSession
+      ? targetSubmissionId
+      : revisionNumber > 1
         ? `${assignmentId}_rev${revisionNumber}_${sessionNonce}`
         : `${assignmentId}_rev1_${sessionNonce}`;
 
@@ -2294,11 +2351,15 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       now,
     });
 
-    // 7. Persist server-side upload session record so /api/b2-complete can verify ownership & key
+    // 7. Persist server-side upload session record so /api/b2-complete can verify ownership, key & reservation
     await firestore.setDoc('dataset_upload_sessions', uploadSessionId, {
       uploadSessionId,
       assignmentId,
-      submissionId: assignmentId,
+      submissionId: targetSubmissionId,
+      reservationId,
+      sessionNumber,
+      isAdditionalSession: Boolean(capCheck.isAdditionalSession),
+      hasSharedCapConfig,
       projectId,
       taskId,
       ownershipType: authoritativeOwnership,
@@ -2322,7 +2383,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         status: 'PRESIGNED_READY',
         provider: 'backblaze_b2',
         uploadSessionId,
-        submissionId: assignmentId,
+        submissionId: targetSubmissionId,
+        reservationId,
+        sessionNumber,
         revisionNumber,
         bucket: b2Cfg.bucket,
         objectKey,
@@ -2496,12 +2559,15 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    const isAdditionalSession = Boolean(session.isAdditionalSession);
+    const targetSubmissionId = String(session.submissionId || assignmentId);
     const isRevision = Boolean(
-      existingSubmission &&
+      !isAdditionalSession &&
+        existingSubmission &&
         assignment.status === 'Revision Requested' &&
         String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
     );
-    if (existingSubmission && !isRevision) {
+    if (existingSubmission && !isRevision && !isAdditionalSession) {
       return jsonResponse(
         { ok: false, status: 'DUPLICATE_SUBMISSION', message: 'Submission already exists for this task assignment.' },
         409,
@@ -2661,18 +2727,33 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     const nowIso = now.toISOString();
     const cleanNotes = String(body.candidateNotes || '').trim().slice(0, 500);
     const reportedDurationSec = Math.max(1, Math.round(Number(body.durationSec || session.durationSec || 1)));
+    const isSharedCapComplete = Boolean(
+      session.reservationId || Number(projectDoc?.recordingRequirements?.maxDurationSec || 0) > 0
+    );
 
-    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
-    if (requiredDurationSec > 0) {
-      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
-      if (reportedDurationSec + tolerance < requiredDurationSec) {
+    const minClipSecSingle = isSharedCapComplete
+      ? Math.max(
+          MIN_RECORDING_DURATION_SECONDS,
+          Math.round(
+            Number(
+              taskDoc?.recordingRequirements?.minDurationSec ||
+                projectDoc?.recordingRequirements?.minDurationSec ||
+                assignment?.recordingRequirements?.minDurationSec ||
+                MIN_RECORDING_DURATION_SECONDS
+            )
+          )
+        )
+      : resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
+    if (minClipSecSingle > 0) {
+      const minToleranceSingle = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(minClipSecSingle * 0.1));
+      if (reportedDurationSec + minToleranceSingle < minClipSecSingle) {
         return jsonResponse(
           {
             ok: false,
             status: 'DURATION_TOO_SHORT',
-            requiredDurationSec,
+            requiredDurationSec: minClipSecSingle,
             reportedDurationSec,
-            message: `Completed video duration (${reportedDurationSec}s) is shorter than required task duration (${requiredDurationSec}s).`,
+            message: `Completed video duration (${reportedDurationSec}s) is shorter than required duration (${minClipSecSingle}s).`,
           },
           400,
           request,
@@ -2681,187 +2762,268 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       }
     }
 
-    const previousObjectKeys = Array.isArray(existingSubmission?.previousObjectKeys)
-      ? [...existingSubmission.previousObjectKeys]
-      : [];
-    const previousSubmissions = Array.isArray(existingSubmission?.previousSubmissions)
-      ? [...existingSubmission.previousSubmissions]
-      : [];
-
-    if (existingSubmission?.storageObjectKey && existingSubmission.storageObjectKey !== session.objectKey) {
-      previousObjectKeys.push(existingSubmission.storageObjectKey);
-      previousSubmissions.push({
-        revisionNumber: Number(existingSubmission.revisionNumber || 1),
-        storageBucket: String(existingSubmission.storageBucket || ''),
-        storageObjectKey: String(existingSubmission.storageObjectKey || ''),
-        storageEtag: String(existingSubmission.storageEtag || ''),
-        fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
-        durationSec: Number(existingSubmission.durationSec || 0),
-        mimeType: String(existingSubmission.mimeType || ''),
-        submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
-        qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
-        qcReason: String(existingSubmission.qcReason || ''),
-        qcNotes: String(existingSubmission.qcNotes || ''),
-        reviewedBy: String(existingSubmission.reviewedBy || ''),
-        reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
-        reviewedAt: String(existingSubmission.reviewedAt || ''),
-        archivedAt: nowIso,
-      });
+    const capLockSingle = isSharedCapComplete
+      ? await acquireProjectCapacityLock(firestore, {
+          projectId: assignment.projectId,
+          actorUid: caller.uid,
+          nowMs: now.getTime(),
+          nowIso,
+        })
+      : { acquired: true, lockId: '' };
+    if (!capLockSingle.acquired) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'CONCURRENT_CAPACITY_UPDATE',
+          message: 'Another submission is completing for this project. Retry completion in a moment.',
+        },
+        409,
+        request,
+        env
+      );
     }
 
-    const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
-    const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
-
-    const fileExt = session.objectKey.split('.').pop() || 'webm';
-    const submissionDoc = {
-      assignmentId,
-      projectId: assignment.projectId,
-      projectName: String(assignment.projectName || ''),
-      taskId: assignment.taskId,
-      taskTitle: String(assignment.taskTitle || ''),
-      ownershipType: session.ownershipType,
-      language: String(assignment.language || 'English'),
-      candidateUid: caller.uid,
-      candidateId: String(assignment.candidateId || ''),
-      candidateName: String(assignment.candidateName || 'Candidate'),
-      candidateEmail: String(assignment.candidateEmail || caller.email || ''),
-      storageProvider: 'backblaze_b2',
-      storageBucket: session.bucket || b2Cfg.bucket,
-      storageObjectKey: session.objectKey,
-      storageEtag: String(headResult.etag || ''),
-      storageStatus: 'UPLOADED',
-      previousObjectKeys,
-      previousSubmissions,
-      revisionNumber: Number(session.revisionNumber || 1),
-      mimeType: String(body.mimeType || verifiedContentType),
-      codec: String(body.codec || ''),
-      fileExtension: fileExt,
-      fileSizeBytes: verifiedSize,
-      durationSec: reportedDurationSec,
-      width: Math.max(0, Math.round(Number(body.width || 0))),
-      height: Math.max(0, Math.round(Number(body.height || 0))),
-      hasAudio: Boolean(body.hasAudio ?? true),
-      cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
-      recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
-      candidateNotes: cleanNotes,
-      ...(attemptSummary ? { attemptSummary } : {}),
-      ...(qualityReport ? { qualityReport } : {}),
-      qcStatus: 'PENDING_QC',
-      approvalStatus: 'Pending',
-      qcNotes: existingSubmission?.qcNotes || '',
-      qcReason: '',
-      reviewedBy: '',
-      reviewedByEmail: '',
-      reviewedAt: '',
-      submittedAt: nowIso,
-      createdAt: existingSubmission?.createdAt || nowIso,
-      updatedAt: nowIso,
-    };
-
-    const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
-      submissionDoc,
-      assignmentId,
-      nowIso,
-    });
-    Object.assign(submissionDoc, autoAssign.submissionFields);
-
-    const historyId = generateSafeId('qch');
     try {
-      await firestore.commitWrites([
-        {
-          type: isRevision ? 'set' : 'create',
-          collection: 'dataset_video_submissions',
-          docId: assignmentId,
-          data: submissionDoc,
-          ...(isRevision && existingSubmission?._updateTime
-            ? { updateTime: existingSubmission._updateTime }
-            : {}),
-        },
-        {
-          type: 'patch',
-          collection: 'dataset_task_assignments',
-          docId: assignmentId,
-          data: {
-            status: 'Submitted',
-            qcStatus: 'PENDING_QC',
-            approvalStatus: 'Pending',
-            candidateNotes: cleanNotes,
-            latestSubmissionId: assignmentId,
-            submittedAt: nowIso,
-            updatedAt: nowIso,
-          },
-          ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
-        },
-        {
-          type: 'patch',
-          collection: 'dataset_upload_sessions',
-          docId: uploadSessionId,
-          data: {
-            status: 'COMPLETED',
-            verifiedSizeBytes: verifiedSize,
-            verifiedContentType,
-            etag: String(headResult.etag || ''),
-            completedAt: nowIso,
-            updatedAt: nowIso,
-          },
-          ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
-        },
-        {
-          type: 'create',
-          collection: 'dataset_qc_history',
-          docId: historyId,
-          data: {
-            submissionId: assignmentId,
-            assignmentId,
-            projectId: assignment.projectId,
-            taskId: assignment.taskId,
-            candidateUid: caller.uid,
-            action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
-            previousQcStatus: existingSubmission?.qcStatus || 'NOT_SUBMITTED',
-            newQcStatus: 'PENDING_QC',
-            reason: '',
-            qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised recording.' : 'Candidate submitted initial recording.'),
-            actorUid: caller.uid,
-            actorEmail: caller.email,
-            actorRole: 'candidate',
-            revisionNumber: submissionDoc.revisionNumber,
-            createdAt: nowIso,
-          },
-        },
-        ...(autoAssign.extraOps || []),
-      ]);
-    } catch (err) {
-      if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+      const capFinalize = isSharedCapComplete
+        ? await finalizeUploadSharedCapacityConsumption({
+            firestore,
+            project: projectDoc,
+            task: taskDoc,
+            assignment,
+            session,
+            reportedDurationSec,
+            submissionId: targetSubmissionId,
+            caller,
+            now,
+          })
+        : { ok: true, postSnapshot: null, extraCommitOps: [], afterCommitSync: async () => {} };
+      if (!capFinalize.ok) {
         return jsonResponse(
           {
             ok: false,
-            status: 'CONCURRENT_COMPLETION_CONFLICT',
-            message:
-              'A concurrent submission or upload session update was detected. Refresh to verify your latest submission status.',
+            status: capFinalize.status,
+            ...(capFinalize.remainingCapacitySec !== undefined
+              ? { remainingCapacitySec: capFinalize.remainingCapacitySec }
+              : {}),
+            message: capFinalize.message,
           },
-          409,
+          capFinalize.httpStatus || 409,
           request,
           env
         );
       }
-      throw err;
-    }
 
-    return jsonResponse(
-      {
-        ok: true,
-        submitted: true,
-        verified: true,
-        status: 'SUBMITTED',
-        submissionId: assignmentId,
+      const previousObjectKeys =
+        !isAdditionalSession && Array.isArray(existingSubmission?.previousObjectKeys)
+          ? [...existingSubmission.previousObjectKeys]
+          : [];
+      const previousSubmissions =
+        !isAdditionalSession && Array.isArray(existingSubmission?.previousSubmissions)
+          ? [...existingSubmission.previousSubmissions]
+          : [];
+
+      if (
+        !isAdditionalSession &&
+        existingSubmission?.storageObjectKey &&
+        existingSubmission.storageObjectKey !== session.objectKey
+      ) {
+        previousObjectKeys.push(existingSubmission.storageObjectKey);
+        previousSubmissions.push({
+          revisionNumber: Number(existingSubmission.revisionNumber || 1),
+          storageBucket: String(existingSubmission.storageBucket || ''),
+          storageObjectKey: String(existingSubmission.storageObjectKey || ''),
+          storageEtag: String(existingSubmission.storageEtag || ''),
+          fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
+          durationSec: Number(existingSubmission.durationSec || 0),
+          mimeType: String(existingSubmission.mimeType || ''),
+          submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
+          qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
+          qcReason: String(existingSubmission.qcReason || ''),
+          qcNotes: String(existingSubmission.qcNotes || ''),
+          reviewedBy: String(existingSubmission.reviewedBy || ''),
+          reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
+          reviewedAt: String(existingSubmission.reviewedAt || ''),
+          archivedAt: nowIso,
+        });
+      }
+
+      const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
+      const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
+
+      const fileExt = session.objectKey.split('.').pop() || 'webm';
+      const submissionDoc = {
+        assignmentId,
+        submissionId: targetSubmissionId,
+        sessionNumber: Number(session.sessionNumber || 1),
+        ...(session.reservationId ? { reservationId: String(session.reservationId) } : {}),
+        projectId: assignment.projectId,
+        projectName: String(assignment.projectName || ''),
+        taskId: assignment.taskId,
+        taskTitle: String(assignment.taskTitle || ''),
+        ownershipType: session.ownershipType,
+        language: String(assignment.language || 'English'),
+        candidateUid: caller.uid,
+        candidateId: String(assignment.candidateId || ''),
+        candidateName: String(assignment.candidateName || 'Candidate'),
+        candidateEmail: String(assignment.candidateEmail || caller.email || ''),
+        storageProvider: 'backblaze_b2',
+        storageBucket: session.bucket || b2Cfg.bucket,
+        storageObjectKey: session.objectKey,
+        storageEtag: String(headResult.etag || ''),
+        storageStatus: 'UPLOADED',
+        previousObjectKeys,
+        previousSubmissions,
+        revisionNumber: Number(session.revisionNumber || 1),
+        mimeType: String(body.mimeType || verifiedContentType),
+        codec: String(body.codec || ''),
+        fileExtension: fileExt,
+        fileSizeBytes: verifiedSize,
+        durationSec: reportedDurationSec,
+        width: Math.max(0, Math.round(Number(body.width || 0))),
+        height: Math.max(0, Math.round(Number(body.height || 0))),
+        hasAudio: Boolean(body.hasAudio ?? true),
+        cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
+        recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
+        candidateNotes: cleanNotes,
+        ...(attemptSummary ? { attemptSummary } : {}),
+        ...(qualityReport ? { qualityReport } : {}),
         qcStatus: 'PENDING_QC',
-        metadata: submissionDoc,
-        message: 'Video verified in Backblaze B2 private storage and submitted for QC review.',
-      },
-      200,
-      request,
-      env
-    );
+        approvalStatus: 'Pending',
+        qcNotes: !isAdditionalSession ? existingSubmission?.qcNotes || '' : '',
+        qcReason: '',
+        reviewedBy: '',
+        reviewedByEmail: '',
+        reviewedAt: '',
+        submittedAt: nowIso,
+        createdAt: !isAdditionalSession ? existingSubmission?.createdAt || nowIso : nowIso,
+        updatedAt: nowIso,
+      };
+
+      const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
+        submissionDoc,
+        assignmentId: targetSubmissionId,
+        nowIso,
+      });
+      Object.assign(submissionDoc, autoAssign.submissionFields);
+
+      const postSnap = capFinalize.postSnapshot;
+      const canContinueRecording = Boolean(session.reservationId && postSnap?.canRecord);
+      const nextAssignmentStatus = canContinueRecording ? 'In Progress' : 'Submitted';
+      const candStats = postSnap?.candidate || {};
+
+      const historyId = generateSafeId('qch');
+      try {
+        await firestore.commitWrites([
+          {
+            type: isRevision ? 'set' : 'create',
+            collection: 'dataset_video_submissions',
+            docId: targetSubmissionId,
+            data: submissionDoc,
+            ...(isRevision && existingSubmission?._updateTime
+              ? { updateTime: existingSubmission._updateTime }
+              : {}),
+          },
+          {
+            type: 'patch',
+            collection: 'dataset_task_assignments',
+            docId: assignmentId,
+            data: {
+              status: nextAssignmentStatus,
+              qcStatus: 'PENDING_QC',
+              approvalStatus: 'Pending',
+              candidateNotes: cleanNotes,
+              latestSubmissionId: targetSubmissionId,
+              cumulativeSubmittedDurationSec: Number(
+                candStats.taskSubmittedDurationSec || reportedDurationSec
+              ),
+              sessionsCount: Number(candStats.sessionsCount || session.sessionNumber || 1),
+              projectCapacityStatus: postSnap?.project?.capacityStatus || 'ACTIVE',
+              taskCapacityStatus: postSnap?.task?.capacityStatus || 'ACTIVE',
+              submittedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
+          },
+          {
+            type: 'patch',
+            collection: 'dataset_upload_sessions',
+            docId: uploadSessionId,
+            data: {
+              status: 'COMPLETED',
+              verifiedSizeBytes: verifiedSize,
+              verifiedContentType,
+              etag: String(headResult.etag || ''),
+              completedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
+          },
+          {
+            type: 'create',
+            collection: 'dataset_qc_history',
+            docId: historyId,
+            data: {
+              submissionId: targetSubmissionId,
+              assignmentId,
+              projectId: assignment.projectId,
+              taskId: assignment.taskId,
+              candidateUid: caller.uid,
+              action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
+              previousQcStatus: !isAdditionalSession ? existingSubmission?.qcStatus || 'NOT_SUBMITTED' : 'NOT_SUBMITTED',
+              newQcStatus: 'PENDING_QC',
+              reason: '',
+              qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised recording.' : 'Candidate submitted recording session.'),
+              actorUid: caller.uid,
+              actorEmail: caller.email,
+              actorRole: 'candidate',
+              revisionNumber: submissionDoc.revisionNumber,
+              createdAt: nowIso,
+            },
+          },
+          ...(capFinalize.extraCommitOps || []),
+          ...(autoAssign.extraOps || []),
+        ]);
+      } catch (err) {
+        if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+          return jsonResponse(
+            {
+              ok: false,
+              status: 'CONCURRENT_COMPLETION_CONFLICT',
+              message:
+                'A concurrent submission or upload session update was detected. Refresh to verify your latest submission status.',
+            },
+            409,
+            request,
+            env
+          );
+        }
+        throw err;
+      }
+
+      await capFinalize.afterCommitSync();
+
+      return jsonResponse(
+        {
+          ok: true,
+          submitted: true,
+          verified: true,
+          status: 'SUBMITTED',
+          submissionId: targetSubmissionId,
+          qcStatus: 'PENDING_QC',
+          canContinueRecording,
+          capacity: postSnap,
+          metadata: submissionDoc,
+          message: canContinueRecording
+            ? 'Recording session verified and submitted for QC. Shared capacity remains available for additional sessions.'
+            : 'Video verified in Backblaze B2 private storage and submitted for QC review.',
+        },
+        200,
+        request,
+        env
+      );
+    } finally {
+      await releaseProjectCapacityLock(firestore, capLockSingle.lockId);
+    }
   }
 
   // ==========================================================================
@@ -3046,8 +3208,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    const reservationId = String(body.reservationId || '').trim();
     const existingSubmission = await firestore.getDoc('dataset_video_submissions', assignmentId);
-    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED') {
+    const isMultiSessionMp = Boolean(reservationId);
+    if (String(existingSubmission?.qcStatus || '').toUpperCase() === 'APPROVED' && !isMultiSessionMp) {
       return jsonResponse(
         {
           ok: false,
@@ -3065,7 +3229,7 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         assignment.status === 'Revision Requested' &&
         String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
     );
-    if (existingSubmission && !isAuthorizedRevision) {
+    if (existingSubmission && !isAuthorizedRevision && !isMultiSessionMp) {
       return jsonResponse(
         { ok: false, status: 'DUPLICATE_SUBMISSION', message: 'A recording has already been submitted for this task assignment.' },
         409,
@@ -3073,7 +3237,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         env
       );
     }
-    if (!PRESIGN_ELIGIBLE_STATUSES.includes(assignment.status)) {
+    const allowedMpStatuses = isMultiSessionMp
+      ? [...PRESIGN_ELIGIBLE_STATUSES, 'Submitted']
+      : PRESIGN_ELIGIBLE_STATUSES;
+    if (!allowedMpStatuses.includes(assignment.status)) {
       return jsonResponse(
         {
           ok: false,
@@ -3089,30 +3256,45 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
-    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, task);
-    if (requiredDurationSec > 0) {
-      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
-      if (durationSec + tolerance < requiredDurationSec) {
-        return jsonResponse(
-          {
-            ok: false,
-            status: 'DURATION_TOO_SHORT',
-            requiredDurationSec,
-            reportedDurationSec: Math.round(durationSec),
-            message: `Video duration (${Math.round(durationSec)}s) is shorter than the required task duration (${requiredDurationSec}s).`,
-          },
-          400,
-          request,
-          env
-        );
-      }
+    const capCheckMp = await validateUploadAgainstSharedCapacity({
+      firestore,
+      project,
+      task,
+      assignment,
+      existingPrimarySubmission: existingSubmission,
+      caller,
+      durationSec,
+      reservationId,
+      now,
+    });
+    if (!capCheckMp.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: capCheckMp.status,
+          ...(capCheckMp.requiredDurationSec ? { requiredDurationSec: capCheckMp.requiredDurationSec } : {}),
+          ...(capCheckMp.reportedDurationSec ? { reportedDurationSec: capCheckMp.reportedDurationSec } : {}),
+          ...(capCheckMp.remainingCapacitySec !== undefined ? { remainingCapacitySec: capCheckMp.remainingCapacitySec } : {}),
+          ...(capCheckMp.capacitySnapshot ? { capacity: capCheckMp.capacitySnapshot } : {}),
+          message: capCheckMp.message,
+        },
+        capCheckMp.httpStatus || 400,
+        request,
+        env
+      );
     }
 
-    const revisionNumber = existingSubmission ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
+    const revisionNumber =
+      existingSubmission && capCheckMp.isRevision ? Number(existingSubmission.revisionNumber || 1) + 1 : 1;
+    const sessionNumber = Number(capCheckMp.sessionNumber || 1);
     const uploadSessionId = generateSafeId('mpu');
     const sessionNonce = uploadSessionId.slice(-8);
-    const submissionFileId =
-      revisionNumber > 1
+    const targetSubmissionIdMp = capCheckMp.isAdditionalSession
+      ? `${assignmentId}_s${sessionNumber}_${sessionNonce}`
+      : assignmentId;
+    const submissionFileId = capCheckMp.isAdditionalSession
+      ? targetSubmissionIdMp
+      : revisionNumber > 1
         ? `${assignmentId}_rev${revisionNumber}_${sessionNonce}`
         : `${assignmentId}_rev1_${sessionNonce}`;
 
@@ -3168,7 +3350,10 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       uploadMode: 'MULTIPART',
       b2UploadId: b2Init.uploadId,
       assignmentId,
-      submissionId: assignmentId,
+      submissionId: targetSubmissionIdMp,
+      reservationId,
+      sessionNumber,
+      isAdditionalSession: Boolean(capCheckMp.isAdditionalSession),
       projectId,
       taskId,
       ownershipType: authoritativeOwnership,
@@ -3195,7 +3380,9 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
         uploadMode: 'MULTIPART',
         provider: 'backblaze_b2',
         uploadSessionId,
-        submissionId: assignmentId,
+        submissionId: targetSubmissionIdMp,
+        reservationId,
+        sessionNumber,
         revisionNumber,
         bucket: b2Cfg.bucket,
         objectKey,
@@ -3511,12 +3698,15 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
       );
     }
 
+    const isAdditionalSessionMp = Boolean(session.isAdditionalSession);
+    const targetSubmissionIdMpComp = String(session.submissionId || assignmentId);
     const isRevision = Boolean(
-      existingSubmission &&
+      !isAdditionalSessionMp &&
+        existingSubmission &&
         assignment.status === 'Revision Requested' &&
         String(existingSubmission.qcStatus || '').toUpperCase() === 'REVISION_REQUESTED'
     );
-    if (existingSubmission && !isRevision) {
+    if (existingSubmission && !isRevision && !isAdditionalSessionMp) {
       return jsonResponse({ ok: false, status: 'DUPLICATE_SUBMISSION', message: 'Submission already exists for this task assignment.' }, 409, request, env);
     }
 
@@ -3541,17 +3731,32 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
     }
 
     const reportedDurationSec = Math.max(1, Math.round(Number(body.durationSec || session.durationSec || 1)));
-    const requiredDurationSec = resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
-    if (requiredDurationSec > 0) {
-      const tolerance = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(requiredDurationSec * 0.1));
-      if (reportedDurationSec + tolerance < requiredDurationSec) {
+    const isSharedCapCompleteMp = Boolean(
+      session.reservationId || Number(projectDoc?.recordingRequirements?.maxDurationSec || 0) > 0
+    );
+    const minClipSecMp = isSharedCapCompleteMp
+      ? Math.max(
+          MIN_RECORDING_DURATION_SECONDS,
+          Math.round(
+            Number(
+              taskDoc?.recordingRequirements?.minDurationSec ||
+                projectDoc?.recordingRequirements?.minDurationSec ||
+                assignment?.recordingRequirements?.minDurationSec ||
+                MIN_RECORDING_DURATION_SECONDS
+            )
+          )
+        )
+      : resolveAuthoritativeRequiredDurationSec(assignment, taskDoc);
+    if (minClipSecMp > 0) {
+      const minTolMp = Math.min(DURATION_ROUNDING_TOLERANCE_SEC, Math.floor(minClipSecMp * 0.1));
+      if (reportedDurationSec + minTolMp < minClipSecMp) {
         return jsonResponse(
           {
             ok: false,
             status: 'DURATION_TOO_SHORT',
-            requiredDurationSec,
+            requiredDurationSec: minClipSecMp,
             reportedDurationSec,
-            message: `Completed video duration (${reportedDurationSec}s) is shorter than required task duration (${requiredDurationSec}s).`,
+            message: `Completed video duration (${reportedDurationSec}s) is shorter than required duration (${minClipSecMp}s).`,
           },
           400,
           request,
@@ -3703,192 +3908,274 @@ export async function handleWorkerRequest(request, env = {}, deps = {}) {
 
     const nowIso = now.toISOString();
     const cleanNotes = String(body.candidateNotes || '').trim().slice(0, 500);
-    const previousObjectKeys = Array.isArray(existingSubmission?.previousObjectKeys)
-      ? [...existingSubmission.previousObjectKeys]
-      : [];
-    const previousSubmissions = Array.isArray(existingSubmission?.previousSubmissions)
-      ? [...existingSubmission.previousSubmissions]
-      : [];
 
-    if (existingSubmission?.storageObjectKey && existingSubmission.storageObjectKey !== session.objectKey) {
-      previousObjectKeys.push(existingSubmission.storageObjectKey);
-      previousSubmissions.push({
-        revisionNumber: Number(existingSubmission.revisionNumber || 1),
-        storageBucket: String(existingSubmission.storageBucket || ''),
-        storageObjectKey: String(existingSubmission.storageObjectKey || ''),
-        storageEtag: String(existingSubmission.storageEtag || ''),
-        fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
-        durationSec: Number(existingSubmission.durationSec || 0),
-        mimeType: String(existingSubmission.mimeType || ''),
-        submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
-        qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
-        qcReason: String(existingSubmission.qcReason || ''),
-        qcNotes: String(existingSubmission.qcNotes || ''),
-        reviewedBy: String(existingSubmission.reviewedBy || ''),
-        reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
-        reviewedAt: String(existingSubmission.reviewedAt || ''),
-        archivedAt: nowIso,
-      });
+    const capLockMp = isSharedCapCompleteMp
+      ? await acquireProjectCapacityLock(firestore, {
+          projectId: assignment.projectId,
+          actorUid: caller.uid,
+          nowMs: now.getTime(),
+          nowIso,
+        })
+      : { acquired: true, lockId: '' };
+    if (!capLockMp.acquired) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 'CONCURRENT_CAPACITY_UPDATE',
+          message: 'Another submission is completing for this project. Retry completion in a moment.',
+        },
+        409,
+        request,
+        env
+      );
     }
 
-    const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
-    const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
-    const fileExt = session.objectKey.split('.').pop() || 'mp4';
-    const finalEtag = String(headResult.etag || b2CompleteRes?.etag || '');
-
-    const submissionDoc = {
-      assignmentId,
-      projectId: assignment.projectId,
-      projectName: String(assignment.projectName || ''),
-      taskId: assignment.taskId,
-      taskTitle: String(assignment.taskTitle || ''),
-      ownershipType: session.ownershipType,
-      language: String(assignment.language || 'English'),
-      candidateUid: caller.uid,
-      candidateId: String(assignment.candidateId || ''),
-      candidateName: String(assignment.candidateName || 'Candidate'),
-      candidateEmail: String(assignment.candidateEmail || caller.email || ''),
-      storageProvider: 'backblaze_b2',
-      storageBucket: session.bucket || b2Cfg.bucket,
-      storageObjectKey: session.objectKey,
-      storageEtag: finalEtag,
-      storageStatus: 'UPLOADED',
-      uploadMode: 'MULTIPART',
-      multipartPartsCount: totalParts,
-      previousObjectKeys,
-      previousSubmissions,
-      revisionNumber: Number(session.revisionNumber || 1),
-      mimeType: String(body.mimeType || verifiedContentType),
-      codec: String(body.codec || ''),
-      fileExtension: fileExt,
-      fileSizeBytes: verifiedSize,
-      durationSec: reportedDurationSec,
-      width: Math.max(0, Math.round(Number(body.width || 0))),
-      height: Math.max(0, Math.round(Number(body.height || 0))),
-      hasAudio: Boolean(body.hasAudio ?? true),
-      cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
-      recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
-      candidateNotes: cleanNotes,
-      ...(attemptSummary ? { attemptSummary } : {}),
-      ...(qualityReport ? { qualityReport } : {}),
-      qcStatus: 'PENDING_QC',
-      approvalStatus: 'Pending',
-      qcNotes: existingSubmission?.qcNotes || '',
-      qcReason: '',
-      reviewedBy: '',
-      reviewedByEmail: '',
-      reviewedAt: '',
-      submittedAt: nowIso,
-      createdAt: existingSubmission?.createdAt || nowIso,
-      updatedAt: nowIso,
-    };
-
-    const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
-      submissionDoc,
-      assignmentId,
-      nowIso,
-    });
-    Object.assign(submissionDoc, autoAssign.submissionFields);
-
-    const historyId = generateSafeId('qch');
     try {
-      await firestore.commitWrites([
-        {
-          type: isRevision ? 'set' : 'create',
-          collection: 'dataset_video_submissions',
-          docId: assignmentId,
-          data: submissionDoc,
-          ...(isRevision && existingSubmission?._updateTime
-            ? { updateTime: existingSubmission._updateTime }
-            : {}),
-        },
-        {
-          type: 'patch',
-          collection: 'dataset_task_assignments',
-          docId: assignmentId,
-          data: {
-            status: 'Submitted',
-            qcStatus: 'PENDING_QC',
-            approvalStatus: 'Pending',
-            candidateNotes: cleanNotes,
-            latestSubmissionId: assignmentId,
-            submittedAt: nowIso,
-            updatedAt: nowIso,
-          },
-          ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
-        },
-        {
-          type: 'patch',
-          collection: 'dataset_upload_sessions',
-          docId: uploadSessionId,
-          data: {
-            status: 'COMPLETED',
-            verifiedSizeBytes: verifiedSize,
-            verifiedContentType,
-            etag: finalEtag,
-            completedPartsCount: totalParts,
-            completedAt: nowIso,
-            updatedAt: nowIso,
-          },
-          ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
-        },
-        {
-          type: 'create',
-          collection: 'dataset_qc_history',
-          docId: historyId,
-          data: {
-            submissionId: assignmentId,
-            assignmentId,
-            projectId: assignment.projectId,
-            taskId: assignment.taskId,
-            candidateUid: caller.uid,
-            action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
-            previousQcStatus: existingSubmission?.qcStatus || 'NOT_SUBMITTED',
-            newQcStatus: 'PENDING_QC',
-            reason: '',
-            qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised multipart recording.' : 'Candidate submitted multipart recording.'),
-            actorUid: caller.uid,
-            actorEmail: caller.email,
-            actorRole: 'candidate',
-            revisionNumber: submissionDoc.revisionNumber,
-            createdAt: nowIso,
-          },
-        },
-        ...(autoAssign.extraOps || []),
-      ]);
-    } catch (err) {
-      if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+      const capFinalizeMp = isSharedCapCompleteMp
+        ? await finalizeUploadSharedCapacityConsumption({
+            firestore,
+            project: projectDoc,
+            task: taskDoc,
+            assignment,
+            session,
+            reportedDurationSec,
+            submissionId: targetSubmissionIdMpComp,
+            caller,
+            now,
+          })
+        : { ok: true, postSnapshot: null, extraCommitOps: [], afterCommitSync: async () => {} };
+      if (!capFinalizeMp.ok) {
         return jsonResponse(
           {
             ok: false,
-            status: 'CONCURRENT_COMPLETION_CONFLICT',
-            message:
-              'A concurrent multipart completion or submission update was detected. Refresh to verify your latest submission status.',
+            status: capFinalizeMp.status,
+            ...(capFinalizeMp.remainingCapacitySec !== undefined
+              ? { remainingCapacitySec: capFinalizeMp.remainingCapacitySec }
+              : {}),
+            message: capFinalizeMp.message,
           },
-          409,
+          capFinalizeMp.httpStatus || 409,
           request,
           env
         );
       }
-      throw err;
-    }
 
-    return jsonResponse(
-      {
-        ok: true,
-        submitted: true,
-        verified: true,
+      const previousObjectKeys =
+        !isAdditionalSessionMp && Array.isArray(existingSubmission?.previousObjectKeys)
+          ? [...existingSubmission.previousObjectKeys]
+          : [];
+      const previousSubmissions =
+        !isAdditionalSessionMp && Array.isArray(existingSubmission?.previousSubmissions)
+          ? [...existingSubmission.previousSubmissions]
+          : [];
+
+      if (
+        !isAdditionalSessionMp &&
+        existingSubmission?.storageObjectKey &&
+        existingSubmission.storageObjectKey !== session.objectKey
+      ) {
+        previousObjectKeys.push(existingSubmission.storageObjectKey);
+        previousSubmissions.push({
+          revisionNumber: Number(existingSubmission.revisionNumber || 1),
+          storageBucket: String(existingSubmission.storageBucket || ''),
+          storageObjectKey: String(existingSubmission.storageObjectKey || ''),
+          storageEtag: String(existingSubmission.storageEtag || ''),
+          fileSizeBytes: Number(existingSubmission.fileSizeBytes || 0),
+          durationSec: Number(existingSubmission.durationSec || 0),
+          mimeType: String(existingSubmission.mimeType || ''),
+          submittedAt: String(existingSubmission.submittedAt || existingSubmission.createdAt || ''),
+          qcStatus: String(existingSubmission.qcStatus || 'REVISION_REQUESTED'),
+          qcReason: String(existingSubmission.qcReason || ''),
+          qcNotes: String(existingSubmission.qcNotes || ''),
+          reviewedBy: String(existingSubmission.reviewedBy || ''),
+          reviewedByEmail: String(existingSubmission.reviewedByEmail || ''),
+          reviewedAt: String(existingSubmission.reviewedAt || ''),
+          archivedAt: nowIso,
+        });
+      }
+
+      const attemptSummary = sanitizeAttemptSummary(body.attemptSummary);
+      const qualityReport = sanitizeQualityReportSummary(body.qualityReport);
+      const fileExt = session.objectKey.split('.').pop() || 'mp4';
+      const finalEtag = String(headResult.etag || b2CompleteRes?.etag || '');
+
+      const submissionDoc = {
+        assignmentId,
+        submissionId: targetSubmissionIdMpComp,
+        sessionNumber: Number(session.sessionNumber || 1),
+        ...(session.reservationId ? { reservationId: String(session.reservationId) } : {}),
+        projectId: assignment.projectId,
+        projectName: String(assignment.projectName || ''),
+        taskId: assignment.taskId,
+        taskTitle: String(assignment.taskTitle || ''),
+        ownershipType: session.ownershipType,
+        language: String(assignment.language || 'English'),
+        candidateUid: caller.uid,
+        candidateId: String(assignment.candidateId || ''),
+        candidateName: String(assignment.candidateName || 'Candidate'),
+        candidateEmail: String(assignment.candidateEmail || caller.email || ''),
+        storageProvider: 'backblaze_b2',
+        storageBucket: session.bucket || b2Cfg.bucket,
+        storageObjectKey: session.objectKey,
+        storageEtag: finalEtag,
+        storageStatus: 'UPLOADED',
         uploadMode: 'MULTIPART',
-        status: 'SUBMITTED',
-        submissionId: assignmentId,
+        multipartPartsCount: totalParts,
+        previousObjectKeys,
+        previousSubmissions,
+        revisionNumber: Number(session.revisionNumber || 1),
+        mimeType: String(body.mimeType || verifiedContentType),
+        codec: String(body.codec || ''),
+        fileExtension: fileExt,
+        fileSizeBytes: verifiedSize,
+        durationSec: reportedDurationSec,
+        width: Math.max(0, Math.round(Number(body.width || 0))),
+        height: Math.max(0, Math.round(Number(body.height || 0))),
+        hasAudio: Boolean(body.hasAudio ?? true),
+        cameraFacingMode: String(body.cameraFacingMode || 'unknown'),
+        recordedAtClientIso: String(body.recordedAtClientIso || nowIso),
+        candidateNotes: cleanNotes,
+        ...(attemptSummary ? { attemptSummary } : {}),
+        ...(qualityReport ? { qualityReport } : {}),
         qcStatus: 'PENDING_QC',
-        metadata: submissionDoc,
-        message: 'Multipart video assembled, verified in Backblaze B2 private storage, and submitted for QC review.',
-      },
-      200,
-      request,
-      env
-    );
+        approvalStatus: 'Pending',
+        qcNotes: !isAdditionalSessionMp ? existingSubmission?.qcNotes || '' : '',
+        qcReason: '',
+        reviewedBy: '',
+        reviewedByEmail: '',
+        reviewedAt: '',
+        submittedAt: nowIso,
+        createdAt: !isAdditionalSessionMp ? existingSubmission?.createdAt || nowIso : nowIso,
+        updatedAt: nowIso,
+      };
+
+      const autoAssign = await prepareAutoQcAssignmentWrites(firestore, {
+        submissionDoc,
+        assignmentId: targetSubmissionIdMpComp,
+        nowIso,
+      });
+      Object.assign(submissionDoc, autoAssign.submissionFields);
+
+      const postSnapMp = capFinalizeMp.postSnapshot;
+      const canContinueMp = Boolean(session.reservationId && postSnapMp?.canRecord);
+      const nextStatusMp = canContinueMp ? 'In Progress' : 'Submitted';
+      const candStatsMp = postSnapMp?.candidate || {};
+
+      const historyId = generateSafeId('qch');
+      try {
+        await firestore.commitWrites([
+          {
+            type: isRevision ? 'set' : 'create',
+            collection: 'dataset_video_submissions',
+            docId: targetSubmissionIdMpComp,
+            data: submissionDoc,
+            ...(isRevision && existingSubmission?._updateTime
+              ? { updateTime: existingSubmission._updateTime }
+              : {}),
+          },
+          {
+            type: 'patch',
+            collection: 'dataset_task_assignments',
+            docId: assignmentId,
+            data: {
+              status: nextStatusMp,
+              qcStatus: 'PENDING_QC',
+              approvalStatus: 'Pending',
+              candidateNotes: cleanNotes,
+              latestSubmissionId: targetSubmissionIdMpComp,
+              cumulativeSubmittedDurationSec: Number(
+                candStatsMp.taskSubmittedDurationSec || reportedDurationSec
+              ),
+              sessionsCount: Number(candStatsMp.sessionsCount || session.sessionNumber || 1),
+              projectCapacityStatus: postSnapMp?.project?.capacityStatus || 'ACTIVE',
+              taskCapacityStatus: postSnapMp?.task?.capacityStatus || 'ACTIVE',
+              submittedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...(assignment?._updateTime ? { updateTime: assignment._updateTime } : {}),
+          },
+          {
+            type: 'patch',
+            collection: 'dataset_upload_sessions',
+            docId: uploadSessionId,
+            data: {
+              status: 'COMPLETED',
+              verifiedSizeBytes: verifiedSize,
+              verifiedContentType,
+              etag: finalEtag,
+              completedPartsCount: totalParts,
+              completedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...(session?._updateTime ? { updateTime: session._updateTime } : {}),
+          },
+          {
+            type: 'create',
+            collection: 'dataset_qc_history',
+            docId: historyId,
+            data: {
+              submissionId: targetSubmissionIdMpComp,
+              assignmentId,
+              projectId: assignment.projectId,
+              taskId: assignment.taskId,
+              candidateUid: caller.uid,
+              action: isRevision ? 'REVISION_RESUBMITTED' : 'SUBMITTED',
+              previousQcStatus: !isAdditionalSessionMp ? existingSubmission?.qcStatus || 'NOT_SUBMITTED' : 'NOT_SUBMITTED',
+              newQcStatus: 'PENDING_QC',
+              reason: '',
+              qcNotes: cleanNotes || (isRevision ? 'Candidate submitted revised multipart recording.' : 'Candidate submitted multipart recording.'),
+              actorUid: caller.uid,
+              actorEmail: caller.email,
+              actorRole: 'candidate',
+              revisionNumber: submissionDoc.revisionNumber,
+              createdAt: nowIso,
+            },
+          },
+          ...(capFinalizeMp.extraCommitOps || []),
+          ...(autoAssign.extraOps || []),
+        ]);
+      } catch (err) {
+        if (err?.code === 'FIRESTORE_PRECONDITION_CONFLICT' || err?.httpStatus === 409) {
+          return jsonResponse(
+            {
+              ok: false,
+              status: 'CONCURRENT_COMPLETION_CONFLICT',
+              message:
+                'A concurrent multipart completion or submission update was detected. Refresh to verify your latest submission status.',
+            },
+            409,
+            request,
+            env
+          );
+        }
+        throw err;
+      }
+
+      await capFinalizeMp.afterCommitSync();
+
+      return jsonResponse(
+        {
+          ok: true,
+          submitted: true,
+          verified: true,
+          uploadMode: 'MULTIPART',
+          status: 'SUBMITTED',
+          submissionId: targetSubmissionIdMpComp,
+          qcStatus: 'PENDING_QC',
+          canContinueRecording: canContinueMp,
+          capacity: postSnapMp,
+          metadata: submissionDoc,
+          message: canContinueMp
+            ? 'Multipart recording verified and submitted for QC. Shared capacity remains available for additional sessions.'
+            : 'Multipart video assembled, verified in Backblaze B2 private storage, and submitted for QC review.',
+        },
+        200,
+        request,
+        env
+      );
+    } finally {
+      await releaseProjectCapacityLock(firestore, capLockMp.lockId);
+    }
   }
 
   // ==========================================================================

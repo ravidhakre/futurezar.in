@@ -47,6 +47,11 @@ import {
   formatHourlyRateForCountry,
   getDailyInrFxRates,
 } from '../../../services/currencyExchangeService';
+import {
+  CAPACITY_MESSAGES,
+  fetchAssignmentSharedCapacity,
+  formatCapacityDuration,
+} from '../../../services/recordingCapacityService';
 import { useCandidateLanguage } from '../../../context/CandidateLanguageContext';
 
 const INITIAL_TASKS_STATE = {
@@ -209,6 +214,7 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
   const [appealNotice, setAppealNotice] = useState(null);
   const [localAppeals, setLocalAppeals] = useState({});
   const [fxRates, setFxRates] = useState(null);
+  const [capacityByAssignmentId, setCapacityByAssignmentId] = useState({});
 
   useEffect(() => {
     getDailyInrFxRates()
@@ -350,6 +356,31 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
     if (!activeProject) return [];
     return filterCandidateAssignments(activeProject.tasks, { status: statusFilter, search });
   }, [activeProject, statusFilter, search]);
+
+  // Fetch live shared capacity snapshots for visible tasks in the active project
+  useEffect(() => {
+    if (!activeProject || showDevDemoData) return undefined;
+    let mounted = true;
+    const taskList = activeProject.tasks || [];
+    Promise.all(
+      taskList.slice(0, 20).map(async (t) => {
+        const cap = await fetchAssignmentSharedCapacity(t.id, t).catch(() => null);
+        return [t.id, cap];
+      })
+    ).then((pairs) => {
+      if (!mounted) return;
+      setCapacityByAssignmentId((prev) => {
+        const next = { ...prev };
+        for (const [id, cap] of pairs) {
+          if (cap) next[id] = cap;
+        }
+        return next;
+      });
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [activeProject, showDevDemoData]);
 
   const overallCounts = useMemo(() => {
     const available = assignments.filter((a) =>
@@ -531,15 +562,34 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
             {projectTasksFiltered.map((task) => {
               const durMeta = resolveTaskRequiredDuration(task);
               const req = task.recordingRequirements || {};
-              const isLocked = LOCKED_ASSIGNMENT_STATUSES.includes(task.status);
+              const capSnap = capacityByAssignmentId[task.id] || null;
+              const isProjCapFull =
+                capSnap?.project?.capacityStatus === 'CAPACITY_FULL' ||
+                String(task.projectCapacityStatus || '').toUpperCase() === 'CAPACITY_FULL';
+              const isTaskCapFull =
+                capSnap?.task?.capacityStatus === 'CAPACITY_FULL' ||
+                String(task.taskCapacityStatus || '').toUpperCase() === 'CAPACITY_FULL';
+              const isCapBlocked = Boolean(isProjCapFull || isTaskCapFull || (capSnap && !capSnap.canRecord));
+              const canContinue = Boolean(
+                !isCapBlocked &&
+                  capSnap?.canRecord &&
+                  (capSnap.project?.hasCapacityLimit || capSnap.task?.hasCapacityLimit)
+              );
+              const isLocked = !canContinue && LOCKED_ASSIGNMENT_STATUSES.includes(task.status);
               const appealState = resolveTaskAppealState(task, appealNowMs);
               const isRejected = appealState.isRejected;
               const isRevision = task.status === 'Revision Requested';
-              const displayStatus = appealState.isPendingApproval
-                ? 'Pending Approval'
-                : task.status === 'Submitted'
-                  ? 'Submitted — Awaiting QC'
-                  : task.status || 'Assigned';
+              const displayStatus = isProjCapFull
+                ? CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE
+                : isTaskCapFull
+                  ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE
+                  : appealState.isPendingApproval
+                    ? 'Pending Approval'
+                    : canContinue && Number(capSnap?.candidate?.sessionsCount || task.sessionsCount || 0) > 0
+                      ? `In Progress (${capSnap?.candidate?.sessionsCount || task.sessionsCount} session${(capSnap?.candidate?.sessionsCount || task.sessionsCount) === 1 ? '' : 's'})`
+                      : task.status === 'Submitted'
+                        ? 'Submitted — Awaiting QC'
+                        : task.status || 'Assigned';
 
               return (
                 <Card
@@ -582,6 +632,51 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
                         }`}
                       >
                         <strong>QC Feedback:</strong> {task.qcNotes}
+                      </div>
+                    )}
+
+                    {isCapBlocked && (
+                      <div className="mt-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                        <div className="font-bold">
+                          {isProjCapFull
+                            ? CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE
+                            : CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE}
+                        </div>
+                        <p className="mt-0.5 leading-relaxed">
+                          {isProjCapFull
+                            ? CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_BODY
+                            : isTaskCapFull
+                              ? CAPACITY_MESSAGES.TASK_CAPACITY_FULL_BODY
+                              : capSnap?.blockMessage || CAPACITY_MESSAGES.INSUFFICIENT_REMAINING_BODY}
+                        </p>
+                      </div>
+                    )}
+
+                    {capSnap && (
+                      <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded-xl border border-[#E5EAF0] bg-[#F8FAFC] p-2 text-[10px]">
+                        <div>
+                          <div className="font-bold text-[#64748B]">Project Left</div>
+                          <div className="font-bold text-[#16324F]">
+                            {capSnap.project?.hasCapacityLimit
+                              ? `${formatCapacityDuration(capSnap.project.remainingCapacitySec ?? 0)} / ${formatCapacityDuration(capSnap.project.totalCapacitySec)}`
+                              : 'Unlimited'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-bold text-[#64748B]">Task Left</div>
+                          <div className="font-bold text-[#16324F]">
+                            {capSnap.task?.hasCapacityLimit
+                              ? `${formatCapacityDuration(capSnap.task.remainingCapacitySec ?? 0)} / ${formatCapacityDuration(capSnap.task.totalCapacitySec)}`
+                              : 'Unlimited'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-bold text-emerald-700">Your Total</div>
+                          <div className="font-bold text-emerald-800">
+                            {formatCapacityDuration(capSnap.candidate?.taskSubmittedDurationSec || task.cumulativeSubmittedDurationSec || 0)}{' '}
+                            ({capSnap.candidate?.sessionsCount || task.sessionsCount || 0}s)
+                          </div>
+                        </div>
                       </div>
                     )}
 
@@ -628,7 +723,19 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3">
-                    {isLocked ? (
+                    {isCapBlocked ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+                          <Lock className="h-3.5 w-3.5" />
+                          {isProjCapFull
+                            ? CAPACITY_MESSAGES.PROJECT_CAPACITY_FULL_TITLE
+                            : CAPACITY_MESSAGES.TASK_CAPACITY_FULL_TITLE}
+                        </span>
+                        <Button size="sm" variant="outline" disabled>
+                          <Lock className="h-3.5 w-3.5" /> Capacity Completed
+                        </Button>
+                      </>
+                    ) : isLocked ? (
                       <>
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                           <Lock className="h-3.5 w-3.5" />
