@@ -170,6 +170,12 @@ export default function SuperAdminDashboard() {
     status: searchParams.get('status') || 'ALL',
     nonce: 0,
   });
+  const [assignmentEngineTarget, setAssignmentEngineTarget] = useState({
+    view: searchParams.get('view') || 'overview',
+    projectId: searchParams.get('projectId') || '',
+    taskId: searchParams.get('taskId') || '',
+    nonce: 0,
+  });
   const [headerNameOverride, setHeaderNameOverride] = useState('');
   const [toast, setToast] = useState('');
   const [detailHr, setDetailHr] = useState(null);
@@ -209,7 +215,37 @@ export default function SuperAdminDashboard() {
         nonce: prev.nonce + 1,
       }));
     }
+    if (urlTab === 'assignment-engine') {
+      const urlEngineView = searchParams.get('view');
+      const urlProjectId = searchParams.get('projectId') || '';
+      const urlTaskId = searchParams.get('taskId') || '';
+      if (urlEngineView || urlProjectId || urlTaskId) {
+        setAssignmentEngineTarget((prev) => ({
+          view: urlEngineView || 'overview',
+          projectId: urlProjectId,
+          taskId: urlTaskId,
+          nonce: prev.nonce + 1,
+        }));
+      }
+    }
   }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openAssignmentEngine = useCallback(
+    ({ view = 'overview', projectId = '', taskId = '' } = {}) => {
+      setAssignmentEngineTarget((prev) => ({
+        view,
+        projectId,
+        taskId,
+        nonce: prev.nonce + 1,
+      }));
+      setActiveTab('assignment-engine', {
+        ...(view && view !== 'overview' ? { view } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(taskId ? { taskId } : {}),
+      });
+    },
+    [setActiveTab]
+  );
 
   const openCandidatesView = useCallback(
     (view = 'ALL', assignmentFilter = 'ALL') => {
@@ -861,6 +897,7 @@ export default function SuperAdminDashboard() {
             initialOwnershipFilter={
               activeTab === 'client-dataset-projects' ? 'CLIENT_PROJECT' : 'FUTUREZAR_OWNED_DATASET'
             }
+            onOpenAssignmentEngine={openAssignmentEngine}
             onNotify={notify}
           />
         </Suspense>
@@ -871,6 +908,10 @@ export default function SuperAdminDashboard() {
         <Suspense fallback={<PanelLoadingFallback label="Loading Assignment & Eligibility Engine..." />}>
           <CandidateAssignmentEnginePanel
             candidates={workspace.candidates}
+            initialView={assignmentEngineTarget.view}
+            initialProjectId={assignmentEngineTarget.projectId}
+            initialTaskId={assignmentEngineTarget.taskId}
+            navigationNonce={assignmentEngineTarget.nonce}
             onNotify={notify}
           />
         </Suspense>

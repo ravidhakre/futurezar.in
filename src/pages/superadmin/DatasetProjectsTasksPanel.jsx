@@ -1,13 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, limit, query } from 'firebase/firestore';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, doc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
+  AlertTriangle,
+  Bot,
   CheckCircle2,
   ClipboardList,
   Database,
   Edit3,
   Eye,
+  Filter,
   FolderKanban,
   HardDrive,
+  Layers,
   Loader2,
   PauseCircle,
   PlayCircle,
@@ -19,6 +23,7 @@ import {
   SlidersHorizontal,
   Trash2,
   UserPlus,
+  Users,
   XCircle,
 } from 'lucide-react';
 import { Card, KpiCard } from '../../components/common/Card';
@@ -161,6 +166,7 @@ function createEmptyPresetForm() {
 export default function DatasetProjectsTasksPanel({
   candidates = [],
   initialOwnershipFilter = 'ALL',
+  onOpenAssignmentEngine,
   onNotify,
 }) {
   const [subTab, setSubTab] = useState('projects'); // 'projects' | 'tasks' | 'assignments'
@@ -191,6 +197,10 @@ export default function DatasetProjectsTasksPanel({
     deadline: '',
     adminNotes: '',
   });
+  const [assignProjectTasksRemote, setAssignProjectTasksRemote] = useState([]);
+  const [assignTasksLoading, setAssignTasksLoading] = useState(false);
+  const [assignTasksError, setAssignTasksError] = useState('');
+  const [assignTasksReloadTick, setAssignTasksReloadTick] = useState(0);
 
   // Update assignment status modal
   const [editAssignment, setEditAssignment] = useState(null);
@@ -439,9 +449,94 @@ export default function DatasetProjectsTasksPanel({
     });
   }, [assignments, ownershipFilter, projectFilter, statusFilter, search]);
 
-  const tasksForAssignProject = useMemo(
-    () => tasks.filter((t) => !assignForm.projectId || t.projectId === assignForm.projectId),
-    [tasks, assignForm.projectId]
+  // Dedicated per-project task fetch when Assign Modal is open so tasks are never hidden by global caps or stale snapshots
+  useEffect(() => {
+    const pid = String(assignForm.projectId || '').trim();
+    if (!assignModalOpen || !pid) {
+      setAssignProjectTasksRemote([]);
+      setAssignTasksLoading(false);
+      setAssignTasksError('');
+      return undefined;
+    }
+    if (!db) {
+      setAssignProjectTasksRemote([]);
+      setAssignTasksLoading(false);
+      setAssignTasksError('');
+      return undefined;
+    }
+
+    let cancelled = false;
+    setAssignTasksLoading(true);
+    setAssignTasksError('');
+
+    getDocs(
+      query(collection(db, 'dataset_tasks'), where('projectId', '==', pid), limit(200))
+    )
+      .then((snap) => {
+        if (cancelled) return;
+        const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setAssignProjectTasksRemote(fetched);
+        setAssignTasksLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAssignProjectTasksRemote([]);
+        setAssignTasksError(err?.message || 'Unable to load recording tasks for this project.');
+        setAssignTasksLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [assignModalOpen, assignForm.projectId, assignTasksReloadTick]);
+
+  // Merge live bundle tasks + fresh per-project Firestore query, normalized by projectId (with legacy projectName fallback)
+  const tasksForAssignProject = useMemo(() => {
+    const pid = String(assignForm.projectId || '').trim();
+    if (!pid) return [];
+    const selectedProj = projectMap.get(pid);
+    const projNameLower = String(selectedProj?.name || '').trim().toLowerCase();
+
+    const byId = new Map();
+    const ingest = (list) => {
+      for (const t of list || []) {
+        if (!t?.id) continue;
+        const tPid = String(t.projectId || '').trim();
+        const tPname = String(t.projectName || '').trim().toLowerCase();
+        const matchesId = tPid === pid;
+        const matchesLegacyName = !tPid && projNameLower && tPname === projNameLower;
+        if (matchesId || matchesLegacyName) {
+          byId.set(t.id, t);
+        }
+      }
+    };
+
+    ingest(tasks);
+    ingest(assignProjectTasksRemote);
+
+    const statusWeight = (st) => {
+      const upper = String(st || 'ACTIVE').trim().toUpperCase();
+      if (upper === 'ACTIVE') return 0;
+      if (upper === 'DRAFT') return 1;
+      if (upper === 'PAUSED') return 2;
+      return 3;
+    };
+
+    return Array.from(byId.values()).sort(
+      (a, b) =>
+        statusWeight(a.status) - statusWeight(b.status) ||
+        String(a.title || '').localeCompare(String(b.title || ''))
+    );
+  }, [tasks, assignProjectTasksRemote, assignForm.projectId, projectMap]);
+
+  const launchAdvancedAssignment = useCallback(
+    (view = 'overview', { projectId = '', taskId = '' } = {}) => {
+      setAssignModalOpen(false);
+      if (typeof onOpenAssignmentEngine === 'function') {
+        onOpenAssignmentEngine({ view, projectId, taskId });
+      }
+    },
+    [onOpenAssignmentEngine]
   );
 
   // Handlers — Projects
@@ -785,13 +880,15 @@ export default function DatasetProjectsTasksPanel({
     setBusy(true);
     setModalError('');
     try {
-      const task = tasks.find((t) => t.id === assignForm.taskId);
-      const project = task ? projectMap.get(task.projectId) : projectMap.get(assignForm.projectId);
+      const task =
+        tasksForAssignProject.find((t) => t.id === assignForm.taskId) ||
+        tasks.find((t) => t.id === assignForm.taskId);
+      const project = projectMap.get(assignForm.projectId) || (task ? projectMap.get(task.projectId) : null);
       const candidate =
         (selectedAssignCandidate && (selectedAssignCandidate.uid || selectedAssignCandidate.id) === assignForm.candidateUid
           ? selectedAssignCandidate
           : null) || candidates.find((c) => (c.uid || c.id) === assignForm.candidateUid);
-      if (!project || !task) throw new Error('Select a valid project and task.');
+      if (!project || !task) throw new Error('Select a valid project and recording task.');
       if (!candidate) throw new Error('Select a candidate to assign.');
 
       await assignCandidateToDatasetTask({
@@ -865,9 +962,22 @@ export default function DatasetProjectsTasksPanel({
           <Button variant="primary" size="sm" onClick={() => openCreateTask(null)} disabled={projects.length === 0}>
             <Plus className="h-3.5 w-3.5" /> New Task
           </Button>
-          <Button variant="outlineLight" size="sm" onClick={() => openAssignModal(null)} disabled={tasks.length === 0}>
+          <Button variant="outlineLight" size="sm" onClick={() => openAssignModal(null)} disabled={projects.length === 0}>
             <UserPlus className="h-3.5 w-3.5" /> Assign Candidate
           </Button>
+          {typeof onOpenAssignmentEngine === 'function' && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() =>
+                launchAdvancedAssignment('overview', {
+                  projectId: projectFilter !== 'ALL' ? projectFilter : '',
+                })
+              }
+            >
+              <Layers className="h-3.5 w-3.5" /> Advanced Assignment
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1270,7 +1380,58 @@ export default function DatasetProjectsTasksPanel({
 
         {/* VIEW 3: CANDIDATE ASSIGNMENTS */}
         {subTab === 'assignments' && (
-          <div className="mt-4 overflow-x-auto">
+          <div className="mt-4 space-y-3">
+            {typeof onOpenAssignmentEngine === 'function' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#159BD7]/25 bg-[#F4FAFF] px-3.5 py-2.5 text-xs">
+                <div>
+                  <div className="font-bold text-[#16324F]">
+                    Need Bulk, Rule-Based, or Automatic Assignment?
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    Assign individual candidates here, or launch the centralized Advanced Assignment Engine for large-scale operations.
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="outline" onClick={() => openAssignModal(null)} disabled={projects.length === 0}>
+                    <UserPlus className="h-3.5 w-3.5" /> Individual
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      launchAdvancedAssignment('manual-bulk', {
+                        projectId: projectFilter !== 'ALL' ? projectFilter : '',
+                      })
+                    }
+                  >
+                    <Users className="h-3.5 w-3.5 text-[#159BD7]" /> Bulk Manual
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      launchAdvancedAssignment('rule-based', {
+                        projectId: projectFilter !== 'ALL' ? projectFilter : '',
+                      })
+                    }
+                  >
+                    <Filter className="h-3.5 w-3.5 text-[#159BD7]" /> Rule-Based
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() =>
+                      launchAdvancedAssignment('automation', {
+                        projectId: projectFilter !== 'ALL' ? projectFilter : '',
+                      })
+                    }
+                  >
+                    <Bot className="h-3.5 w-3.5" /> Automatic
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-[#E5EAF0] text-left text-xs">
               <thead className="bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                 <tr>
@@ -1361,6 +1522,7 @@ export default function DatasetProjectsTasksPanel({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
@@ -2492,9 +2654,74 @@ export default function DatasetProjectsTasksPanel({
         isOpen={assignModalOpen}
         onClose={() => !busy && setAssignModalOpen(false)}
         title="Assign Candidate to Recording Task"
-        subtitle="Candidate will see sanitized task instructions and requirements immediately under My Projects."
+        subtitle="Use Individual Assignment below, or switch directly to Bulk, Rule-Based, or Automatic Assignment in the Advanced Assignment Engine."
+        size="lg"
       >
         <form onSubmit={handleAssignSubmit} className="space-y-4 text-xs">
+          {/* 4-Method Assignment Switcher (Preserves Individual Modal + Direct Entry to Advanced Engine) */}
+          {typeof onOpenAssignmentEngine === 'function' && (
+            <div className="rounded-2xl border border-[#159BD7]/25 bg-[#F4FAFF] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#0E76A8]">
+                  Assignment Method
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchAdvancedAssignment('overview', {
+                      projectId: assignForm.projectId,
+                      taskId: assignForm.taskId,
+                    })
+                  }
+                  className="text-[11px] font-bold text-[#159BD7] hover:underline"
+                >
+                  Open Full Advanced Assignment Dashboard →
+                </button>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                <div className="flex items-center justify-center gap-1.5 rounded-xl bg-[#16324F] px-2.5 py-2 text-[11px] font-bold text-white shadow-xs">
+                  <UserPlus className="h-3.5 w-3.5" /> Individual Manual
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchAdvancedAssignment('manual-bulk', {
+                      projectId: assignForm.projectId,
+                      taskId: assignForm.taskId,
+                    })
+                  }
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#DCE5EE] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7] hover:bg-[#EAF7FF]"
+                >
+                  <Users className="h-3.5 w-3.5 text-[#159BD7]" /> Bulk Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchAdvancedAssignment('rule-based', {
+                      projectId: assignForm.projectId,
+                      taskId: assignForm.taskId,
+                    })
+                  }
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#DCE5EE] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7] hover:bg-[#EAF7FF]"
+                >
+                  <Filter className="h-3.5 w-3.5 text-[#159BD7]" /> Rule-Based
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchAdvancedAssignment('automation', {
+                      projectId: assignForm.projectId,
+                      taskId: assignForm.taskId,
+                    })
+                  }
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#DCE5EE] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#16324F] transition hover:border-[#159BD7] hover:bg-[#EAF7FF]"
+                >
+                  <Bot className="h-3.5 w-3.5 text-[#FF8A35]" /> Automatic
+                </button>
+              </div>
+            </div>
+          )}
+
           {modalError && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-700">
               {modalError}
@@ -2505,29 +2732,130 @@ export default function DatasetProjectsTasksPanel({
             label="Project"
             required
             value={assignForm.projectId}
-            onChange={(e) => setAssignForm((f) => ({ ...f, projectId: e.target.value, taskId: '' }))}
-            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={(e) => {
+              const nextPid = e.target.value;
+              setAssignForm((f) => ({ ...f, projectId: nextPid, taskId: '' }));
+              setModalError('');
+            }}
+            options={projects.map((p) => {
+              const count = tasks.filter(
+                (t) => String(t.projectId || '').trim() === String(p.id || '').trim()
+              ).length;
+              return {
+                value: p.id,
+                label: `${p.name} (${count} task${count === 1 ? '' : 's'} • ${p.status || 'ACTIVE'})`,
+              };
+            })}
             placeholder="Select project..."
           />
 
-          <FormSelect
-            label="Recording Task"
-            required
-            value={assignForm.taskId}
-            onChange={(e) => {
-              const t = tasks.find((x) => x.id === e.target.value);
-              setAssignForm((f) => ({ ...f, taskId: e.target.value, deadline: t?.deadline || f.deadline }));
-            }}
-            options={tasksForAssignProject.map((t) => {
-              const d = resolveTaskRequiredDuration(t);
-              const durLabel = d.isConfigured ? formatConfiguredDurationLabel(d.requiredDurationSeconds) : 'Duration Unconfigured';
-              return {
-                value: t.id,
-                label: `${t.title} (${t.language} • ${durLabel})`,
-              };
-            })}
-            placeholder="Select recording task..."
-          />
+          {/* Recording Task Dropdown with Dedicated Loading, Error, and Empty States */}
+          <div className="space-y-1.5">
+            <FormSelect
+              label="Recording Task"
+              required
+              disabled={!assignForm.projectId || assignTasksLoading}
+              value={assignForm.taskId}
+              onChange={(e) => {
+                const t = tasksForAssignProject.find((x) => x.id === e.target.value);
+                setAssignForm((f) => ({
+                  ...f,
+                  taskId: e.target.value,
+                  deadline: t?.deadline || f.deadline,
+                }));
+              }}
+              options={tasksForAssignProject.map((t) => {
+                const d = resolveTaskRequiredDuration(t);
+                const durLabel = d.isConfigured
+                  ? formatConfiguredDurationLabel(d.requiredDurationSeconds)
+                  : 'Duration Unconfigured';
+                const statusTag =
+                  t.status && String(t.status).toUpperCase() !== 'ACTIVE'
+                    ? ` [${t.status}]`
+                    : '';
+                return {
+                  value: t.id,
+                  label: `${t.title}${statusTag} (${t.language || 'English'} • ${durLabel})`,
+                };
+              })}
+              placeholder={
+                !assignForm.projectId
+                  ? 'Select a project first...'
+                  : assignTasksLoading
+                    ? 'Loading recording tasks...'
+                    : tasksForAssignProject.length === 0
+                      ? 'No recording tasks found for this project'
+                      : `Select recording task (${tasksForAssignProject.length} available)...`
+              }
+            />
+
+            {assignTasksLoading && (
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#159BD7]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading recording tasks for {projectMap.get(assignForm.projectId)?.name || 'selected project'}...
+              </div>
+            )}
+
+            {!assignTasksLoading && assignTasksError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                  {assignTasksError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAssignTasksReloadTick((n) => n + 1)}
+                  className="font-bold text-rose-700 underline hover:text-rose-900"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {!assignTasksLoading &&
+              !assignTasksError &&
+              assignForm.projectId &&
+              tasksForAssignProject.length === 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-900">
+                  <div>
+                    <div className="font-bold">
+                      No recording tasks exist under &ldquo;{projectMap.get(assignForm.projectId)?.name || 'this project'}&rdquo; yet.
+                    </div>
+                    <p className="mt-0.5 text-amber-800">
+                      Create a recording task for this project first, or grant Project-level access in Advanced Assignment.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        const targetProj = projectMap.get(assignForm.projectId) || null;
+                        setAssignModalOpen(false);
+                        openCreateTask(targetProj);
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Create Task
+                    </Button>
+                    {typeof onOpenAssignmentEngine === 'function' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          launchAdvancedAssignment('project-assignment', {
+                            projectId: assignForm.projectId,
+                          })
+                        }
+                      >
+                        Assign Project Access
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+          </div>
 
           <AsyncPersonSearchPicker
             id="dataset-assign-candidate-picker"

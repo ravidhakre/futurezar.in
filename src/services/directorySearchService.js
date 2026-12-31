@@ -31,6 +31,13 @@ export function clearDirectorySearchCache() {
   workerUnavailableUntil = 0;
 }
 
+export function peekDirectorySearchCache({ type = 'candidates', query = '', limit = 15 } = {}) {
+  const cleanQ = String(query || '').trim().replace(/\s+/g, ' ');
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 15));
+  const cacheKey = `${type === 'users' ? 'users' : 'candidates'}::${cleanQ.toLowerCase()}::${safeLimit}`;
+  return getCachedEntry(cacheKey);
+}
+
 function getCachedEntry(key, now = Date.now()) {
   const entry = searchCache.get(key);
   if (!entry) return null;
@@ -149,7 +156,7 @@ function scoreMatch(item, qLower, digits, tokens) {
  * Deduplicates merged candidate + user arrays by internal `uid`.
  */
 export function filterDirectoryPeopleLocal(localItems = [], rawQ = '', max = 15) {
-  const safeLimit = Math.max(1, Math.min(25, Number(max) || 15));
+  const safeLimit = Math.max(1, Math.min(100, Number(max) || 15));
   const byUid = new Map();
   for (const raw of localItems || []) {
     const rec = normalizeDirectoryPerson(raw, raw?.candidateId || raw?.fullName ? 'candidates' : 'users');
@@ -297,15 +304,18 @@ export async function searchDirectoryPeople({
   signal = undefined,
 } = {}) {
   const cleanQ = String(query || '').trim().replace(/\s+/g, ' ');
-  const safeLimit = Math.max(1, Math.min(25, Number(limit) || 15));
-  const localMatches = filterDirectoryPeopleLocal(localItems, cleanQ, safeLimit);
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 15));
+  const allLocalMatches = filterDirectoryPeopleLocal(localItems, cleanQ, 100);
+  const localMatches = allLocalMatches.slice(0, safeLimit);
   const cacheKey = `${type === 'users' ? 'users' : 'candidates'}::${cleanQ.toLowerCase()}::${safeLimit}`;
 
   // 1. Instant TTL LRU Cache Hit (0ms network)
   const cached = getCachedEntry(cacheKey);
   if (cached) {
+    const merged = mergeAndRank(cached.items, localMatches, cleanQ, safeLimit);
     return {
-      items: mergeAndRank(cached.items, localMatches, cleanQ, safeLimit),
+      items: merged,
+      totalCount: Math.max(merged.length, allLocalMatches.length, Number(cached.totalCount || 0)),
       source: 'cache',
       cached: true,
     };
@@ -339,8 +349,9 @@ export async function searchDirectoryPeople({
         if (resp.ok) {
           const data = await resp.json().catch(() => ({}));
           if (data?.ok && Array.isArray(data.items)) {
-            setCachedEntry(cacheKey, { items: data.items, source: 'server_indexed' });
-            return { items: data.items, source: 'server_indexed' };
+            const totalCount = Number(data.total || data.totalCount || data.items.length);
+            setCachedEntry(cacheKey, { items: data.items, totalCount, source: 'server_indexed' });
+            return { items: data.items, totalCount, source: 'server_indexed' };
           }
         } else if (resp.status === 404) {
           // Worker route not yet deployed — skip retrying for 5 min so searches stay fast
@@ -353,9 +364,9 @@ export async function searchDirectoryPeople({
 
     const fsHits = await searchFirestoreDirectFallback({ type, q: cleanQ, max: safeLimit });
     if (fsHits.length > 0 || !cleanQ) {
-      setCachedEntry(cacheKey, { items: fsHits, source: 'firestore_indexed' });
+      setCachedEntry(cacheKey, { items: fsHits, totalCount: fsHits.length, source: 'firestore_indexed' });
     }
-    return { items: fsHits, source: 'firestore_indexed' };
+    return { items: fsHits, totalCount: fsHits.length, source: 'firestore_indexed' };
   };
 
   try {
@@ -374,8 +385,10 @@ export async function searchDirectoryPeople({
       abortErr.name = 'AbortError';
       throw abortErr;
     }
+    const merged = mergeAndRank(remote.items, localMatches, cleanQ, safeLimit);
     return {
-      items: mergeAndRank(remote.items, localMatches, cleanQ, safeLimit),
+      items: merged,
+      totalCount: Math.max(merged.length, allLocalMatches.length, Number(remote.totalCount || 0)),
       source: remote.source,
       cached: false,
     };
@@ -383,7 +396,9 @@ export async function searchDirectoryPeople({
     if (err?.name === 'AbortError') throw err;
     return {
       items: localMatches,
+      totalCount: allLocalMatches.length,
       source: 'local_cache',
+      error: err?.message || 'Unable to reach directory search service; showing local matches.',
       cached: false,
     };
   }

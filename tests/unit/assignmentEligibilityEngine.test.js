@@ -857,5 +857,43 @@ describe('FutureZar — Candidate Assignment & Eligibility Engine Suite', () => 
     expect(rulesSrc).toContain('match /dataset_project_assignments/{assignmentId}');
     expect(rulesSrc).toContain('isValidDatasetProjectAssignment');
     expect(indexesSrc).toContain('"collectionGroup": "dataset_project_assignments"');
+
+    // 7. Verify Assignment UI integration, dedicated per-project task fetch, and ref-stabilized candidate search
+    const datasetPanelSrc = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/DatasetProjectsTasksPanel.jsx'),
+      'utf8'
+    );
+    const enginePanelSrc = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/CandidateAssignmentEnginePanel.jsx'),
+      'utf8'
+    );
+    const pickerSrc = fs.readFileSync(
+      path.join(root, 'src/components/common/AsyncPersonSearchPicker.jsx'),
+      'utf8'
+    );
+    const superAdminSrc = fs.readFileSync(
+      path.join(root, 'src/pages/superadmin/SuperAdminDashboard.jsx'),
+      'utf8'
+    );
+
+    // All 4 assignment methods discoverable & deep-linked from DatasetProjectsTasksPanel -> CandidateAssignmentEnginePanel
+    expect(superAdminSrc).toContain('onOpenAssignmentEngine={openAssignmentEngine}');
+    expect(superAdminSrc).toContain('initialView={assignmentEngineTarget.view}');
+    expect(datasetPanelSrc).toContain('Advanced Assignment');
+    expect(datasetPanelSrc).toContain("launchAdvancedAssignment('manual-bulk'");
+    expect(datasetPanelSrc).toContain("launchAdvancedAssignment('rule-based'");
+    expect(datasetPanelSrc).toContain("launchAdvancedAssignment('automation'");
+    // Per-project Firestore query + loading / error / empty states in Recording Task dropdown
+    expect(datasetPanelSrc).toContain("where('projectId', '==', pid)");
+    expect(datasetPanelSrc).toContain('assignTasksLoading');
+    expect(datasetPanelSrc).toContain('assignTasksError');
+    expect(datasetPanelSrc).toContain('No recording tasks exist under');
+    // Ref-stabilized candidate search (no localItems dependency flicker, accurate pagination & error state)
+    expect(pickerSrc).toContain('localItemsRef');
+    expect(pickerSrc).toContain('peekDirectorySearchCache');
+    expect(pickerSrc).not.toContain('Refining...');
+    expect(pickerSrc).toContain('searchError');
+    expect(enginePanelSrc).toContain('preserved across pages');
+    expect(enginePanelSrc).toContain('bulkError');
   });
 });

@@ -95,9 +95,15 @@ function batchBadgeVariant(status) {
 
 export default function CandidateAssignmentEnginePanel({
   candidates = [],
+  initialView = 'overview',
+  initialProjectId = '',
+  initialTaskId = '',
+  navigationNonce = 0,
   onNotify,
 }) {
-  const [subTab, setSubTab] = useState('overview');
+  const [subTab, setSubTab] = useState(
+    ENGINE_VIEWS.some((v) => v.id === initialView) ? initialView : 'overview'
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -174,6 +180,7 @@ export default function CandidateAssignmentEnginePanel({
   const [bulkPage, setBulkPage] = useState(1);
   const [bulkPageSize, setBulkPageSize] = useState(25);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkError, setBulkError] = useState('');
   const [bulkData, setBulkData] = useState({
     items: [],
     pagination: { page: 1, pageSize: 25, total: 0, totalPages: 1, hasNextPage: false, hasPrevPage: false },
@@ -278,8 +285,23 @@ export default function CandidateAssignmentEnginePanel({
     }
   }, []);
 
+  // Honor deep-link navigation from DatasetProjectsTasksPanel ("Advanced Assignment", "Bulk Manual", "Rule-Based", "Automatic")
+  const pendingInitialTaskRef = useRef('');
+  useEffect(() => {
+    const validView = ENGINE_VIEWS.some((v) => v.id === initialView) ? initialView : 'overview';
+    if (navigationNonce > 0 || initialView !== 'overview' || initialProjectId) {
+      switchView(validView);
+      if (initialProjectId) {
+        setSelectedProjectId(initialProjectId);
+      }
+      if (initialTaskId) {
+        pendingInitialTaskRef.current = initialTaskId;
+      }
+    }
+  }, [initialView, initialProjectId, initialTaskId, navigationNonce, switchView]);
+
   const projectTasks = useMemo(
-    () => (overview.tasks || []).filter((t) => t.projectId === selectedProjectId),
+    () => (overview.tasks || []).filter((t) => String(t.projectId || '').trim() === String(selectedProjectId || '').trim()),
     [overview.tasks, selectedProjectId]
   );
 
@@ -288,10 +310,18 @@ export default function CandidateAssignmentEnginePanel({
     [overview.projects, selectedProjectId]
   );
 
-  // Sync selected tasks and taskOrderConfig when project changes
+  // Sync selected tasks and taskOrderConfig when project changes (preserving deep-linked taskId if present)
   useEffect(() => {
-    const activeIds = projectTasks.filter((t) => t.status === 'ACTIVE').map((t) => t.id);
-    const nextIds = activeIds.length > 0 ? activeIds : projectTasks.map((t) => t.id);
+    const deepTaskId = pendingInitialTaskRef.current;
+    const hasDeepTask = deepTaskId && projectTasks.some((t) => t.id === deepTaskId);
+    let nextIds;
+    if (hasDeepTask) {
+      nextIds = [deepTaskId];
+      pendingInitialTaskRef.current = '';
+    } else {
+      const activeIds = projectTasks.filter((t) => t.status === 'ACTIVE').map((t) => t.id);
+      nextIds = activeIds.length > 0 ? activeIds : projectTasks.map((t) => t.id);
+    }
     setSelectedTaskIds(nextIds);
     setTaskOrderConfig(
       nextIds.map((taskId, idx) => ({ taskId, priority: idx + 1, maxCandidates: '' }))
@@ -337,6 +367,7 @@ export default function CandidateAssignmentEnginePanel({
   const loadBulkCandidates = useCallback(async () => {
     const seq = ++bulkReqSeq.current;
     setBulkLoading(true);
+    setBulkError('');
     try {
       const res = await fetchPaginatedEngineCandidates({
         page: bulkPage,
@@ -364,7 +395,7 @@ export default function CandidateAssignmentEnginePanel({
       }
     } catch (err) {
       if (seq === bulkReqSeq.current) {
-        setError(err?.message || 'Unable to load candidates.');
+        setBulkError(err?.message || 'Unable to load candidates from directory.');
       }
     } finally {
       if (seq === bulkReqSeq.current) {
@@ -2213,6 +2244,19 @@ export default function CandidateAssignmentEnginePanel({
               </Button>
             </div>
 
+            {bulkError && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                <span className="font-semibold">{bulkError}</span>
+                <button
+                  type="button"
+                  onClick={loadBulkCandidates}
+                  className="font-bold text-rose-700 underline hover:text-rose-900"
+                >
+                  Retry Search
+                </button>
+              </div>
+            )}
+
             {selectAllEligible && excludedCandidateUids.length > 0 && (
               <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
                 <strong>Select All Eligible active:</strong> {excludedCandidateUids.length} specific candidate(s) manually excluded across pages.
@@ -2303,9 +2347,23 @@ export default function CandidateAssignmentEnginePanel({
             {/* Pagination Footer */}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
               <span>
-                Page <strong>{bulkData.pagination.page}</strong> of{' '}
-                <strong>{bulkData.pagination.totalPages}</strong> • Total matching rows:{' '}
-                <strong>{bulkData.pagination.total}</strong>
+                Showing{' '}
+                <strong>
+                  {bulkData.pagination.total === 0
+                    ? 0
+                    : (bulkData.pagination.page - 1) * bulkData.pagination.pageSize + 1}
+                  –
+                  {Math.min(
+                    bulkData.pagination.page * bulkData.pagination.pageSize,
+                    bulkData.pagination.total
+                  )}
+                </strong>{' '}
+                of <strong>{bulkData.pagination.total}</strong> matching candidates • Page{' '}
+                <strong>{bulkData.pagination.page}</strong> of{' '}
+                <strong>{bulkData.pagination.totalPages}</strong>
+                {effectiveManualSelectedCount > 0 && (
+                  <> • <strong className="text-[#0E76A8]">{effectiveManualSelectedCount} selected (preserved across pages)</strong></>
+                )}
               </span>
               <div className="flex items-center gap-1.5">
                 <Button

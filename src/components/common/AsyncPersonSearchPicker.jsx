@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Loader2, Mail, MapPin, Phone, Search, User, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, Mail, MapPin, Phone, Search, User, X } from 'lucide-react';
 import {
   filterDirectoryPeopleLocal,
+  peekDirectorySearchCache,
   searchDirectoryPeople,
 } from '../../services/directorySearchService';
 
@@ -64,13 +65,21 @@ export default function AsyncPersonSearchPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const [resultLimit, setResultLimit] = useState(15);
+  const [page, setPage] = useState(1);
+  const [resultLimit, setResultLimit] = useState(30);
+  const [retryTick, setRetryTick] = useState(0);
   const [chosenItem, setChosenItem] = useState(selectedDisplay);
   const containerRef = useRef(null);
   const inputRef = useRef(null);
   const requestSeqRef = useRef(0);
+  const localItemsRef = useRef(localItems);
+  localItemsRef.current = localItems;
+
+  const PAGE_SIZE = 10;
 
   // Sync externally controlled selection (e.g. when opening Edit modal or clearing form)
   useEffect(() => {
@@ -108,36 +117,63 @@ export default function AsyncPersonSearchPicker({
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
-  // Progressive instant local results + 180ms debounced remote indexed refinement
+  // Ref-stabilized progressive local results + debounced remote indexed search (zero flicker on parent re-renders or cache hits)
   useEffect(() => {
     if (!open) return undefined;
 
-    // 1. Synchronous progressive local preview (<5ms perceived response)
-    const instantLocal = filterDirectoryPeopleLocal(localItems, query, resultLimit);
+    const currentLocal = localItemsRef.current || [];
+    const instantAllLocal = filterDirectoryPeopleLocal(currentLocal, query, 100);
+    const instantLocal = instantAllLocal.slice(0, resultLimit);
     setResults(instantLocal);
+    setTotalCount(instantAllLocal.length);
     setActiveIdx(0);
+    setPage(1);
+    setSearchError('');
 
-    // 2. Debounced cached/indexed remote refinement with stale-response sequence guard
+    // Fast path: if TTL cache already holds this query, resolve immediately with zero loading/refining flash
+    const cachedHit = peekDirectorySearchCache({ type, query, limit: resultLimit });
+    if (cachedHit) {
+      setLoading(false);
+      searchDirectoryPeople({
+        type,
+        query,
+        limit: resultLimit,
+        localItems: currentLocal,
+      }).then((res) => {
+        setResults(res.items || instantLocal);
+        setTotalCount(Number(res.totalCount || (res.items || []).length));
+      });
+      return undefined;
+    }
+
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
-    const delayMs = query.trim() ? 180 : 30;
+    const delayMs = query.trim() ? 220 : 60;
 
-    setLoading(true);
     const timer = setTimeout(async () => {
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+      // Only display spinner when actually waiting on network (and only if no instant matches are already visible)
+      if (instantLocal.length === 0) {
+        setLoading(true);
+      }
       try {
         const res = await searchDirectoryPeople({
           type,
           query,
           limit: resultLimit,
-          localItems,
+          localItems: localItemsRef.current || [],
           signal: controller.signal,
         });
         if (seq !== requestSeqRef.current || controller.signal.aborted) return;
         setResults(res.items || []);
+        setTotalCount(Number(res.totalCount || (res.items || []).length));
+        setSearchError(res.error || '');
         setActiveIdx(0);
       } catch (err) {
         if (err?.name !== 'AbortError' && seq === requestSeqRef.current) {
           setResults(instantLocal);
+          setTotalCount(instantAllLocal.length);
+          setSearchError(err?.message || 'Unable to fetch remote candidate results.');
         }
       } finally {
         if (seq === requestSeqRef.current && !controller.signal.aborted) {
@@ -149,21 +185,29 @@ export default function AsyncPersonSearchPicker({
     return () => {
       clearTimeout(timer);
       controller.abort();
+      setLoading(false);
     };
-  }, [open, query, type, localItems, resultLimit]);
+  }, [open, query, type, resultLimit, retryTick]);
+
+  const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+  const clampedPage = Math.min(page, totalPages);
+  const pageStart = (clampedPage - 1) * PAGE_SIZE;
+  const visibleResults = results.slice(pageStart, pageStart + PAGE_SIZE);
 
   const handlePick = (item) => {
     setChosenItem(item);
     setOpen(false);
     setQuery('');
-    setResultLimit(15);
+    setPage(1);
+    setResultLimit(30);
     onSelect?.(item);
   };
 
   const handleClear = () => {
     setChosenItem(null);
     setQuery('');
-    setResultLimit(15);
+    setPage(1);
+    setResultLimit(30);
     onSelect?.(null);
     setTimeout(() => {
       setOpen(true);
@@ -178,13 +222,13 @@ export default function AsyncPersonSearchPicker({
       setOpen(false);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIdx((i) => Math.min(i + 1, Math.max(0, results.length - 1)));
+      setActiveIdx((i) => Math.min(i + 1, Math.max(0, visibleResults.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIdx((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter' && results[activeIdx]) {
+    } else if (e.key === 'Enter' && visibleResults[activeIdx]) {
       e.preventDefault();
-      handlePick(results[activeIdx]);
+      handlePick(visibleResults[activeIdx]);
     }
   };
 
@@ -241,7 +285,8 @@ export default function AsyncPersonSearchPicker({
             onFocus={() => !disabled && setOpen(true)}
             onChange={(e) => {
               setQuery(e.target.value);
-              setResultLimit(15);
+              setPage(1);
+              setResultLimit(30);
               if (!open) setOpen(true);
             }}
             onKeyDown={handleKeyDown}
@@ -274,24 +319,51 @@ export default function AsyncPersonSearchPicker({
         >
           <div className="flex items-center justify-between border-b border-[#E5EAF0] bg-[#F8FAFC] px-3 py-1.5 text-[11px] text-[#64748B]">
             <span>
-              {query.trim()
-                ? `${results.length} matching ${type === 'users' ? 'accounts' : 'candidates'}`
-                : `Recent ${type === 'users' ? 'registered accounts' : 'candidates'} — type to search`}
+              {loading
+                ? `Searching ${type === 'users' ? 'accounts' : 'candidates'}...`
+                : results.length > 0
+                  ? `Showing ${pageStart + 1}–${Math.min(pageStart + PAGE_SIZE, results.length)} of ${Math.max(totalCount, results.length)} ${
+                      query.trim() ? 'matching' : 'registered'
+                    } ${type === 'users' ? 'accounts' : 'candidates'}`
+                  : `0 matching ${type === 'users' ? 'accounts' : 'candidates'}`}
             </span>
-            {loading && (
-              <span className="inline-flex items-center gap-1 font-semibold text-[#159BD7]">
-                <Loader2 className="h-3 w-3 animate-spin" /> Refining...
+            {totalPages > 1 && (
+              <span className="font-semibold text-[#16324F]">
+                Page {clampedPage}/{totalPages}
               </span>
             )}
           </div>
 
+          {searchError && (
+            <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
+              <span className="inline-flex items-center gap-1">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                {searchError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRetryTick((n) => n + 1)}
+                className="font-bold text-amber-800 underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           <div className="max-h-64 overflow-y-auto divide-y divide-[#F1F5F9]">
-            {!loading && results.length === 0 ? (
+            {loading && visibleResults.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-[#64748B]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#159BD7]" />
+                <span>Searching {type === 'users' ? 'registered accounts' : 'candidates'}...</span>
+              </div>
+            ) : !loading && visibleResults.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-[#64748B]">
-                No matching {type === 'users' ? 'registered account' : 'candidate'} found for &ldquo;{query}&rdquo;. Try typing a name, email address, phone number, or Candidate ID.
+                {query.trim()
+                  ? `No matching ${type === 'users' ? 'registered account' : 'candidate'} found for "${query}". Try searching by name, email, phone number, or Candidate ID.`
+                  : `No ${type === 'users' ? 'registered accounts' : 'candidates'} available yet.`}
               </div>
             ) : (
-              results.map((item, idx) => {
+              visibleResults.map((item, idx) => {
                 const isSelected = item.uid === value;
                 const isActive = idx === activeIdx;
                 return (
@@ -350,14 +422,38 @@ export default function AsyncPersonSearchPicker({
             )}
           </div>
 
-          {results.length >= resultLimit && resultLimit < 25 && (
-            <div className="border-t border-[#E5EAF0] bg-[#F8FAFC] px-3 py-1.5 text-center">
+          {(totalPages > 1 || (results.length >= resultLimit && resultLimit < 50)) && (
+            <div className="flex items-center justify-between border-t border-[#E5EAF0] bg-[#F8FAFC] px-3 py-1.5 text-[11px]">
               <button
                 type="button"
-                onClick={() => setResultLimit(25)}
-                className="text-[11px] font-semibold text-[#0E76A8] hover:underline"
+                disabled={clampedPage <= 1}
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1));
+                  setActiveIdx(0);
+                }}
+                className="inline-flex items-center gap-0.5 font-semibold text-[#16324F] hover:text-[#0E76A8] disabled:opacity-40"
               >
-                Show more matches (up to 25)
+                <ChevronLeft className="h-3.5 w-3.5" /> Prev
+              </button>
+              {results.length >= resultLimit && resultLimit < 50 && (
+                <button
+                  type="button"
+                  onClick={() => setResultLimit(50)}
+                  className="font-semibold text-[#0E76A8] hover:underline"
+                >
+                  Load more (up to 50)
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={clampedPage >= totalPages}
+                onClick={() => {
+                  setPage((p) => Math.min(totalPages, p + 1));
+                  setActiveIdx(0);
+                }}
+                className="inline-flex items-center gap-0.5 font-semibold text-[#16324F] hover:text-[#0E76A8] disabled:opacity-40"
+              >
+                Next <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
