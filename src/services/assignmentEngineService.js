@@ -1,9 +1,9 @@
 /**
- * FutureZar — Candidate Assignment & Eligibility Engine Frontend Service
+ * FutureZar — Advanced Project & Task Assignment Engine Frontend Service
  *
  * Primary Path: Cloudflare Worker server-authoritative API (`/api/admin/assignment-engine/*`).
  * Fallback Path: Rules-enforced Firestore Spark operations when Worker API is not configured or
- *                not yet redeployed with the new `/api/admin/assignment-engine` route.
+ *                not yet redeployed with the latest `/api/admin/assignment-engine` endpoints.
  */
 
 import {
@@ -26,28 +26,39 @@ import {
 } from './datasetProjectsService';
 import { logPlatformActivity } from './superAdminService';
 import {
+  ACTIVE_ASSIGNMENT_STATUSES,
   ASSIGNMENT_MODES,
   ASSIGNMENT_PRIORITIES,
+  ASSIGNMENT_TARGET_SCOPES,
   AVAILABLE_ELIGIBILITY_FIELDS,
+  BATCH_STATUSES,
   BUILT_IN_RULE_TEMPLATES,
+  DISTRIBUTION_METHODS,
   ELIGIBILITY_FIELDS,
   ELIGIBILITY_FIELD_MAP,
   RULE_OPERATORS,
   UNAVAILABLE_ELIGIBILITY_FIELDS,
+  buildCandidateTelemetryMap,
   evaluateAssignmentEligibility,
+  filterAndPaginateCandidates,
+  resolveCandidateAccountStatus,
   validateRuleSet,
 } from '../../workers/futurezar-api/src/assignmentEligibilityEngine';
 
 export {
   ASSIGNMENT_MODES,
   ASSIGNMENT_PRIORITIES,
+  ASSIGNMENT_TARGET_SCOPES,
   AVAILABLE_ELIGIBILITY_FIELDS,
+  BATCH_STATUSES,
   BUILT_IN_RULE_TEMPLATES,
+  DISTRIBUTION_METHODS,
   ELIGIBILITY_FIELDS,
   ELIGIBILITY_FIELD_MAP,
   RULE_OPERATORS,
   UNAVAILABLE_ELIGIBILITY_FIELDS,
   evaluateAssignmentEligibility,
+  filterAndPaginateCandidates,
   validateRuleSet,
 };
 
@@ -106,49 +117,117 @@ async function loadSparkCollections() {
       return [];
     }
   };
-  const [projects, tasks, assignments, submissions, candidates, customRules, automationRules, runs, logs] =
-    await Promise.all([
-      fetchCol('dataset_projects', 250),
-      fetchCol('dataset_tasks', 500),
-      fetchCol('dataset_task_assignments', 1000),
-      fetchCol('dataset_video_submissions', 1000),
-      fetchCol('candidates', 1500),
-      fetchCol('assignment_rule_templates', 200),
-      fetchCol('assignment_automation_rules', 200),
-      fetchCol('assignment_runs', 100),
-      fetchCol('assignment_logs', 150),
-    ]);
-  return { projects, tasks, assignments, submissions, candidates, customRules, automationRules, runs, logs };
+  const [
+    projects,
+    tasks,
+    assignments,
+    projectAssignments,
+    submissions,
+    candidates,
+    customRules,
+    automationRules,
+    runs,
+    logs,
+  ] = await Promise.all([
+    fetchCol('dataset_projects', 250),
+    fetchCol('dataset_tasks', 500),
+    fetchCol('dataset_task_assignments', 1500),
+    fetchCol('dataset_project_assignments', 1500),
+    fetchCol('dataset_video_submissions', 1000),
+    fetchCol('candidates', 2000),
+    fetchCol('assignment_rule_templates', 200),
+    fetchCol('assignment_automation_rules', 200),
+    fetchCol('assignment_runs', 150),
+    fetchCol('assignment_logs', 150),
+  ]);
+  return {
+    projects,
+    tasks,
+    assignments,
+    projectAssignments,
+    submissions,
+    candidates,
+    customRules,
+    automationRules,
+    runs,
+    logs,
+  };
 }
 
 export async function fetchAssignmentEngineOverview() {
   const api = await callAssignmentApi('/overview');
   if (!api.fallback) return api.data;
 
-  const { projects, tasks, assignments, candidates, customRules, automationRules, runs, logs } =
-    await loadSparkCollections();
+  const {
+    projects,
+    tasks,
+    assignments,
+    projectAssignments,
+    candidates,
+    customRules,
+    automationRules,
+    runs,
+    logs,
+  } = await loadSparkCollections();
   const sortDesc = (arr) =>
     [...arr].sort((a, b) =>
-      String(b.createdAtIso || b.updatedAtIso || '').localeCompare(String(a.createdAtIso || a.updatedAtIso || ''))
+      String(b.updatedAtIso || b.createdAtIso || '').localeCompare(
+        String(a.updatedAtIso || a.createdAtIso || '')
+      )
     );
+
+  const telemetryMap = buildCandidateTelemetryMap({
+    assignments,
+    projectAssignments,
+    submissions: [],
+  });
+
+  let eligibleCandidates = 0;
+  let assignedCandidates = 0;
+  let availableCandidates = 0;
+  let workingOnOtherProjectsCount = 0;
+
+  for (const c of candidates) {
+    const uid = String(c.uid || c.id || '').trim();
+    if (!uid) continue;
+    const st = resolveCandidateAccountStatus(c);
+    const standingOk = st !== 'Suspended' && st !== 'Rejected';
+    if (standingOk) eligibleCandidates += 1;
+    const t = telemetryMap.get(uid);
+    const activeTasks = t ? t.activeTaskIds.size : 0;
+    const activeProjects = t ? t.activeProjectIds.size : 0;
+    if (t && (t.assignedTaskIds.size > 0 || t.projectAccessIds.size > 0)) assignedCandidates += 1;
+    if (standingOk && activeTasks === 0 && activeProjects === 0) availableCandidates += 1;
+    if (activeProjects > 0) workingOnOtherProjectsCount += 1;
+  }
 
   return {
     ok: true,
     source: 'firestore_spark',
     kpis: {
       totalCandidates: candidates.length,
+      eligibleCandidates,
+      assignedCandidates,
+      availableCandidates,
+      workingOnOtherProjectsCount,
       totalProjects: projects.length,
       totalTasks: tasks.length,
-      totalAssignments: assignments.length,
-      activeAssignments: assignments.filter((a) =>
-        ['Pending', 'Assigned', 'In Progress', 'Revision Requested'].includes(a.status)
+      totalProjectAssignments: projectAssignments.filter(
+        (pa) => pa.status !== 'Cancelled' && pa.status !== 'Removed'
       ).length,
-      reusableRulesCount: BUILT_IN_RULE_TEMPLATES.length + customRules.filter((r) => r.active !== false).length,
+      totalAssignments: assignments.length,
+      activeAssignments: assignments.filter((a) => ACTIVE_ASSIGNMENT_STATUSES.includes(a.status)).length,
+      pendingAssignments: assignments.filter((a) => ['Pending', 'Assigned'].includes(a.status)).length,
+      pendingQueueBatchesCount: runs.filter((r) => ['PENDING', 'PROCESSING', 'PAUSED'].includes(r.status)).length,
+      failedAssignmentsCount: runs.reduce((acc, r) => acc + Number(r.failedCount || 0), 0),
+      reusableRulesCount:
+        BUILT_IN_RULE_TEMPLATES.length + customRules.filter((r) => r.active !== false).length,
       activeAutomationRules: automationRules.filter((r) => r.status === 'ACTIVE').length,
       totalRuns: runs.length,
     },
     projects,
     tasks,
+    projectAssignments: sortDesc(projectAssignments),
     assignments: sortDesc(assignments),
     ruleTemplates: [...BUILT_IN_RULE_TEMPLATES, ...sortDesc(customRules)],
     automationRules: sortDesc(automationRules),
@@ -157,19 +236,96 @@ export async function fetchAssignmentEngineOverview() {
   };
 }
 
+/**
+ * Scalable server-side paginated & filtered candidate search for Bulk Manual Assignment.
+ */
+export async function fetchPaginatedEngineCandidates({
+  page = 1,
+  pageSize = 25,
+  projectId = '',
+  taskId = '',
+  targetScope = 'TASK',
+  search = '',
+  countryCode = '',
+  state = '',
+  city = '',
+  deviceType = '',
+  language = '',
+  status = '',
+  kycStatus = '',
+  eligibilityFilter = 'all',
+  maxActiveProjectsPerCandidate = 0,
+  maxActiveTasksPerCandidate = 0,
+  allowReassignRejected = false,
+} = {}) {
+  const qs = new URLSearchParams();
+  qs.set('page', String(page));
+  qs.set('pageSize', String(pageSize));
+  if (projectId) qs.set('projectId', projectId);
+  if (taskId) qs.set('taskId', taskId);
+  if (targetScope) qs.set('targetScope', targetScope);
+  if (search) qs.set('search', search);
+  if (countryCode) qs.set('countryCode', countryCode);
+  if (state) qs.set('state', state);
+  if (city) qs.set('city', city);
+  if (deviceType) qs.set('deviceType', deviceType);
+  if (language) qs.set('language', language);
+  if (status) qs.set('status', status);
+  if (kycStatus) qs.set('kycStatus', kycStatus);
+  if (eligibilityFilter && eligibilityFilter !== 'all') qs.set('eligibilityFilter', eligibilityFilter);
+  if (Number(maxActiveProjectsPerCandidate) > 0) {
+    qs.set('maxActiveProjectsPerCandidate', String(maxActiveProjectsPerCandidate));
+  }
+  if (Number(maxActiveTasksPerCandidate) > 0) {
+    qs.set('maxActiveTasksPerCandidate', String(maxActiveTasksPerCandidate));
+  }
+  if (allowReassignRejected) qs.set('allowReassignRejected', 'true');
+
+  const api = await callAssignmentApi(`/candidates?${qs.toString()}`);
+  if (!api.fallback) return api.data;
+
+  // Spark fallback using identical pure filter & pagination engine
+  const { candidates, assignments, projectAssignments, submissions } = await loadSparkCollections();
+  return {
+    ok: true,
+    source: 'firestore_spark',
+    ...filterAndPaginateCandidates({
+      candidates,
+      existingAssignments: assignments,
+      existingProjectAssignments: projectAssignments,
+      submissions,
+      projectId,
+      taskId,
+      targetScope,
+      page,
+      pageSize,
+      filters: { search, countryCode, state, city, deviceType, language, status, kycStatus, eligibilityFilter },
+      controls: {
+        maxActiveProjectsPerCandidate,
+        maxActiveTasksPerCandidate,
+        allowReassignRejected,
+      },
+    }),
+  };
+}
+
 export async function previewCandidateAssignment(payload) {
   const api = await callAssignmentApi('/preview', { method: 'POST', body: payload });
   if (!api.fallback) return api.data;
 
-  const { projects, tasks, assignments, submissions, candidates, customRules } = await loadSparkCollections();
+  const { projects, tasks, assignments, projectAssignments, submissions, candidates, customRules } =
+    await loadSparkCollections();
   const project = projects.find((p) => p.id === payload.projectId);
   if (!project) throw new Error('Selected project not found.');
 
+  const targetScope = String(payload.targetScope || 'TASK').toUpperCase() === 'PROJECT' ? 'PROJECT' : 'TASK';
   const projectTasks = tasks.filter((t) => t.projectId === project.id);
   const targetTasks =
-    Array.isArray(payload.taskIds) && payload.taskIds.length > 0
-      ? projectTasks.filter((t) => payload.taskIds.includes(t.id))
-      : projectTasks.filter((t) => t.status === 'ACTIVE');
+    targetScope === 'PROJECT'
+      ? []
+      : Array.isArray(payload.taskIds) && payload.taskIds.length > 0
+        ? projectTasks.filter((t) => payload.taskIds.includes(t.id))
+        : projectTasks.filter((t) => t.status === 'ACTIVE');
 
   const allTemplates = [...BUILT_IN_RULE_TEMPLATES, ...customRules];
   const resolveTpl = (tplId, rawSet) => {
@@ -182,14 +338,21 @@ export async function previewCandidateAssignment(payload) {
 
   const result = evaluateAssignmentEligibility({
     mode: payload.mode || 'RULE_BASED',
+    targetScope,
     project,
     tasks: targetTasks,
     candidates,
     existingAssignments: assignments,
+    existingProjectAssignments: projectAssignments,
     submissions,
     projectRuleSet: resolveTpl(payload.projectRuleTemplateId, payload.projectRuleSet),
-    taskRuleSet: resolveTpl(payload.taskRuleTemplateId, payload.taskRuleSet),
+    taskRuleSet:
+      targetScope === 'PROJECT' ? null : resolveTpl(payload.taskRuleTemplateId, payload.taskRuleSet),
     manualCandidateUids: payload.manualCandidateUids || [],
+    selectAllEligible: Boolean(payload.selectAllEligible),
+    excludedCandidateUids: payload.excludedCandidateUids || [],
+    manualFilters: payload.manualFilters || null,
+    taskOrderConfig: payload.taskOrderConfig || [],
     controls: payload.controls || {},
   });
 
@@ -200,6 +363,7 @@ export async function previewCandidateAssignment(payload) {
   return {
     ok: true,
     previewOnly: true,
+    targetScope,
     project: { id: project.id, name: project.name, category: project.category, status: project.status },
     tasks: targetTasks.map((t) => ({ id: t.id, title: t.title, language: t.language, status: t.status })),
     summary: result.summary,
@@ -216,16 +380,20 @@ export async function executeCandidateAssignment(payload) {
   const actor = auth?.currentUser;
   if (!actor || !db) throw new Error('Admin authentication and Firestore are required.');
 
-  const { projects, tasks, assignments, submissions, candidates, customRules } = await loadSparkCollections();
+  const { projects, tasks, assignments, projectAssignments, submissions, candidates, customRules } =
+    await loadSparkCollections();
   const project = projects.find((p) => p.id === payload.projectId);
   if (!project) throw new Error('Selected project not found.');
 
+  const targetScope = String(payload.targetScope || 'TASK').toUpperCase() === 'PROJECT' ? 'PROJECT' : 'TASK';
   const projectTasks = tasks.filter((t) => t.projectId === project.id);
   const targetTasks =
-    Array.isArray(payload.taskIds) && payload.taskIds.length > 0
-      ? projectTasks.filter((t) => payload.taskIds.includes(t.id))
-      : projectTasks.filter((t) => t.status === 'ACTIVE');
-  if (targetTasks.length === 0) throw new Error('Select at least one valid task.');
+    targetScope === 'PROJECT'
+      ? []
+      : Array.isArray(payload.taskIds) && payload.taskIds.length > 0
+        ? projectTasks.filter((t) => payload.taskIds.includes(t.id))
+        : projectTasks.filter((t) => t.status === 'ACTIVE');
+  if (targetScope === 'TASK' && targetTasks.length === 0) throw new Error('Select at least one valid task.');
 
   const allTemplates = [...BUILT_IN_RULE_TEMPLATES, ...customRules];
   const resolveTpl = (tplId, rawSet) => {
@@ -237,14 +405,21 @@ export async function executeCandidateAssignment(payload) {
 
   const evaluation = evaluateAssignmentEligibility({
     mode: payload.mode || 'RULE_BASED',
+    targetScope,
     project,
     tasks: targetTasks,
     candidates,
     existingAssignments: assignments,
+    existingProjectAssignments: projectAssignments,
     submissions,
     projectRuleSet: resolveTpl(payload.projectRuleTemplateId, payload.projectRuleSet),
-    taskRuleSet: resolveTpl(payload.taskRuleTemplateId, payload.taskRuleSet),
+    taskRuleSet:
+      targetScope === 'PROJECT' ? null : resolveTpl(payload.taskRuleTemplateId, payload.taskRuleSet),
     manualCandidateUids: payload.manualCandidateUids || [],
+    selectAllEligible: Boolean(payload.selectAllEligible),
+    excludedCandidateUids: payload.excludedCandidateUids || [],
+    manualFilters: payload.manualFilters || null,
+    taskOrderConfig: payload.taskOrderConfig || [],
     controls: payload.controls || {},
   });
   if (!evaluation.ok) throw new Error(evaluation.ruleErrors[0] || 'Rule validation failed.');
@@ -253,9 +428,10 @@ export async function executeCandidateAssignment(payload) {
     Array.isArray(payload.restrictToCandidateUids) && payload.restrictToCandidateUids.length > 0
       ? new Set(payload.restrictToCandidateUids)
       : null;
-  const pairs = restrictSet
-    ? evaluation.plannedPairs.filter((p) => restrictSet.has(p.candidateUid))
-    : evaluation.plannedPairs;
+
+  const rawItems =
+    targetScope === 'PROJECT' ? evaluation.plannedProjectAssignments : evaluation.plannedPairs;
+  const items = restrictSet ? rawItems.filter((p) => restrictSet.has(p.candidateUid)) : rawItems;
 
   const candMap = new Map(candidates.map((c) => [c.uid || c.id, c]));
   const taskMap = new Map(targetTasks.map((t) => [t.id, t]));
@@ -263,19 +439,74 @@ export async function executeCandidateAssignment(payload) {
   const skippedDuplicates = [];
   const failures = [];
   const nowIso = new Date().toISOString();
+  const runId = genLocalId('arun');
 
-  for (const pair of pairs) {
-    const assignmentId = buildDatasetAssignmentId(pair.taskId, pair.candidateUid);
+  for (const item of items) {
+    const candidate = candMap.get(item.candidateUid);
+    if (targetScope === 'PROJECT') {
+      const assignmentId = `${project.id}_${item.candidateUid}`;
+      const ref = doc(db, 'dataset_project_assignments', assignmentId);
+      const snap = await getDoc(ref);
+      if (snap.exists() && snap.data()?.status !== 'Cancelled' && snap.data()?.status !== 'Removed') {
+        skippedDuplicates.push({ assignmentId, ...item, reason: 'Already assigned to project' });
+        continue;
+      }
+      if (!candidate) {
+        failures.push({ assignmentId, ...item, reason: 'Candidate not found' });
+        continue;
+      }
+      try {
+        await setDoc(ref, {
+          projectId: project.id,
+          projectName: String(project.name || '').trim(),
+          projectCategory: String(project.category || '').trim(),
+          projectDescription: String(project.description || '').trim().slice(0, 1200),
+          projectInstructions: String(project.instructions || '').trim().slice(0, 3000),
+          generalGuidelines: String(project.generalGuidelines || '').trim().slice(0, 2000),
+          projectStatus: String(project.status || 'ACTIVE').trim(),
+          language: String(project.language || 'English').trim(),
+          ...(Number(project.hourlyRateInr) > 0
+            ? {
+                hourlyRateInr: Math.round(Number(project.hourlyRateInr) * 100) / 100,
+                paymentModel: String(project.paymentModel || 'PER_APPROVED_HOUR').trim(),
+              }
+            : {}),
+          ownershipType:
+            String(project.ownershipType || '').toUpperCase() === 'FUTUREZAR_OWNED_DATASET'
+              ? 'FUTUREZAR_OWNED_DATASET'
+              : 'CLIENT_PROJECT',
+          deadline: String(payload.deadline || project.deadline || '').trim(),
+          candidateUid: item.candidateUid,
+          candidateId: String(candidate.candidateId || `FZ-${item.candidateUid.slice(0, 8).toUpperCase()}`).trim(),
+          candidateName: String(candidate.fullName || candidate.displayName || 'Candidate').trim(),
+          candidateEmail: String(candidate.email || '').trim().toLowerCase(),
+          status: 'Assigned',
+          assignedByUid: actor.uid,
+          assignedByEmail: actor.email || '',
+          assignmentSource: `ENGINE_${payload.mode || 'RULE_BASED'}_PROJECT`,
+          assignmentRunId: runId,
+          assignedAtIso: nowIso,
+          assignedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdAssignments.push({ assignmentId, ...item });
+      } catch (err) {
+        failures.push({ assignmentId, ...item, reason: err?.message || 'Write failed' });
+      }
+      continue;
+    }
+
+    const assignmentId = buildDatasetAssignmentId(item.taskId, item.candidateUid);
     const ref = doc(db, 'dataset_task_assignments', assignmentId);
     const snap = await getDoc(ref);
     if (snap.exists() && !(payload.controls?.allowReassignRejected && snap.data()?.status === 'Rejected')) {
-      skippedDuplicates.push({ assignmentId, ...pair, reason: 'Already assigned' });
+      skippedDuplicates.push({ assignmentId, ...item, reason: 'Already assigned' });
       continue;
     }
-    const candidate = candMap.get(pair.candidateUid);
-    const task = taskMap.get(pair.taskId);
+    const task = taskMap.get(item.taskId);
     if (!candidate || !task) {
-      failures.push({ assignmentId, ...pair, reason: 'Candidate or task not found' });
+      failures.push({ assignmentId, ...item, reason: 'Candidate or task not found' });
       continue;
     }
     try {
@@ -295,13 +526,12 @@ export async function executeCandidateAssignment(payload) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      createdAssignments.push({ assignmentId, ...pair });
+      createdAssignments.push({ assignmentId, ...item });
     } catch (err) {
-      failures.push({ assignmentId, ...pair, reason: err?.message || 'Write failed' });
+      failures.push({ assignmentId, ...item, reason: err?.message || 'Write failed' });
     }
   }
 
-  const runId = genLocalId('arun');
   const uniqueCandCount = new Set(createdAssignments.map((a) => a.candidateUid)).size;
   const requestedTarget = Number(payload.controls?.targetCount || 0);
   const shortage = requestedTarget > 0 ? Math.max(0, requestedTarget - uniqueCandCount) : 0;
@@ -309,17 +539,27 @@ export async function executeCandidateAssignment(payload) {
   const runRecord = {
     runId,
     mode: payload.mode || 'RULE_BASED',
+    targetScope,
+    distributionMethod: String(payload.controls?.distributionMethod || 'WORKLOAD_BASED'),
     projectId: project.id,
     projectName: project.name,
     taskIds: targetTasks.map((t) => t.id),
     taskTitles: targetTasks.map((t) => t.title),
+    totalPlannedCount: items.length,
+    processedCount: items.length,
+    remainingCount: 0,
     assignedCandidatesCount: uniqueCandCount,
     assignedAssignmentsCount: createdAssignments.length,
     skippedDuplicatesCount: skippedDuplicates.length,
     failedCount: failures.length,
     requestedTarget,
     shortage,
-    status: shortage > 0 ? 'PARTIAL_SHORTAGE' : 'COMPLETED',
+    status:
+      failures.length > 0 && createdAssignments.length === 0
+        ? 'FAILED'
+        : failures.length > 0 || shortage > 0
+          ? 'PARTIALLY_COMPLETED'
+          : 'COMPLETED',
     actorUid: actor.uid,
     actorEmail: actor.email || '',
     createdAtIso: nowIso,
@@ -328,9 +568,10 @@ export async function executeCandidateAssignment(payload) {
 
   await setDoc(doc(db, 'assignment_runs', runId), runRecord).catch(() => {});
   await setDoc(doc(db, 'assignment_logs', genLocalId('alog')), {
-    action: `ASSIGNMENT_EXECUTE_${payload.mode || 'RULE_BASED'}`,
+    action: `ASSIGNMENT_EXECUTE_${payload.mode || 'RULE_BASED'}_${targetScope}`,
     targetId: runId,
-    summary: `Assigned ${createdAssignments.length} task(s) across ${uniqueCandCount} candidate(s) for "${project.name}".`,
+    projectId: project.id,
+    summary: `Assigned ${createdAssignments.length} ${targetScope.toLowerCase()} record(s) across ${uniqueCandCount} candidate(s) for "${project.name}".`,
     actorUid: actor.uid,
     actorEmail: actor.email || '',
     createdAtIso: nowIso,
@@ -338,9 +579,10 @@ export async function executeCandidateAssignment(payload) {
   }).catch(() => {});
   await logPlatformActivity({
     action: 'ASSIGNMENT_ENGINE_EXECUTED',
-    targetCollection: 'dataset_task_assignments',
+    targetCollection:
+      targetScope === 'PROJECT' ? 'dataset_project_assignments' : 'dataset_task_assignments',
     targetId: runId,
-    summary: `Executed ${payload.mode || 'RULE_BASED'} assignment on "${project.name}" (${createdAssignments.length} created).`,
+    summary: `Executed ${payload.mode || 'RULE_BASED'} ${targetScope} assignment on "${project.name}" (${createdAssignments.length} created).`,
   }).catch(() => {});
 
   return {
@@ -349,15 +591,35 @@ export async function executeCandidateAssignment(payload) {
     createdAssignments,
     skippedDuplicates,
     failures,
+    hasMoreChunks: false,
     summary: {
       ...evaluation.summary,
       assignedCandidatesCount: uniqueCandCount,
       assignedAssignmentsCount: createdAssignments.length,
       skippedDuplicatesCount: skippedDuplicates.length,
       failedCount: failures.length,
+      remainingCount: 0,
       shortage,
     },
   };
+}
+
+export async function processAssignmentBatchChunk(runId) {
+  const api = await callAssignmentApi(`/batches/${encodeURIComponent(runId)}/process-chunk`, {
+    method: 'POST',
+    body: {},
+  });
+  if (!api.fallback) return api.data;
+  throw new Error('Chunked batch processing requires the Worker Assignment API.');
+}
+
+export async function controlAssignmentBatch(runId, action) {
+  const api = await callAssignmentApi(`/batches/${encodeURIComponent(runId)}/control`, {
+    method: 'POST',
+    body: { action },
+  });
+  if (!api.fallback) return api.data;
+  throw new Error('Batch queue controls require the Worker Assignment API.');
 }
 
 export async function saveReusableRuleTemplate(ruleData) {
@@ -375,12 +637,16 @@ export async function saveReusableRuleTemplate(ruleData) {
 
   const nowIso = new Date().toISOString();
   const ruleId = isEdit ? ruleData.id : genLocalId('rule');
+  const scope = ['PROJECT', 'TASK'].includes(String(ruleData.scope || '').toUpperCase())
+    ? String(ruleData.scope).toUpperCase()
+    : 'REUSABLE';
   const payload = {
     id: ruleId,
     name: String(ruleData.name || '').trim(),
     description: String(ruleData.description || '').trim(),
-    scope: ruleData.scope === 'PROJECT' ? 'PROJECT' : 'REUSABLE',
-    projectId: ruleData.scope === 'PROJECT' ? String(ruleData.projectId || '') : '',
+    scope,
+    projectId: scope !== 'REUSABLE' ? String(ruleData.projectId || '') : '',
+    taskId: scope === 'TASK' ? String(ruleData.taskId || '') : '',
     ruleSet: ruleCheck.normalized,
     active: ruleData.active !== false,
     isBuiltIn: false,
@@ -431,6 +697,7 @@ export async function saveAutomationRule(autoData) {
   const payload = {
     ...autoData,
     id: autoId,
+    targetScope: String(autoData.targetScope || 'TASK').toUpperCase() === 'PROJECT' ? 'PROJECT' : 'TASK',
     status: ['ACTIVE', 'PAUSED', 'DISABLED'].includes(autoData.status) ? autoData.status : 'ACTIVE',
     updatedByUid: actor.uid,
     updatedAtIso: nowIso,
@@ -469,8 +736,10 @@ export async function runAutomationRuleNow(autoRule) {
   }
   return executeCandidateAssignment({
     mode: 'AUTOMATIC',
+    targetScope: autoRule.targetScope || 'TASK',
     projectId: autoRule.projectId,
     taskIds: autoRule.taskIds || [],
+    taskOrderConfig: autoRule.taskOrderConfig || [],
     projectRuleTemplateId: autoRule.projectRuleTemplateId || '',
     taskRuleTemplateId: autoRule.taskRuleTemplateId || '',
     projectRuleSet: autoRule.projectRuleSet || null,
@@ -479,6 +748,31 @@ export async function runAutomationRuleNow(autoRule) {
     deadline: autoRule.deadline || '',
     adminNotes: autoRule.adminNotes || '',
   });
+}
+
+export async function manageExistingProjectAssignment(assignmentId, { action, reason = '' } = {}) {
+  const api = await callAssignmentApi(`/project-assignments/${encodeURIComponent(assignmentId)}/manage`, {
+    method: 'POST',
+    body: { action, reason },
+  });
+  if (!api.fallback) return api.data;
+
+  const actor = auth?.currentUser;
+  if (!actor || !db) throw new Error('Admin authentication required.');
+  const ref = doc(db, 'dataset_project_assignments', assignmentId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Project assignment not found.');
+
+  if (action === 'pause' || action === 'resume') {
+    const nextStatus = action === 'pause' ? 'Paused' : 'Assigned';
+    await updateDoc(ref, { status: nextStatus, updatedByUid: actor.uid, updatedAt: serverTimestamp() });
+    return { ok: true, assignmentId, status: nextStatus };
+  }
+  if (action === 'cancel') {
+    await deleteDoc(ref);
+    return { ok: true, cancelled: true, assignmentId };
+  }
+  throw new Error(`Unsupported project assignment action: ${action}`);
 }
 
 export async function manageExistingAssignment(assignmentId, { action, reason = '', newCandidateUid = '' } = {}) {

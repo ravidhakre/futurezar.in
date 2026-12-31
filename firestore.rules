@@ -2923,9 +2923,20 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // 26. Candidate Assignment & Eligibility Engine Collections
     //     Assumed Data Models & Security Invariants:
-    //     Strictly restricted to Admin & Super Admin (`isAdminOrAbove()`).
-    //     HR, Finance, Support, Quality Analyst, Management, Candidate, Vendor,
-    //     and Corporate Client roles are unconditionally DENIED read/write access.
+    //     Engine configuration, runs, logs, and locks are strictly restricted to
+    //     Admin & Super Admin (`isAdminOrAbove()`). HR, Finance, Support, Quality
+    //     Analyst, Management, Candidate, Vendor, and Corporate Client roles are
+    //     unconditionally DENIED access to engine config/logs/locks.
+    //     - `dataset_project_assignments/{assignmentId}`:
+    //         First-class Project Assignments separate from Recording Task
+    //         Assignments (`dataset_task_assignments`). Deterministic document ID
+    //         `{projectId}_{candidateUid}` enforced on create. Sanitized
+    //         candidate-safe fields ONLY (explicitly forbids `ownerName`,
+    //         `ownerEmail`, `ownerOrganization`, `ownerPhone` and extraneous keys).
+    //         Candidates may ONLY `get`/`list` their own documents
+    //         (`resource.data.candidateUid == uid()`) and can NEVER write.
+    //         Admin & Super Admin have full validated create/update/delete.
+    //         Immutable fields on update: `projectId`, `candidateUid`, `createdAt`.
     //     - `assignment_rule_templates/{ruleId}`:
     //         Reusable eligibility rule templates. Soft-deactivate only
     //         (`allow delete: if false`) so historical runs remain auditable.
@@ -2945,14 +2956,19 @@ service cloud.firestore {
     //         (`allow delete: if false`).
     //         Fields: projectId (string 1..128, required), name (string 2..160, required),
     //         status ('ACTIVE' | 'PAUSED' | 'DISABLED', required), plus bounded
-    //         optional configuration fields (description, projectName, mode, priority,
+    //         optional configuration fields (description, projectName, mode,
+    //         targetScope ('PROJECT'|'TASK'), distributionMethod ('EQUAL'|
+    //         'WORKLOAD_BASED'|'PRIORITY_BASED'|'AVAILABILITY_BASED'), priority,
     //         ruleTemplateId, ruleTemplateName, taskId, taskIds, triggerType, ruleSet,
     //         maxCandidatesPerTask, maxAssignmentsPerRun, audit timestamps/UIDs).
     //     - `assignment_runs/{runId}`:
-    //         Immutable execution history (`update, delete: if false`).
+    //         Immutable client execution history (`update, delete: if false`;
+    //         Cloudflare Worker updates chunked batch runs via Service Account).
     //         Fields: mode ('AUTOMATIC' | 'RULE_BASED' | 'MANUAL', required),
-    //         projectId (string 1..128, required), plus bounded optional telemetry
-    //         and actor metadata fields.
+    //         projectId (string 1..128, required), optional targetScope ('PROJECT'|
+    //         'TASK'), optional distributionMethod ('EQUAL'|'WORKLOAD_BASED'|
+    //         'PRIORITY_BASED'|'AVAILABILITY_BASED'), plus bounded optional
+    //         telemetry and actor metadata fields.
     //     - `assignment_logs/{logId}`:
     //         Immutable append-only audit trail (`update, delete: if false`).
     //         Fields: action (string 1..120, required), summary (string 1..1000,
@@ -2961,6 +2977,75 @@ service cloud.firestore {
     //         Server-side Cloudflare Worker concurrency lock ONLY
     //         (`allow read, write: if false`).
     // -------------------------------------------------------------------------
+    function isValidDatasetProjectAssignment(data) {
+      return data.keys().size() <= 40
+        && data.keys().hasAll(['projectId', 'projectName', 'candidateUid', 'status'])
+        && data.keys().hasOnly([
+          'projectId',
+          'projectName',
+          'candidateUid',
+          'status',
+          'projectCategory',
+          'projectDescription',
+          'projectInstructions',
+          'generalGuidelines',
+          'projectStatus',
+          'language',
+          'hourlyRateInr',
+          'paymentModel',
+          'ownershipType',
+          'deadline',
+          'candidateId',
+          'candidateName',
+          'candidateEmail',
+          'assignedByUid',
+          'assignedByEmail',
+          'assignmentSource',
+          'assignmentRunId',
+          'assignedAtIso',
+          'assignedAt',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && !('ownerName' in data)
+        && !('ownerEmail' in data)
+        && !('ownerOrganization' in data)
+        && !('ownerPhone' in data)
+        && data.projectId is string
+        && data.projectId.size() >= 1
+        && data.projectId.size() <= 128
+        && data.projectName is string
+        && data.projectName.size() >= 1
+        && data.projectName.size() <= 200
+        && data.candidateUid is string
+        && data.candidateUid.size() >= 1
+        && data.candidateUid.size() <= 128
+        && data.status in ['Assigned', 'Pending', 'Active', 'Paused', 'Completed', 'Cancelled']
+        && (!('projectCategory' in data) || data.projectCategory == null || (data.projectCategory is string && data.projectCategory.size() <= 120))
+        && (!('projectDescription' in data) || data.projectDescription == null || (data.projectDescription is string && data.projectDescription.size() <= 1500))
+        && (!('projectInstructions' in data) || data.projectInstructions == null || (data.projectInstructions is string && data.projectInstructions.size() <= 4000))
+        && (!('generalGuidelines' in data) || data.generalGuidelines == null || (data.generalGuidelines is string && data.generalGuidelines.size() <= 3000))
+        && (!('projectStatus' in data) || data.projectStatus == null || (data.projectStatus is string && data.projectStatus.size() <= 40))
+        && (!('language' in data) || data.language == null || (data.language is string && data.language.size() <= 80))
+        && (!('hourlyRateInr' in data) || data.hourlyRateInr == null || (data.hourlyRateInr is number && data.hourlyRateInr >= 0 && data.hourlyRateInr <= 1000000))
+        && (!('paymentModel' in data) || data.paymentModel == null || data.paymentModel in ['PER_APPROVED_HOUR', 'PER_APPROVED_MINUTE', 'PER_APPROVED_SECOND', 'PER_APPROVED_VIDEO', 'FIXED_AMOUNT'])
+        && (!('ownershipType' in data) || data.ownershipType == null || data.ownershipType in ['FUTUREZAR_OWNED_DATASET', 'CLIENT_PROJECT'])
+        && (!('deadline' in data) || data.deadline == null || (data.deadline is string && data.deadline.size() <= 64))
+        && (!('candidateId' in data) || data.candidateId == null || (data.candidateId is string && data.candidateId.size() <= 64))
+        && (!('candidateName' in data) || data.candidateName == null || (data.candidateName is string && data.candidateName.size() <= 160))
+        && (!('candidateEmail' in data) || data.candidateEmail == null || (data.candidateEmail is string && data.candidateEmail.size() <= 200))
+        && (!('assignedByUid' in data) || data.assignedByUid == null || (data.assignedByUid is string && data.assignedByUid.size() <= 128))
+        && (!('assignedByEmail' in data) || data.assignedByEmail == null || (data.assignedByEmail is string && data.assignedByEmail.size() <= 200))
+        && (!('assignmentSource' in data) || data.assignmentSource == null || (data.assignmentSource is string && data.assignmentSource.size() <= 80))
+        && (!('assignmentRunId' in data) || data.assignmentRunId == null || (data.assignmentRunId is string && data.assignmentRunId.size() <= 128))
+        && (!('assignedAtIso' in data) || data.assignedAtIso == null || (data.assignedAtIso is string && data.assignedAtIso.size() <= 64))
+        && (!('assignedAt' in data) || data.assignedAt == null || data.assignedAt is timestamp || (data.assignedAt is string && data.assignedAt.size() <= 64))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('updatedByUid' in data) || data.updatedByUid == null || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
     function isValidAssignmentRuleSet(ruleSet) {
       return ruleSet is map
         && ruleSet.keys().size() <= 10
@@ -3008,6 +3093,8 @@ service cloud.firestore {
         && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1000))
         && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
         && (!('mode' in data) || data.mode == null || data.mode in ['AUTOMATIC', 'RULE_BASED', 'MANUAL'])
+        && (!('targetScope' in data) || data.targetScope == null || data.targetScope in ['PROJECT', 'TASK'])
+        && (!('distributionMethod' in data) || data.distributionMethod == null || data.distributionMethod in ['EQUAL', 'WORKLOAD_BASED', 'PRIORITY_BASED', 'AVAILABILITY_BASED'])
         && (!('priority' in data) || data.priority == null || (data.priority is string && data.priority.size() <= 64))
         && (!('ruleTemplateId' in data) || data.ruleTemplateId == null || (data.ruleTemplateId is string && data.ruleTemplateId.size() <= 128))
         && (!('ruleTemplateName' in data) || data.ruleTemplateName == null || (data.ruleTemplateName is string && data.ruleTemplateName.size() <= 160))
@@ -3034,6 +3121,8 @@ service cloud.firestore {
         && data.projectId is string
         && data.projectId.size() >= 1
         && data.projectId.size() <= 128
+        && (!('targetScope' in data) || data.targetScope == null || data.targetScope in ['PROJECT', 'TASK'])
+        && (!('distributionMethod' in data) || data.distributionMethod == null || data.distributionMethod in ['EQUAL', 'WORKLOAD_BASED', 'PRIORITY_BASED', 'AVAILABILITY_BASED'])
         && (!('projectName' in data) || data.projectName == null || (data.projectName is string && data.projectName.size() <= 200))
         && (!('automationRuleId' in data) || data.automationRuleId == null || (data.automationRuleId is string && data.automationRuleId.size() <= 128))
         && (!('ruleTemplateId' in data) || data.ruleTemplateId == null || (data.ruleTemplateId is string && data.ruleTemplateId.size() <= 128))
@@ -3077,6 +3166,24 @@ service cloud.firestore {
         && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
         && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
         && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64));
+    }
+
+    match /dataset_project_assignments/{assignmentId} {
+      allow read: if isAdminOrAbove();
+      allow get: if isSignedIn() && resource != null && resource.data.candidateUid == uid();
+      allow list: if isSignedIn() && resource.data.candidateUid == uid();
+
+      allow create: if isAdminOrAbove()
+        && isValidDatasetProjectAssignment(request.resource.data)
+        && assignmentId == request.resource.data.projectId + '_' + request.resource.data.candidateUid
+        && (!('assignedByUid' in request.resource.data) || request.resource.data.assignedByUid == uid());
+
+      allow update: if isAdminOrAbove()
+        && resource != null
+        && isValidDatasetProjectAssignment(request.resource.data)
+        && changedKeysExclude(['projectId', 'candidateUid', 'createdAt']);
+
+      allow delete: if isAdminOrAbove();
     }
 
     match /assignment_rule_templates/{ruleId} {

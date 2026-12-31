@@ -51,6 +51,7 @@ import { useCandidateLanguage } from '../../../context/CandidateLanguageContext'
 
 const INITIAL_TASKS_STATE = {
   assignments: [],
+  projectAssignments: [],
 };
 
 /**
@@ -215,7 +216,7 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
       .catch(() => {});
   }, []);
 
-  // Lazy Firestore subscription — ONLY mounted when Candidate opens My Recording Tasks!
+  // Lazy Firestore subscription — ONLY mounted when Candidate opens My Projects!
   const { data, loading, syncStatus } = useRealtimeBundle(
     () => {
       if (!db || !authUid) return null;
@@ -226,6 +227,15 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
             collection(db, 'dataset_task_assignments'),
             where('candidateUid', '==', authUid),
             limit(150)
+          ),
+          sort: (items) => sortByIsoDesc(items, 'assignedAtIso'),
+        },
+        projectAssignments: {
+          type: 'collection',
+          query: query(
+            collection(db, 'dataset_project_assignments'),
+            where('candidateUid', '==', authUid),
+            limit(100)
           ),
           sort: (items) => sortByIsoDesc(items, 'assignedAtIso'),
         },
@@ -283,10 +293,43 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
     }
   };
 
-  const projectGroups = useMemo(
-    () => groupCandidateAssignmentsByProject(assignments),
-    [assignments]
-  );
+  const projectGroups = useMemo(() => {
+    const baseGroups = groupCandidateAssignmentsByProject(assignments);
+    const byProjectId = new Map(baseGroups.map((g) => [g.projectId, g]));
+    const activeProjectAccess = (data.projectAssignments || []).filter(
+      (pa) => pa && pa.projectId && pa.status !== 'Cancelled' && pa.status !== 'Removed'
+    );
+    for (const pa of activeProjectAccess) {
+      if (!byProjectId.has(pa.projectId)) {
+        byProjectId.set(pa.projectId, {
+          projectId: pa.projectId,
+          projectName: pa.projectName || 'Assigned Project',
+          projectCategory: pa.projectCategory || 'General Real-World AI',
+          projectDescription: pa.projectDescription || '',
+          projectInstructions: pa.projectInstructions || '',
+          generalGuidelines: pa.generalGuidelines || '',
+          projectStatus: pa.projectStatus || 'ACTIVE',
+          ownershipType: resolveProjectOwnershipType(pa),
+          language: pa.language || 'English',
+          deadline: pa.deadline || '',
+          assignedAtIso: pa.assignedAtIso || '',
+          projectAccessStatus: pa.status || 'Assigned',
+          tasks: [],
+          totalTasks: 0,
+          availableTasks: 0,
+          submittedTasks: 0,
+          completedTasks: 0,
+          revisionTasks: 0,
+        });
+      } else {
+        const existingGroup = byProjectId.get(pa.projectId);
+        if (existingGroup) {
+          existingGroup.projectAccessStatus = pa.status || 'Assigned';
+        }
+      }
+    }
+    return Array.from(byProjectId.values());
+  }, [assignments, data.projectAssignments]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -479,7 +522,9 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
 
         {projectTasksFiltered.length === 0 ? (
           <Card className="py-10 text-center text-xs text-[#64748B]">
-            No tasks match your current status filter or search query.
+            {activeProject.tasks.length === 0
+              ? 'You have been granted access to this project. Specific recording tasks have not been assigned to you yet — check back soon or review the project guidelines above.'
+              : 'No tasks match your current status filter or search query.'}
           </Card>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -747,6 +792,9 @@ export default function CandidateRecordingTasksPage({ authUid, candidateCountryC
                         {OWNERSHIP_TYPE_META[ow]?.shortLabel || 'Recording Project'}
                       </Badge>
                       <Badge variant="neutral">{proj.projectCategory}</Badge>
+                      {proj.totalTasks === 0 && (
+                        <Badge variant="sky">Project Access Granted</Badge>
+                      )}
                     </div>
                     <Badge variant={proj.projectStatus === 'ACTIVE' ? 'success' : 'warning'}>
                       {proj.projectStatus}

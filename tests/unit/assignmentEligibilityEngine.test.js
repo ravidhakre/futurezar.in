@@ -558,5 +558,304 @@ describe('FutureZar — Candidate Assignment & Eligibility Engine Suite', () => 
     expect(superAdminSrc).toContain("lazy(() => import('./CandidateAssignmentEnginePanel'))");
     expect(candTasksSrc).toContain('task.assignedAtIso || task.assignedAt');
     expect(candTasksSrc).toContain('task.deadline');
+    expect(candTasksSrc).toContain("collection(db, 'dataset_project_assignments')");
+  });
+
+  it('supports separate Project Assignment, 4 distribution methods, paginated bulk search, chunked batch queue with retry, and scoped PM RBAC', async () => {
+    const { project, tasks, candidates } = buildSampleFixtures();
+    const otherProject = {
+      id: 'proj-other',
+      name: 'Other Scoped Project',
+      category: 'Retail',
+      language: 'English',
+      ownershipType: 'CLIENT_PROJECT',
+      ownerName: 'Private Client CEO',
+      ownerEmail: 'ceo@private.test',
+      status: 'ACTIVE',
+    };
+
+    // Add an extra candidate already working on another project so we test AVAILABILITY_BASED,
+    // workingOnOtherProjectsCount, unavailableWorkloadCount, and EQUAL round-robin cleanly.
+    const extraCand = {
+      id: 'c-busy-other',
+      uid: 'c-busy-other',
+      candidateId: 'FZ-005',
+      fullName: 'Vikram Busy',
+      email: 'vikram@test.com',
+      country: 'India',
+      countryCode: 'IN',
+      state: 'Uttar Pradesh',
+      city: 'Noida',
+      knownLanguages: ['hi', 'en'],
+      recordingDevice: { deviceCategory: 'Smartphone', deviceType: 'Android', brand: 'OnePlus', model: '12R' },
+      status: 'Verified',
+      emailVerified: true,
+      mobile: '9876500005',
+      kycStatus: 'Verified',
+    };
+    const allCands = [...candidates, extraCand];
+
+    const firestore = createMockFirestore({
+      dataset_projects: {
+        [project.id]: project,
+        [otherProject.id]: otherProject,
+      },
+      dataset_tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+      candidates: Object.fromEntries(allCands.map((c) => [c.id, c])),
+      dataset_task_assignments: {
+        'task-other_c-busy-other': {
+          projectId: 'proj-other',
+          taskId: 'task-other',
+          candidateUid: 'c-busy-other',
+          status: 'In Progress',
+        },
+      },
+      staff_profiles: {
+        'pm-scoped': {
+          uid: 'pm-scoped',
+          staffRole: 'project_manager',
+          status: 'ACTIVE',
+          permissions: ['assignment.manage'],
+          assignedProjectIds: [project.id],
+        },
+      },
+    });
+
+    const tokenMap = {
+      super: { uid: 'super-1', email: 'super@futurezar.ai', role: 'super_admin', emailVerified: true },
+      pm: { uid: 'pm-scoped', email: 'pm@futurezar.ai', role: 'staff', emailVerified: true },
+    };
+
+    const deps = {
+      now: new Date('2026-12-31T10:00:00.000Z'),
+      firestore,
+      verifyToken: async (token) => tokenMap[token] || null,
+    };
+
+    // 1. Scoped Project Manager RBAC: allowed on proj-kitchen, 403 on proj-other
+    const pmAllowed = await handleWorkerRequest(
+      makeReq('/api/admin/assignment-engine/preview', {
+        token: 'pm',
+        body: {
+          mode: 'RULE_BASED',
+          targetScope: 'PROJECT',
+          projectId: project.id,
+          controls: { maxActiveProjectsPerCandidate: 1, maxCandidatesPerProject: 5 },
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(pmAllowed.status).toBe(200);
+    const pmAllowedData = await pmAllowed.json();
+    expect(pmAllowedData.summary.targetScope).toBe('PROJECT');
+    expect(pmAllowedData.summary.unavailableWorkloadCount).toBe(1); // c-busy-other hit maxActiveProjectsPerCandidate=1
+    expect(pmAllowedData.summary.workingOnOtherProjectsCount).toBe(1);
+    expect(pmAllowedData.summary.projectCapacityRemaining).toBe(1); // 5 cap - 4 selected (c-up-android, c-up-already, c-mh-iphone, c-at-capacity)
+
+    const pmBlocked = await handleWorkerRequest(
+      makeReq('/api/admin/assignment-engine/preview', {
+        token: 'pm',
+        body: { mode: 'RULE_BASED', targetScope: 'PROJECT', projectId: otherProject.id },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(pmBlocked.status).toBe(403);
+
+    // 2. First-Class Project Assignment (grants project access WITHOUT auto-assigning tasks & zero owner leaks)
+    const projAssignRes = await handleWorkerRequest(
+      makeReq('/api/admin/assignment-engine/execute', {
+        token: 'super',
+        body: {
+          mode: 'MANUAL',
+          targetScope: 'PROJECT',
+          projectId: project.id,
+          manualCandidateUids: ['c-up-android'],
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(projAssignRes.status).toBe(200);
+    const projAccessDoc = await firestore.getDoc('dataset_project_assignments', `${project.id}_c-up-android`);
+    expect(projAccessDoc).toBeTruthy();
+    expect(projAccessDoc.status).toBe('Assigned');
+    expect(projAccessDoc.ownerName).toBeUndefined();
+    expect(projAccessDoc.ownerEmail).toBeUndefined();
+    // Confirm NO task assignment was auto-created
+    expect(await firestore.getDoc('dataset_task_assignments', 'task-cut_c-up-android')).toBeNull();
+
+    // Pause and Resume project assignment independently
+    const pauseProjRes = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/project-assignments/${project.id}_c-up-android/manage`, {
+        token: 'super',
+        body: { action: 'pause' },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(pauseProjRes.status).toBe(200);
+    expect((await firestore.getDoc('dataset_project_assignments', `${project.id}_c-up-android`)).status).toBe('Paused');
+
+    // 3. Server-side paginated & filtered candidate search
+    const page1Res = await handleWorkerRequest(
+      makeReq(
+        `/api/admin/assignment-engine/candidates?projectId=${project.id}&targetScope=TASK&taskId=task-cut&state=Uttar%20Pradesh&page=1&pageSize=2`,
+        { method: 'GET', token: 'super' }
+      ),
+      TEST_ENV,
+      deps
+    );
+    expect(page1Res.status).toBe(200);
+    const page1 = await page1Res.json();
+    expect(page1.pagination.page).toBe(1);
+    expect(page1.pagination.pageSize).toBe(2);
+    expect(page1.pagination.total).toBe(5); // c-up-android, c-up-already, c-suspended, c-at-capacity, c-busy-other
+    expect(page1.pagination.hasNextPage).toBe(true);
+    expect(page1.items).toHaveLength(2);
+    expect(page1.counts.workingOnOtherProjectsTotal).toBe(1);
+
+    // 4. Distribution Methods: EQUAL round-robin with singleTaskRoundRobin + AVAILABILITY_BASED
+    const eqEval = evaluateAssignmentEligibility({
+      mode: 'MANUAL',
+      targetScope: 'TASK',
+      project,
+      tasks,
+      candidates: allCands,
+      existingAssignments: [
+        { projectId: 'proj-other', taskId: 'task-other', candidateUid: 'c-busy-other', status: 'In Progress' },
+      ],
+      selectAllEligible: true,
+      excludedCandidateUids: ['c-up-already'],
+      controls: {
+        distributionMethod: 'EQUAL',
+        singleTaskRoundRobin: true,
+      },
+    });
+    expect(eqEval.ok).toBe(true);
+    // 4 eligible candidates (c-up-android, c-mh-iphone, c-at-capacity, c-busy-other; c-suspended blocked, c-up-already excluded)
+    // Round-robin splits 1 task per candidate evenly across task-cut & task-wash (2 and 2)
+    expect(eqEval.plannedPairs).toHaveLength(4);
+    const cutCount = eqEval.plannedPairs.filter((p) => p.taskId === 'task-cut').length;
+    const washCount = eqEval.plannedPairs.filter((p) => p.taskId === 'task-wash').length;
+    expect(cutCount).toBe(2);
+    expect(washCount).toBe(2);
+
+    const availEval = evaluateAssignmentEligibility({
+      mode: 'RULE_BASED',
+      targetScope: 'TASK',
+      project,
+      tasks: [tasks[0]],
+      candidates: allCands,
+      existingAssignments: [
+        { projectId: 'proj-other', taskId: 'task-other', candidateUid: 'c-busy-other', status: 'In Progress' },
+      ],
+      controls: {
+        distributionMethod: 'AVAILABILITY_BASED',
+        targetCount: 1,
+      },
+    });
+    expect(availEval.selectedCandidates[0].uid).not.toBe('c-busy-other');
+
+    // 5. Chunked Batch Queue Execution + Pause + Resume + Process Next Chunk + Partial Failure Retry
+    const chunkExecRes = await handleWorkerRequest(
+      makeReq('/api/admin/assignment-engine/execute', {
+        token: 'super',
+        body: {
+          mode: 'MANUAL',
+          targetScope: 'TASK',
+          projectId: project.id,
+          taskIds: ['task-cut'],
+          selectAllEligible: true,
+          excludedCandidateUids: ['c-busy-other', 'c-at-capacity'],
+          batchChunkSize: 1,
+        },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(chunkExecRes.status).toBe(200);
+    const chunkData = await chunkExecRes.json();
+    expect(chunkData.hasMoreChunks).toBe(true);
+    expect(chunkData.run.status).toBe('PROCESSING');
+    expect(chunkData.run.processedCount).toBe(1);
+    expect(chunkData.run.remainingCount).toBe(2);
+
+    const runId = chunkData.run.runId;
+
+    // Pause batch -> processing chunk must return 409
+    const pauseBatch = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/control`, {
+        token: 'super',
+        body: { action: 'pause' },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(pauseBatch.status).toBe(200);
+    const blockedChunk = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/process-chunk`, {
+        token: 'super',
+        body: {},
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(blockedChunk.status).toBe(409);
+
+    // Resume batch & finish remaining 2 chunks
+    await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/control`, {
+        token: 'super',
+        body: { action: 'resume' },
+      }),
+      TEST_ENV,
+      deps
+    );
+    const c2 = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/process-chunk`, { token: 'super', body: {} }),
+      TEST_ENV,
+      deps
+    );
+    expect((await c2.json()).hasMoreChunks).toBe(true);
+
+    const c3 = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/process-chunk`, { token: 'super', body: {} }),
+      TEST_ENV,
+      deps
+    );
+    const c3Data = await c3.json();
+    expect(c3Data.hasMoreChunks).toBe(false);
+    expect(c3Data.run.status).toBe('COMPLETED');
+    expect(c3Data.run.assignedAssignmentsCount).toBe(3);
+
+    // Simulate a partial failure on a batch & verify retry-failed recovers it cleanly
+    await firestore.patchDoc('assignment_runs', runId, {
+      status: 'PARTIALLY_COMPLETED',
+      failedCount: 1,
+      failures: [{ assignmentId: 'task-wash_c-busy-other', candidateUid: 'c-busy-other', taskId: 'task-wash', reason: 'Transient error' }],
+    });
+    const retryRes = await handleWorkerRequest(
+      makeReq(`/api/admin/assignment-engine/batches/${runId}/control`, {
+        token: 'super',
+        body: { action: 'retry-failed' },
+      }),
+      TEST_ENV,
+      deps
+    );
+    expect(retryRes.status).toBe(200);
+    const retryData = await retryRes.json();
+    expect(retryData.run.status).toBe('COMPLETED');
+    expect(retryData.run.failedCount).toBe(0);
+    expect(await firestore.getDoc('dataset_task_assignments', 'task-wash_c-busy-other')).toBeTruthy();
+
+    // 6. Verify Firestore rules & indexes include dataset_project_assignments
+    const root = process.cwd();
+    const rulesSrc = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+    const indexesSrc = fs.readFileSync(path.join(root, 'firestore.indexes.json'), 'utf8');
+    expect(rulesSrc).toContain('match /dataset_project_assignments/{assignmentId}');
+    expect(rulesSrc).toContain('isValidDatasetProjectAssignment');
+    expect(indexesSrc).toContain('"collectionGroup": "dataset_project_assignments"');
   });
 });

@@ -17,6 +17,25 @@
 
 export const ASSIGNMENT_MODES = ['AUTOMATIC', 'RULE_BASED', 'MANUAL'];
 
+export const ASSIGNMENT_TARGET_SCOPES = ['PROJECT', 'TASK'];
+
+export const DISTRIBUTION_METHODS = [
+  { id: 'EQUAL', label: 'Equal Distribution (Balanced Round-Robin Across Tasks)' },
+  { id: 'WORKLOAD_BASED', label: 'Workload-Based (Fewest Active Tasks & Projects First)' },
+  { id: 'PRIORITY_BASED', label: 'Priority-Based (Task Priority Order & Top QC/Experience)' },
+  { id: 'AVAILABILITY_BASED', label: 'Availability-Based (Idle Available Candidates First)' },
+];
+
+export const BATCH_STATUSES = [
+  'PENDING',
+  'PROCESSING',
+  'COMPLETED',
+  'PARTIALLY_COMPLETED',
+  'FAILED',
+  'PAUSED',
+  'CANCELLED',
+];
+
 export const ASSIGNMENT_PRIORITIES = [
   { id: 'LEAST_LOADED', label: 'Least Active Tasks First (Balanced Workload)' },
   { id: 'HIGHEST_QC_SCORE', label: 'Highest Previous QC Quality Score' },
@@ -535,9 +554,14 @@ export function resolveCandidateAccountStatus(candidate = {}) {
 }
 
 /**
- * Builds an authoritative per-candidate telemetry index from existing assignments and submissions.
+ * Builds an authoritative per-candidate telemetry index from existing task assignments,
+ * project assignments, and video submissions.
  */
-export function buildCandidateTelemetryMap({ assignments = [], submissions = [] } = {}) {
+export function buildCandidateTelemetryMap({
+  assignments = [],
+  projectAssignments = [],
+  submissions = [],
+} = {}) {
   const byUid = new Map();
 
   const ensure = (uid) => {
@@ -549,6 +573,7 @@ export function buildCandidateTelemetryMap({ assignments = [], submissions = [] 
         completedProjectIds: new Set(),
         assignedTaskIds: new Set(),
         assignedProjectIds: new Set(),
+        projectAccessIds: new Set(),
         qcScores: [],
         qcReviewedCount: 0,
         qcApprovedCount: 0,
@@ -556,6 +581,22 @@ export function buildCandidateTelemetryMap({ assignments = [], submissions = [] 
     }
     return byUid.get(uid);
   };
+
+  for (const pa of projectAssignments) {
+    const uid = String(pa?.candidateUid || '').trim();
+    const projectId = String(pa?.projectId || '').trim();
+    if (!uid || !projectId) continue;
+    const status = String(pa?.status || 'Assigned').trim();
+    if (status === 'Cancelled' || status === 'Removed') continue;
+    const entry = ensure(uid);
+    entry.projectAccessIds.add(projectId);
+    entry.assignedProjectIds.add(projectId);
+    if (['Assigned', 'Active', 'In Progress', 'Pending'].includes(status)) {
+      entry.activeProjectIds.add(projectId);
+    } else if (status === 'Completed') {
+      entry.completedProjectIds.add(projectId);
+    }
+  }
 
   for (const a of assignments) {
     const uid = String(a?.candidateUid || '').trim();
@@ -946,15 +987,44 @@ export function evaluateRuleSet(facts, ruleSet = null, labelPrefix = '') {
 }
 
 /**
- * Sorts eligible candidates deterministically according to Admin-selected assignment priority.
+ * Sorts eligible candidates deterministically according to Admin-selected assignment priority
+ * and distribution method.
  */
-export function sortCandidatesByPriority(items = [], priority = 'LEAST_LOADED') {
+export function sortCandidatesByPriority(
+  items = [],
+  priority = 'LEAST_LOADED',
+  distributionMethod = ''
+) {
   const list = [...items];
+  const dist = String(distributionMethod || '').toUpperCase();
+
   list.sort((a, b) => {
-    if (priority === 'HIGHEST_QC_SCORE') {
+    if (dist === 'AVAILABILITY_BASED') {
+      const aIdle = a.facts.activeTasksCount === 0 && a.facts.activeProjectsCount === 0 ? 0 : 1;
+      const bIdle = b.facts.activeTasksCount === 0 && b.facts.activeProjectsCount === 0 ? 0 : 1;
+      if (aIdle !== bIdle) return aIdle - bIdle;
+      if (a.facts.activeProjectsCount !== b.facts.activeProjectsCount) {
+        return a.facts.activeProjectsCount - b.facts.activeProjectsCount;
+      }
+      if (a.facts.activeTasksCount !== b.facts.activeTasksCount) {
+        return a.facts.activeTasksCount - b.facts.activeTasksCount;
+      }
+    } else if (dist === 'WORKLOAD_BASED') {
+      if (a.facts.activeTasksCount !== b.facts.activeTasksCount) {
+        return a.facts.activeTasksCount - b.facts.activeTasksCount;
+      }
+      if (a.facts.activeProjectsCount !== b.facts.activeProjectsCount) {
+        return a.facts.activeProjectsCount - b.facts.activeProjectsCount;
+      }
+    }
+
+    if (priority === 'HIGHEST_QC_SCORE' || (dist === 'PRIORITY_BASED' && priority === 'LEAST_LOADED')) {
       const sa = a.facts.previousQcScoreAvg ?? -1;
       const sb = b.facts.previousQcScoreAvg ?? -1;
       if (sb !== sa) return sb - sa;
+      if (b.facts.completedTasksCount !== a.facts.completedTasksCount) {
+        return b.facts.completedTasksCount - a.facts.completedTasksCount;
+      }
     } else if (priority === 'MOST_EXPERIENCED') {
       if (b.facts.completedTasksCount !== a.facts.completedTasksCount) {
         return b.facts.completedTasksCount - a.facts.completedTasksCount;
@@ -982,27 +1052,261 @@ export function sortCandidatesByPriority(items = [], priority = 'LEAST_LOADED') 
 }
 
 /**
+ * Matches a candidate against lightweight operational search & filter criteria
+ * used by server-side paginated bulk candidate browsing and "Select All Eligible".
+ */
+export function matchesCandidateSearchFilters(facts, filters = {}) {
+  const search = String(filters.search || '').trim().toLowerCase();
+  if (search) {
+    const hay = `${facts.fullName} ${facts.email} ${facts.candidateId} ${facts.state} ${facts.city} ${facts.deviceModel} ${facts.deviceBrand}`.toLowerCase();
+    if (!hay.includes(search)) return false;
+  }
+  const countryCode = String(filters.countryCode || '').trim().toUpperCase();
+  if (countryCode && facts.countryCode !== countryCode) return false;
+  const state = String(filters.state || '').trim().toLowerCase();
+  if (state && !facts.state.toLowerCase().includes(state)) return false;
+  const city = String(filters.city || '').trim().toLowerCase();
+  if (city && !facts.city.toLowerCase().includes(city)) return false;
+  const deviceType = String(filters.deviceType || '').trim().toLowerCase();
+  if (deviceType && facts.deviceType.toLowerCase() !== deviceType) return false;
+  const language = String(filters.language || '').trim();
+  if (language) {
+    const normLang = normalizeToken(language);
+    if (!facts.knownLanguages.includes(normLang) && facts.preferredLanguage !== normLang) {
+      return false;
+    }
+  }
+  const status = String(filters.status || '').trim().toLowerCase();
+  if (status && facts.accountStatus.toLowerCase() !== status) return false;
+  const kycStatus = String(filters.kycStatus || '').trim().toLowerCase();
+  if (kycStatus && facts.kycStatus.toLowerCase() !== kycStatus) return false;
+  return true;
+}
+
+/**
+ * Server-side paginated & filtered candidate directory view for scalable Bulk Manual Selection.
+ * Never returns sensitive KYC/PAN/bank fields — strictly sanitized operational attributes + workload state.
+ */
+export function filterAndPaginateCandidates({
+  candidates = [],
+  existingAssignments = [],
+  existingProjectAssignments = [],
+  submissions = [],
+  projectId = '',
+  taskId = '',
+  targetScope = 'TASK',
+  filters = {},
+  controls = {},
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const safePage = Math.max(1, Math.floor(Number(page) || 1));
+  const safePageSize = Math.max(1, Math.min(100, Math.floor(Number(pageSize) || 25)));
+  const scope = String(targetScope || 'TASK').toUpperCase() === 'PROJECT' ? 'PROJECT' : 'TASK';
+  const maxActiveProjects = Math.max(0, Math.floor(Number(controls.maxActiveProjectsPerCandidate || 0)));
+  const maxActiveTasks = Math.max(0, Math.floor(Number(controls.maxActiveTasksPerCandidate || 0)));
+  const allowReassignRejected = Boolean(controls.allowReassignRejected);
+
+  const telemetryMap = buildCandidateTelemetryMap({
+    assignments: existingAssignments,
+    projectAssignments: existingProjectAssignments,
+    submissions,
+  });
+
+  const existingTaskMap = new Map();
+  for (const a of existingAssignments) {
+    if (a?.taskId && a?.candidateUid) {
+      existingTaskMap.set(`${a.taskId}_${a.candidateUid}`, a);
+    }
+  }
+  const existingProjectAccessMap = new Map();
+  for (const pa of existingProjectAssignments) {
+    if (pa?.projectId && pa?.candidateUid && pa.status !== 'Cancelled' && pa.status !== 'Removed') {
+      existingProjectAccessMap.set(`${pa.projectId}_${pa.candidateUid}`, pa);
+    }
+  }
+
+  const eligibilityFilter = String(filters.eligibilityFilter || 'all').trim().toLowerCase();
+  const rows = [];
+  let eligibleTotal = 0;
+  let alreadyAssignedTotal = 0;
+  let unavailableTotal = 0;
+  let workingOnOtherProjectsTotal = 0;
+
+  for (const rawCand of candidates) {
+    const uid = String(rawCand?.uid || rawCand?.id || '').trim();
+    if (!uid) continue;
+    const telemetry = telemetryMap.get(uid) || null;
+    const facts = extractCandidateFacts(rawCand, telemetry);
+
+    if (!matchesCandidateSearchFilters(facts, filters)) continue;
+
+    const otherProjects = telemetry
+      ? Array.from(telemetry.activeProjectIds).filter((pid) => !projectId || pid !== projectId)
+      : [];
+    const workingOnOtherProjects = otherProjects.length > 0;
+    const alreadyAssignedToProject = Boolean(
+      projectId &&
+        (existingProjectAccessMap.has(`${projectId}_${uid}`) ||
+          (telemetry && telemetry.assignedProjectIds.has(projectId)))
+    );
+    const existingTask = taskId ? existingTaskMap.get(`${taskId}_${uid}`) : null;
+    const alreadyAssignedToTask = Boolean(
+      existingTask && !(allowReassignRejected && existingTask.status === 'Rejected')
+    );
+    const isAlreadyAssignedForTarget =
+      scope === 'PROJECT' ? alreadyAssignedToProject : Boolean(taskId && alreadyAssignedToTask);
+
+    const accountBlocked = facts.accountStatus === 'Suspended' || facts.accountStatus === 'Rejected';
+    const alreadyActiveOnTargetProject = Boolean(projectId && telemetry && telemetry.activeProjectIds.has(projectId));
+    const overProjectCap =
+      maxActiveProjects > 0 && !alreadyActiveOnTargetProject && facts.activeProjectsCount >= maxActiveProjects;
+    const overTaskCap = scope === 'TASK' && maxActiveTasks > 0 && facts.activeTasksCount >= maxActiveTasks;
+    const workloadUnavailable = overProjectCap || overTaskCap;
+
+    let availabilityState = 'ELIGIBLE';
+    let availabilityReason = 'Available for assignment';
+    if (accountBlocked) {
+      availabilityState = 'INELIGIBLE';
+      availabilityReason = `Account status is ${facts.accountStatus}`;
+    } else if (isAlreadyAssignedForTarget) {
+      availabilityState = 'ALREADY_ASSIGNED';
+      availabilityReason =
+        scope === 'PROJECT' ? 'Already assigned to this project' : 'Already assigned to this task';
+    } else if (workloadUnavailable) {
+      availabilityState = 'UNAVAILABLE_WORKLOAD';
+      availabilityReason = overProjectCap
+        ? `At max active projects (${facts.activeProjectsCount}/${maxActiveProjects})`
+        : `At max active tasks (${facts.activeTasksCount}/${maxActiveTasks})`;
+    }
+
+    if (workingOnOtherProjects) workingOnOtherProjectsTotal += 1;
+    if (availabilityState === 'ELIGIBLE') eligibleTotal += 1;
+    else if (availabilityState === 'ALREADY_ASSIGNED') alreadyAssignedTotal += 1;
+    else unavailableTotal += 1;
+
+    if (eligibilityFilter === 'eligible' && availabilityState !== 'ELIGIBLE') continue;
+    if (eligibilityFilter === 'already_assigned' && availabilityState !== 'ALREADY_ASSIGNED') continue;
+    if (eligibilityFilter === 'unavailable_workload' && availabilityState !== 'UNAVAILABLE_WORKLOAD') continue;
+    if (eligibilityFilter === 'working_other' && !workingOnOtherProjects) continue;
+
+    rows.push({
+      uid,
+      candidateId: facts.candidateId,
+      fullName: facts.fullName,
+      email: facts.email,
+      country: facts.country || facts.countryCode || '—',
+      countryCode: facts.countryCode || '',
+      state: facts.state || '—',
+      city: facts.city || '—',
+      deviceType: facts.deviceType || facts.deviceCategory || '—',
+      deviceModel: facts.deviceModel || facts.deviceBrand || '—',
+      knownLanguages: facts.knownLanguages,
+      accountStatus: facts.accountStatus,
+      kycStatus: facts.kycStatus,
+      profileCompletionPct: facts.profileCompletionPct,
+      activeProjectsCount: facts.activeProjectsCount,
+      activeTasksCount: facts.activeTasksCount,
+      completedTasksCount: facts.completedTasksCount,
+      previousQcScoreAvg: facts.previousQcScoreAvg,
+      workingOnOtherProjects,
+      otherActiveProjectsCount: otherProjects.length,
+      alreadyAssignedToProject,
+      alreadyAssignedToTask,
+      availabilityState,
+      availabilityReason,
+    });
+  }
+
+  rows.sort((a, b) => a.fullName.localeCompare(b.fullName) || a.uid.localeCompare(b.uid));
+
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const clampedPage = Math.min(safePage, totalPages);
+  const start = (clampedPage - 1) * safePageSize;
+  const items = rows.slice(start, start + safePageSize);
+
+  return {
+    items,
+    pagination: {
+      page: clampedPage,
+      pageSize: safePageSize,
+      total,
+      totalPages,
+      hasNextPage: clampedPage < totalPages,
+      hasPrevPage: clampedPage > 1,
+    },
+    counts: {
+      matchedTotal: eligibleTotal + alreadyAssignedTotal + unavailableTotal,
+      eligibleTotal,
+      alreadyAssignedTotal,
+      unavailableTotal,
+      workingOnOtherProjectsTotal,
+    },
+  };
+}
+
+/**
  * Core Eligibility & Assignment Preview Engine.
- * Evaluates Project Rules, Task Rules, Account Status, Duplicate Assignments, and Capacity Caps
- * across one or multiple tasks under a Project.
+ * Evaluates Project Rules, Task Rules, Account Status, Duplicate Assignments, Distribution Methods,
+ * Multi-Task Priority Ordering, and Capacity Caps across Project-level OR Task-level assignments.
  *
  * PURE & SIDE-EFFECT FREE: NEVER mutates Firestore or creates assignments.
  */
 export function evaluateAssignmentEligibility({
   mode = 'RULE_BASED',
+  targetScope = 'TASK',
   project,
   tasks = [],
   candidates = [],
   existingAssignments = [],
+  existingProjectAssignments = [],
   submissions = [],
   projectRuleSet = null,
   taskRuleSet = null,
   manualCandidateUids = [],
+  selectAllEligible = false,
+  excludedCandidateUids = [],
+  manualFilters = null,
+  taskOrderConfig = [],
   controls = {},
 } = {}) {
-  const safeTasks = Array.isArray(tasks) ? tasks.filter((t) => t?.id) : [];
+  const scope = String(targetScope || 'TASK').toUpperCase() === 'PROJECT' ? 'PROJECT' : 'TASK';
+  const rawTasks = Array.isArray(tasks) ? tasks.filter((t) => t?.id) : [];
+
+  // Apply explicit task priority ordering & per-task candidate caps when configured
+  const taskConfigMap = new Map();
+  if (Array.isArray(taskOrderConfig)) {
+    taskOrderConfig.forEach((cfg, idx) => {
+      const tid = String(cfg?.taskId || '').trim();
+      if (!tid) return;
+      taskConfigMap.set(tid, {
+        order: Number.isFinite(Number(cfg.order)) ? Number(cfg.order) : idx,
+        priority: Number.isFinite(Number(cfg.priority)) ? Number(cfg.priority) : idx + 1,
+        maxCandidates: Math.max(0, Math.floor(Number(cfg.maxCandidates || 0))),
+      });
+    });
+  }
+
+  const safeTasks = [...rawTasks].sort((a, b) => {
+    const ca = taskConfigMap.get(a.id);
+    const cb = taskConfigMap.get(b.id);
+    if (ca && cb) {
+      if (ca.priority !== cb.priority) return ca.priority - cb.priority;
+      if (ca.order !== cb.order) return ca.order - cb.order;
+    } else if (ca) {
+      return -1;
+    } else if (cb) {
+      return 1;
+    }
+    return String(a.title || a.id).localeCompare(String(b.title || b.id));
+  });
+
   const projectId = String(project?.id || safeTasks[0]?.projectId || '').trim();
   const priority = String(controls.priority || 'LEAST_LOADED').trim();
+  const distributionMethod = DISTRIBUTION_METHODS.some((d) => d.id === String(controls.distributionMethod || '').toUpperCase())
+    ? String(controls.distributionMethod).toUpperCase()
+    : 'WORKLOAD_BASED';
 
   const maxCandidatesPerProject = Math.max(0, Math.floor(Number(controls.maxCandidatesPerProject || 0)));
   const maxCandidatesPerTask = Math.max(0, Math.floor(Number(controls.maxCandidatesPerTask || 0)));
@@ -1010,10 +1314,11 @@ export function evaluateAssignmentEligibility({
   const maxActiveTasksPerCandidate = Math.max(0, Math.floor(Number(controls.maxActiveTasksPerCandidate || 0)));
   const targetCount = Math.max(0, Math.floor(Number(controls.targetCount || 0)));
   const allowReassignRejected = Boolean(controls.allowReassignRejected);
+  const singleTaskRoundRobin = Boolean(controls.singleTaskRoundRobin);
 
   // Validate rule sets first (fail closed on unavailable/invalid fields)
   const projRuleCheck = validateRuleSet(projectRuleSet);
-  const taskRuleCheck = validateRuleSet(taskRuleSet);
+  const taskRuleCheck = validateRuleSet(scope === 'PROJECT' ? null : taskRuleSet);
   const ruleErrors = [...projRuleCheck.errors, ...taskRuleCheck.errors];
   if (ruleErrors.length > 0) {
     return {
@@ -1023,18 +1328,32 @@ export function evaluateAssignmentEligibility({
       selectedCandidates: [],
       excludedCandidates: [],
       plannedPairs: [],
+      plannedProjectAssignments: [],
     };
   }
 
   const telemetryMap = buildCandidateTelemetryMap({
     assignments: existingAssignments,
+    projectAssignments: existingProjectAssignments,
     submissions,
   });
 
   // Track existing assignments by (taskId, candidateUid) and distinct candidates already on this project
   const existingPairMap = new Map();
   const existingProjectCandidates = new Set();
+  const existingProjectAccessSet = new Set();
   const existingTaskCandidateCounts = new Map();
+
+  for (const pa of existingProjectAssignments) {
+    const aUid = String(pa?.candidateUid || '').trim();
+    const aProjId = String(pa?.projectId || '').trim();
+    const aStatus = String(pa?.status || 'Assigned').trim();
+    if (!aUid || !aProjId) continue;
+    if (aProjId === projectId && aStatus !== 'Cancelled' && aStatus !== 'Removed') {
+      existingProjectAccessSet.add(aUid);
+      existingProjectCandidates.add(aUid);
+    }
+  }
 
   for (const a of existingAssignments) {
     const aTaskId = String(a?.taskId || '').trim();
@@ -1058,16 +1377,43 @@ export function evaluateAssignmentEligibility({
       .map((u) => String(u || '').trim())
       .filter(Boolean)
   );
+  const excludedUidSet = new Set(
+    (Array.isArray(excludedCandidateUids) ? excludedCandidateUids : [])
+      .map((u) => String(u || '').trim())
+      .filter(Boolean)
+  );
 
-  const candidatePool =
-    mode === 'MANUAL' && manualUidSet.size > 0
-      ? candidates.filter((c) => manualUidSet.has(String(c.uid || c.id || '').trim()))
-      : candidates;
+  let candidatePool = candidates;
+  if (mode === 'MANUAL') {
+    if (selectAllEligible) {
+      candidatePool = candidates.filter((c) => {
+        const uid = String(c.uid || c.id || '').trim();
+        if (!uid || excludedUidSet.has(uid)) return false;
+        if (manualFilters) {
+          const facts = extractCandidateFacts(c, telemetryMap.get(uid) || null);
+          return matchesCandidateSearchFilters(facts, manualFilters);
+        }
+        return true;
+      });
+    } else if (manualUidSet.size > 0) {
+      candidatePool = candidates.filter((c) => {
+        const uid = String(c.uid || c.id || '').trim();
+        return manualUidSet.has(uid) && !excludedUidSet.has(uid);
+      });
+    } else if (excludedUidSet.size > 0) {
+      candidatePool = candidates.filter((c) => !excludedUidSet.has(String(c.uid || c.id || '').trim()));
+    }
+  } else if (excludedUidSet.size > 0) {
+    candidatePool = candidates.filter((c) => !excludedUidSet.has(String(c.uid || c.id || '').trim()));
+  }
 
   const matchingRulesCandidates = [];
   const excludedCandidates = [];
   let alreadyAssignedCount = 0;
   let matchingAllRulesCount = 0;
+  let unavailableWorkloadCount = 0;
+  let excludedByRulesCount = 0;
+  let workingOnOtherProjectsCount = 0;
 
   for (const rawCand of candidatePool) {
     const uid = String(rawCand?.uid || rawCand?.id || '').trim();
@@ -1075,24 +1421,38 @@ export function evaluateAssignmentEligibility({
     const telemetry = telemetryMap.get(uid) || null;
     const facts = extractCandidateFacts(rawCand, telemetry);
 
+    const otherProjects = telemetry
+      ? Array.from(telemetry.activeProjectIds).filter((pid) => !projectId || pid !== projectId)
+      : [];
+    const workingOnOtherProjects = otherProjects.length > 0;
+    if (workingOnOtherProjects) workingOnOtherProjectsCount += 1;
+
     const exclusionReasons = [];
+    let failedByRule = false;
+    let failedByWorkload = false;
 
     // 1. Account standing (Suspended / Rejected accounts cannot be assigned)
     if (facts.accountStatus === 'Suspended' || facts.accountStatus === 'Rejected') {
+      failedByRule = true;
       exclusionReasons.push(`Candidate account status is ${facts.accountStatus}`);
     }
 
-    // 2. Project-level eligibility rules (evaluated independently)
+    // 2. Project-level and Task-level eligibility rules (evaluated independently)
     let matchedRules = true;
     if (mode !== 'MANUAL') {
       const pEval = evaluateRuleSet(facts, projRuleCheck.normalized, 'Project rule: ');
-      const tEval = evaluateRuleSet(facts, taskRuleCheck.normalized, 'Task rule: ');
+      const tEval =
+        scope === 'PROJECT'
+          ? { matched: true, reasons: [] }
+          : evaluateRuleSet(facts, taskRuleCheck.normalized, 'Task rule: ');
       if (!pEval.matched) {
         matchedRules = false;
+        failedByRule = true;
         exclusionReasons.push(...pEval.reasons);
       }
       if (!tEval.matched) {
         matchedRules = false;
+        failedByRule = true;
         exclusionReasons.push(...tEval.reasons);
       }
     }
@@ -1100,50 +1460,62 @@ export function evaluateAssignmentEligibility({
       matchingAllRulesCount += 1;
     }
 
-    // 3. Determine which target tasks this candidate is NOT already assigned to
+    // 3. Duplicate check (strictly separated for PROJECT scope vs TASK scope)
     const eligibleTaskIdsForCandidate = [];
-    let alreadyOnAllTargetTasks = safeTasks.length > 0;
-    for (const t of safeTasks) {
-      const existing = existingPairMap.get(`${t.id}_${uid}`);
-      const isDuplicate = Boolean(
-        existing && !(allowReassignRejected && existing.status === 'Rejected')
-      );
-      if (!isDuplicate) {
-        alreadyOnAllTargetTasks = false;
-        eligibleTaskIdsForCandidate.push(t.id);
+    if (scope === 'PROJECT') {
+      const alreadyOnProject = existingProjectAccessSet.has(uid);
+      if (alreadyOnProject) {
+        alreadyAssignedCount += 1;
+        exclusionReasons.push('Already assigned to this project');
+      }
+    } else {
+      let alreadyOnAllTargetTasks = safeTasks.length > 0;
+      for (const t of safeTasks) {
+        const existing = existingPairMap.get(`${t.id}_${uid}`);
+        const isDuplicate = Boolean(
+          existing && !(allowReassignRejected && existing.status === 'Rejected')
+        );
+        if (!isDuplicate) {
+          alreadyOnAllTargetTasks = false;
+          eligibleTaskIdsForCandidate.push(t.id);
+        }
+      }
+      if (safeTasks.length > 0 && alreadyOnAllTargetTasks) {
+        alreadyAssignedCount += 1;
+        exclusionReasons.push(
+          safeTasks.length === 1
+            ? 'Already assigned to this task'
+            : 'Already assigned to all selected tasks'
+        );
       }
     }
 
-    if (safeTasks.length > 0 && alreadyOnAllTargetTasks) {
-      alreadyAssignedCount += 1;
-      exclusionReasons.push(
-        safeTasks.length === 1
-          ? 'Already assigned to this task'
-          : 'Already assigned to all selected tasks'
-      );
-    }
-
-    // 4. Candidate capacity limits
+    // 4. Candidate workload / capacity limits
     const alreadyActiveOnThisProject = telemetry ? telemetry.activeProjectIds.has(projectId) : false;
     if (
       maxActiveProjectsPerCandidate > 0 &&
       !alreadyActiveOnThisProject &&
       facts.activeProjectsCount >= maxActiveProjectsPerCandidate
     ) {
+      failedByWorkload = true;
       exclusionReasons.push(
         `Candidate at max active projects limit (${facts.activeProjectsCount}/${maxActiveProjectsPerCandidate})`
       );
     }
     if (
+      scope === 'TASK' &&
       maxActiveTasksPerCandidate > 0 &&
       facts.activeTasksCount >= maxActiveTasksPerCandidate
     ) {
+      failedByWorkload = true;
       exclusionReasons.push(
         `Candidate at max active tasks limit (${facts.activeTasksCount}/${maxActiveTasksPerCandidate})`
       );
     }
 
     if (exclusionReasons.length > 0) {
+      if (failedByRule) excludedByRulesCount += 1;
+      if (failedByWorkload) unavailableWorkloadCount += 1;
       excludedCandidates.push({
         uid,
         candidateId: facts.candidateId,
@@ -1157,30 +1529,47 @@ export function evaluateAssignmentEligibility({
         kycStatus: facts.kycStatus,
         activeProjectsCount: facts.activeProjectsCount,
         activeTasksCount: facts.activeTasksCount,
+        workingOnOtherProjects,
         previousQcScoreAvg: facts.previousQcScoreAvg,
+        exclusionCategory: failedByRule
+          ? 'RULE'
+          : failedByWorkload
+            ? 'WORKLOAD'
+            : 'ALREADY_ASSIGNED',
         exclusionReasons,
       });
     } else {
       matchingRulesCandidates.push({
         candidate: rawCand,
         facts,
+        workingOnOtherProjects,
         eligibleTaskIds: eligibleTaskIdsForCandidate,
       });
     }
   }
 
-  // Sort eligible available candidates by priority
-  const orderedEligible = sortCandidatesByPriority(matchingRulesCandidates, priority);
+  // Sort eligible available candidates by distribution method + priority
+  const orderedEligible = sortCandidatesByPriority(
+    matchingRulesCandidates,
+    priority,
+    distributionMethod
+  );
 
-  // Apply project-level cap, per-task cap, per-candidate remaining task slots, and targetCount
+  // Apply project-level cap, per-task cap (including per-task overrides), candidate task slots, and targetCount
   const projectCurrentSet = new Set(existingProjectCandidates);
   const taskCounts = new Map(existingTaskCandidateCounts);
 
+  const getTaskCap = (taskId) => {
+    const specific = taskConfigMap.get(taskId)?.maxCandidates || 0;
+    return specific > 0 ? specific : maxCandidatesPerTask;
+  };
+
   const selectedCandidates = [];
   const plannedPairs = [];
+  const plannedProjectAssignments = [];
 
   for (const item of orderedEligible) {
-    const { facts, eligibleTaskIds } = item;
+    const { facts, eligibleTaskIds, workingOnOtherProjects } = item;
 
     if (targetCount > 0 && selectedCandidates.length >= targetCount) {
       excludedCandidates.push({
@@ -1196,7 +1585,9 @@ export function evaluateAssignmentEligibility({
         kycStatus: facts.kycStatus,
         activeProjectsCount: facts.activeProjectsCount,
         activeTasksCount: facts.activeTasksCount,
+        workingOnOtherProjects,
         previousQcScoreAvg: facts.previousQcScoreAvg,
+        exclusionCategory: 'CAPACITY',
         exclusionReasons: [`Target candidate limit reached (${targetCount})`],
       });
       continue;
@@ -1221,23 +1612,73 @@ export function evaluateAssignmentEligibility({
         kycStatus: facts.kycStatus,
         activeProjectsCount: facts.activeProjectsCount,
         activeTasksCount: facts.activeTasksCount,
+        workingOnOtherProjects,
         previousQcScoreAvg: facts.previousQcScoreAvg,
+        exclusionCategory: 'CAPACITY',
         exclusionReasons: [`Project candidate capacity limit reached (${maxCandidatesPerProject})`],
       });
       continue;
     }
 
-    // Per-task cap + candidate remaining active task slots
+    if (scope === 'PROJECT') {
+      projectCurrentSet.add(facts.uid);
+      plannedProjectAssignments.push({ candidateUid: facts.uid, projectId });
+      selectedCandidates.push({
+        uid: facts.uid,
+        candidateId: facts.candidateId,
+        fullName: facts.fullName,
+        country: facts.country || facts.countryCode || '—',
+        state: facts.state || '—',
+        city: facts.city || '—',
+        pinCode: facts.pinCode || '—',
+        deviceType: facts.deviceType || facts.deviceCategory || '—',
+        deviceModel: facts.deviceModel || facts.deviceBrand || '—',
+        knownLanguages: facts.knownLanguages,
+        preferredIndustry: facts.preferredIndustry || '—',
+        accountStatus: facts.accountStatus,
+        kycStatus: facts.kycStatus,
+        profileCompletionPct: facts.profileCompletionPct,
+        activeProjectsCount: facts.activeProjectsCount,
+        activeTasksCount: facts.activeTasksCount,
+        workingOnOtherProjects,
+        completedTasksCount: facts.completedTasksCount,
+        previousQcScoreAvg: facts.previousQcScoreAvg,
+        assignedProjectId: projectId,
+        assignedTaskIds: [],
+      });
+      continue;
+    }
+
+    // TASK SCOPE: Per-task cap + distribution strategy + candidate remaining active task slots
     const remainingCandTaskSlots =
       maxActiveTasksPerCandidate > 0
         ? Math.max(0, maxActiveTasksPerCandidate - facts.activeTasksCount)
         : Infinity;
 
+    const maxTasksForCandidateThisRun =
+      distributionMethod === 'EQUAL' && (singleTaskRoundRobin || safeTasks.length > 1 && maxActiveTasksPerCandidate === 0 && controls.equalSplitOnePerCandidate)
+        ? 1
+        : remainingCandTaskSlots;
+
+    // Order eligible tasks based on distribution method:
+    // - EQUAL: always pick least-filled tasks first so task distribution stays balanced!
+    // - PRIORITY_BASED / WORKLOAD_BASED / AVAILABILITY_BASED: preserve Admin-configured task order.
+    const candidateOrderedTasks =
+      distributionMethod === 'EQUAL'
+        ? [...eligibleTaskIds].sort((ta, tb) => {
+            const ca = taskCounts.get(ta) || 0;
+            const cb = taskCounts.get(tb) || 0;
+            if (ca !== cb) return ca - cb;
+            return eligibleTaskIds.indexOf(ta) - eligibleTaskIds.indexOf(tb);
+          })
+        : eligibleTaskIds;
+
     const assignedTaskIdsForThisCand = [];
-    for (const taskId of eligibleTaskIds) {
-      if (assignedTaskIdsForThisCand.length >= remainingCandTaskSlots) break;
+    for (const taskId of candidateOrderedTasks) {
+      if (assignedTaskIdsForThisCand.length >= maxTasksForCandidateThisRun) break;
       const currentTaskCount = taskCounts.get(taskId) || 0;
-      if (maxCandidatesPerTask > 0 && currentTaskCount >= maxCandidatesPerTask) continue;
+      const cap = getTaskCap(taskId);
+      if (cap > 0 && currentTaskCount >= cap) continue;
       assignedTaskIdsForThisCand.push(taskId);
       taskCounts.set(taskId, currentTaskCount + 1);
     }
@@ -1256,7 +1697,9 @@ export function evaluateAssignmentEligibility({
         kycStatus: facts.kycStatus,
         activeProjectsCount: facts.activeProjectsCount,
         activeTasksCount: facts.activeTasksCount,
+        workingOnOtherProjects,
         previousQcScoreAvg: facts.previousQcScoreAvg,
+        exclusionCategory: 'CAPACITY',
         exclusionReasons: ['Selected task(s) reached maximum candidate capacity'],
       });
       continue;
@@ -1284,6 +1727,7 @@ export function evaluateAssignmentEligibility({
       profileCompletionPct: facts.profileCompletionPct,
       activeProjectsCount: facts.activeProjectsCount,
       activeTasksCount: facts.activeTasksCount,
+      workingOnOtherProjects,
       completedTasksCount: facts.completedTasksCount,
       previousQcScoreAvg: facts.previousQcScoreAvg,
       assignedTaskIds: assignedTaskIdsForThisCand,
@@ -1294,29 +1738,59 @@ export function evaluateAssignmentEligibility({
   const availableCount = orderedEligible.length;
   const selectedCount = selectedCandidates.length;
   const shortage = targetCount > 0 ? Math.max(0, targetCount - selectedCount) : 0;
+  const finalAssignmentCount =
+    scope === 'PROJECT' ? plannedProjectAssignments.length : plannedPairs.length;
+
+  const projectCapacityRemaining =
+    maxCandidatesPerProject > 0
+      ? Math.max(0, maxCandidatesPerProject - projectCurrentSet.size)
+      : null;
+
+  const taskCapacityRemainingByTaskId = {};
+  for (const t of safeTasks) {
+    const cap = getTaskCap(t.id);
+    const used = taskCounts.get(t.id) || 0;
+    taskCapacityRemainingByTaskId[t.id] = {
+      taskId: t.id,
+      taskTitle: t.title || t.id,
+      used,
+      cap: cap > 0 ? cap : null,
+      remaining: cap > 0 ? Math.max(0, cap - used) : null,
+    };
+  }
 
   return {
     ok: true,
     ruleErrors: [],
     summary: {
       mode,
+      targetScope: scope,
+      distributionMethod,
       projectId,
       taskCount: safeTasks.length,
       totalRegistered,
       evaluatedPool: candidatePool.length,
+      totalMatchingCandidates: matchingAllRulesCount,
       matchingAllRulesCount,
       eligibleCount: availableCount,
       ineligibleCount: Math.max(0, candidatePool.length - availableCount),
       alreadyAssignedCount,
+      unavailableWorkloadCount,
+      excludedByRulesCount,
+      workingOnOtherProjectsCount,
       availableCount,
       selectedCount,
-      plannedAssignmentsCount: plannedPairs.length,
+      finalAssignmentCount,
+      plannedAssignmentsCount: finalAssignmentCount,
       requestedTarget: targetCount,
       shortage,
       priority,
+      projectCapacityRemaining,
+      taskCapacityRemainingByTaskId,
     },
     selectedCandidates,
     excludedCandidates,
     plannedPairs,
+    plannedProjectAssignments,
   };
 }

@@ -2542,8 +2542,53 @@ export default function DatasetProjectsTasksPanel({
               setAssignForm((f) => ({ ...f, candidateUid: picked?.uid || '' }));
             }}
             placeholder="Search candidate by name, mobile number, email, or Candidate ID..."
-            helperText="Instant indexed search across all registered candidates."
+            helperText="Instant indexed search across all registered candidates. Need to assign dozens or thousands? Use Assignment & Eligibility Engine."
           />
+
+          {/* Candidate Status, Workload & Duplicate Pre-Validation Banner */}
+          {assignForm.candidateUid && (() => {
+            const candAssignments = assignments.filter((a) => a.candidateUid === assignForm.candidateUid);
+            const activeTasks = candAssignments.filter((a) =>
+              ['Pending', 'Assigned', 'In Progress', 'Revision Requested'].includes(a.status)
+            );
+            const activeProjects = new Set(activeTasks.map((a) => a.projectId).filter(Boolean));
+            const otherActiveProjects = Array.from(activeProjects).filter((pid) => pid !== assignForm.projectId);
+            const duplicateOnTask = assignForm.taskId
+              ? candAssignments.find((a) => a.taskId === assignForm.taskId && a.status !== 'Rejected')
+              : null;
+            const candStatus = selectedAssignCandidate?.status || 'Registered';
+            const blockedStanding = ['Suspended', 'Rejected'].includes(String(candStatus));
+            return (
+              <div
+                className={`rounded-xl border p-3 text-[11px] ${
+                  duplicateOnTask || blockedStanding
+                    ? 'border-rose-200 bg-rose-50 text-rose-900'
+                    : otherActiveProjects.length > 0
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                  <span>
+                    Candidate Status: {candStatus} • Active Workload: {activeProjects.size} project(s), {activeTasks.length} task(s)
+                  </span>
+                  {duplicateOnTask && <Badge variant="danger">Already Assigned</Badge>}
+                  {!duplicateOnTask && blockedStanding && <Badge variant="danger">Account {candStatus}</Badge>}
+                  {!duplicateOnTask && !blockedStanding && <Badge variant="success">Available</Badge>}
+                </div>
+                {duplicateOnTask && (
+                  <p className="mt-1 font-semibold">
+                    This candidate is already assigned to the selected recording task (status: {duplicateOnTask.status}). Duplicate assignments are prevented.
+                  </p>
+                )}
+                {!duplicateOnTask && otherActiveProjects.length > 0 && (
+                  <p className="mt-1">
+                    Note: Currently active on {otherActiveProjects.length} other project(s). Verify capacity before confirming.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormSelect
@@ -2572,8 +2617,25 @@ export default function DatasetProjectsTasksPanel({
             <Button type="button" variant="outline" size="sm" onClick={() => setAssignModalOpen(false)} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" variant="cta" size="sm" disabled={busy}>
-              <UserPlus className="h-4 w-4" /> {busy ? 'Assigning...' : 'Assign Task'}
+            <Button
+              type="submit"
+              variant="cta"
+              size="sm"
+              disabled={
+                busy ||
+                Boolean(
+                  assignForm.candidateUid &&
+                    assignForm.taskId &&
+                    assignments.some(
+                      (a) =>
+                        a.candidateUid === assignForm.candidateUid &&
+                        a.taskId === assignForm.taskId &&
+                        a.status !== 'Rejected'
+                    )
+                )
+              }
+            >
+              <UserPlus className="h-4 w-4" /> {busy ? 'Assigning...' : 'Confirm & Assign Task'}
             </Button>
           </div>
         </form>
